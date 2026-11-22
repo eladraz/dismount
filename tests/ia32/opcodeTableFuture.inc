@@ -491,14 +491,6 @@
 //  [sse4_1]  66 0F 38 33 /r                     PMOVZXWD xmm, xmm/m64
 //  [sse4_1]  66 0F 38 34 /r                     PMOVZXWQ xmm, xmm/m32
 //  [sse4_1]  66 0F 38 35 /r                     PMOVZXDQ xmm, xmm/m64
-//  [sse4_1]  66 0F 38 38 /r                     PMINSB xmm, xmm/m128
-//  [sse4_1]  66 0F 38 39 /r                     PMINSD xmm, xmm/m128
-//  [sse4_1]  66 0F 38 3A /r                     PMINUW xmm, xmm/m128
-//  [sse4_1]  66 0F 38 3B /r                     PMINUD xmm, xmm/m128
-//  [sse4_1]  66 0F 38 3C /r                     PMAXSB xmm, xmm/m128
-//  [sse4_1]  66 0F 38 3D /r                     PMAXSD xmm, xmm/m128
-//  [sse4_1]  66 0F 38 3E /r                     PMAXUW xmm, xmm/m128
-//  [sse4_1]  66 0F 38 3F /r                     PMAXUD xmm, xmm/m128
 //  [sse4_1]  66 0F 38 40 /r                     PMULLD xmm, xmm/m128
 //  [sse4_1]  66 0F 38 41 /r                     PHMINPOSUW xmm, xmm/m128
 // ---- [sse4_2] ----
@@ -560,8 +552,6 @@
 // ---- [sse4_1] ----
 //  [sse4_1]  66 0F 3A 08 /r                     ROUNDPS xmm, xmm/m128, imm8
 //  [sse4_1]  66 0F 3A 09 /r                     ROUNDPD xmm, xmm/m128, imm8
-//  [sse4_1]  66 0F 3A 0A /r                     ROUNDSS xmm, xmm/m32, imm8
-//  [sse4_1]  66 0F 3A 0B /r                     ROUNDSD xmm, xmm/m64, imm8
 //  [sse4_1]  66 0F 3A 0C /r                     BLENDPS xmm, xmm/m128, imm8
 //  [sse4_1]  66 0F 3A 0D /r                     BLENDPD xmm, xmm/m128, imm8
 //  [sse4_1]  66 0F 3A 0E /r                     PBLENDW xmm, xmm/m128, imm8

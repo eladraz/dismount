@@ -93,6 +93,53 @@ SemanticOperand readInlineCsr(RiscvLiftContext& context, uint registerId,
     return makeZeroExtend(context, value, context.getXlen());
 }
 
+// The fields of fcsr (fflags: bits 0-4, frm: bits 5-7) are lifted on the 32
+// bit fcsr itself, as the dynamic rounding mode is (RiscvSemantics.cpp): a
+// sub-register write keeps its parent, which the legalizer refuses (A64 has
+// no insert), and a 3 or 5 bit value has no lowering on the target. So a read
+// is a shift and a mask of fcsr, and a write is a read-modify-write of fcsr.
+bool isFcsrField(const ArchitectureRegister& field)
+{
+    return field.m_parent == RISCV_REG_FCSR;
+}
+
+// Read a field of fcsr (offset, bits) as a XLEN value
+SemanticOperand readFcsrField(RiscvLiftContext& context, uint offset,
+                              uint bits)
+{
+    const SemanticType word = integerType(32);
+    SemanticOperand value = context.getRegister(RISCV_REG_FCSR);
+    if (offset != 0)
+        value = context.emit(Op::OP_SHIFT_RIGHT_LOGICAL, word, value,
+                             makeConstant(context, offset, word));
+    value = context.emit(Op::OP_AND, word, value,
+                         makeConstant(context, (int64)maskOf(bits), word));
+    return makeZeroExtend(context, value, context.getXlen());
+}
+
+// Write the low 'bits' bits of 'value' into a field of fcsr (offset, bits),
+// the other bits of fcsr stay
+void writeFcsrField(RiscvLiftContext& context, const SemanticOperand& value,
+                    uint offset, uint bits)
+{
+    const SemanticType word = integerType(32);
+    const uint64 fieldMask = maskOf(bits) << offset;
+    SemanticOperand field = context.emit(Op::OP_AND, word,
+                                         makeTruncate(context, value, 32),
+                                         makeConstant(context,
+                                                      (int64)maskOf(bits), word));
+    if (offset != 0)
+        field = context.emit(Op::OP_SHIFT_LEFT, word, field,
+                             makeConstant(context, offset, word));
+    SemanticOperand kept = context.emit(Op::OP_AND, word,
+                                        context.getRegister(RISCV_REG_FCSR),
+                                        makeConstant(context,
+                                                     (int64)(~fieldMask & 0xFFFFFFFF),
+                                                     word));
+    context.move(context.getRegister(RISCV_REG_FCSR),
+                 context.emit(Op::OP_OR, word, kept, field));
+}
+
 // Return the FenceAccess bits of a fence set of the instruction (i o r w)
 uint getFenceBits(uint set, bool isBefore)
 {
@@ -186,11 +233,21 @@ void liftCsr(RiscvLiftContext& context)
         return;
     }
 
+    // A field of fcsr is lifted on fcsr itself (see isFcsrField)
+    const ArchitectureRegister& inlineRegister =
+            context.getArchitecture()->getRegister(isInline ? registerId : 0);
+    const bool isField = isInline && isFcsrField(inlineRegister);
+    const uint fieldOffset = inlineRegister.m_bitOffset;
+
     SemanticOperand old;
     if (isInline)
     {
-        old = isRead ? readInlineCsr(context, registerId, bits) :
-                       makeConstant(context, 0, type);
+        if (!isRead)
+            old = makeConstant(context, 0, type);
+        else if (isField)
+            old = readFcsrField(context, fieldOffset, bits);
+        else
+            old = readInlineCsr(context, registerId, bits);
     } else
     {
         // The counters and the CSRs outside of the description: a helper
@@ -205,11 +262,13 @@ void liftCsr(RiscvLiftContext& context)
             value = context.emit(Op::OP_OR, type, old, operandValue);
         else if (kind == 2)
             value = context.emit(Op::OP_AND_NOT, type, operandValue, old);
-        if (isInline)
+        if (isField)
+        {
+            writeFcsrField(context, value, fieldOffset, bits);
+        } else if (isInline)
         {
             // The field keeps the low bits; fcsr / vcsr have 8 / 3 bits
-            const ArchitectureRegister& field =
-                    context.getArchitecture()->getRegister(registerId);
+            const ArchitectureRegister& field = inlineRegister;
             const uint fieldBits = (bits < field.m_bits) ? bits : field.m_bits;
             SemanticOperand narrow = makeTruncate(context, value, fieldBits);
             if (fieldBits < field.m_bits)

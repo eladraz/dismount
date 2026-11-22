@@ -516,7 +516,12 @@ for value in (0x00ff80ff12345678, 0x0080ffff12345678, 0xff80ffff12345678, 0x0000
     row('xpaci x0', {'x0': value}, {'x0': stripped})
     row('xpacd x0', {'x0': value}, {'x0': stripped_data})
     row('xpaclri', {'x30': value}, {'x30': stripped})
-row('paciasp', {}, {'exit': 'helper'})
+# The pointer authentication hints lift to nothing (a CPU without FEAT_PAuth executes them as nop):
+# x16, x17 and x30 keep their values, whatever the keys would have produced
+PAC_HINT_STATE = {'x16': 0x1122334455667788, 'x17': 0x99aabbccddeeff00, 'x30': 0x56ffc14c7b35b3a2}
+for text in ('pacia1716', 'pacib1716', 'autia1716', 'autib1716', 'paciaz', 'paciasp', 'pacibz', 'pacibsp',
+             'autiaz', 'autiasp', 'autibz', 'autibsp'):
+    row(text, dict(PAC_HINT_STATE), dict(PAC_HINT_STATE))
 row('cpyfp [x0]!, [x1]!, x2!', {}, {'exit': 'undefined'})
 row('mrs x0, id_aa64isar0_el1', {}, {'exit': 'helper'})
 

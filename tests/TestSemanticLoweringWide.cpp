@@ -16,7 +16,7 @@
  * cases of Part 3), each for its reason: a 128 bit constant, a vector zero
  * extension, an EXTRACT of 128 bits past bit 0, an INSERT which is not a whole
  * byte into 128 bits, the logic of a constant, a broadcast of 128 bit lanes.
- * The positive cases of Part 1 (F10 to F17) cover EXTRACT, INSERT, BROADCAST,
+ * The positive cases of Part 1 (F10 to F18) cover EXTRACT, INSERT, BROADCAST,
  * the 128 bit logic and the float moves at the edges: the first, the middle
  * and the last lanes, the bit positions which straddle a qword, the positions
  * past the value.
@@ -1388,6 +1388,126 @@ private:
                 block.append(SemanticInstruction(operations[p % 4], halves, out, a, b));
                 observe(block, bitsOf(block, out, 64), 64);
                 runCase("logic of 64 bit vectors", block, false);
+            }
+        }
+
+        // F18: BITWISE_SELECT (BSL, BIT, BIF): (s0 & s1) | (~s0 & s2)
+        // of 128 bits (the sources from temporaries, from loads, the vector
+        // registers, one of them the destination) and of the vectors of 64 bits
+        for (uint p = 0; p < pairsCount; p++)
+        {
+            for (uint form = 0; form < 2; form++)
+            {
+                SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+                const SemanticOperand mask = (form == 0) ?
+                    concatX(block, pairs[p][0], pairs[p][1]) : loadWide(block, pairs[p][0]);
+                const SemanticOperand a = concatX(block, pairs[(p + 1) % pairsCount][0],
+                                                  pairs[(p + 1) % pairsCount][1]);
+                const SemanticOperand b = concatX(block, pairs[(p + 4) % pairsCount][0],
+                                                  pairs[(p + 4) % pairsCount][1]);
+                const SemanticOperand out = newTemp(block, wide);
+                block.append(SemanticInstruction(Op::OP_BITWISE_SELECT, wide, out,
+                             mask, a, b));
+                observeWide(block, out);
+                runCase("bitwise select", block, form == 1);
+            }
+            {
+                // BSL d, n, m: d = (d & n) | (~d & m), the mask is the old d
+                const uint dst = (p * 5 + 3) % 32;
+                const uint n = (p * 7 + 1) % 32;
+                const uint m = (p * 11 + 2) % 32;
+                SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+                block.append(SemanticInstruction(Op::OP_BITWISE_SELECT, wide,
+                             vectorV(dst), vectorV(dst), vectorV(n), vectorV(m)));
+                observeWide(block, vectorV(dst));
+                runCase("bitwise select vector", block, false);
+            }
+            {
+                // BIT d, n, m: d = (n & m) | (d & ~m), the mask is m (the
+                // lifter's OP_BITWISE_SELECT(m, n, d))
+                const uint dst = (p * 3 + 5) % 32;
+                const uint n = (p * 7 + 9) % 32;
+                const uint m = (p * 13 + 4) % 32;
+                SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+                block.append(SemanticInstruction(Op::OP_BITWISE_SELECT, wide,
+                             vectorV(dst), vectorV(m), vectorV(n), vectorV(dst)));
+                observeWide(block, vectorV(dst));
+                runCase("bitwise select bit", block, false);
+            }
+            {
+                // A 64 bit vector select (the mask, the two values and the result
+                // are the same lanes: 8 bytes)
+                const SemanticType bytes = SemanticType::vector(integerType(8), 8);
+                SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+                const SemanticOperand mask = newTemp(block, bytes);
+                block.append(SemanticInstruction(Op::OP_BITCAST, bytes, mask,
+                             guestX(pairs[p][0], 64)));
+                const SemanticOperand a = newTemp(block, bytes);
+                block.append(SemanticInstruction(Op::OP_BITCAST, bytes, a,
+                             guestX(pairs[(p + 2) % pairsCount][0], 64)));
+                const SemanticOperand b = newTemp(block, bytes);
+                block.append(SemanticInstruction(Op::OP_BITCAST, bytes, b,
+                             guestX(pairs[(p + 5) % pairsCount][0], 64)));
+                const SemanticOperand out = newTemp(block, bytes);
+                block.append(SemanticInstruction(Op::OP_BITWISE_SELECT, bytes, out,
+                             mask, a, b));
+                observe(block, bitsOf(block, out, 64), 64);
+                runCase("bitwise select of 64 bit vectors", block, false);
+            }
+        }
+
+        // F19: the minimum and maximum, signed and unsigned, of the
+        // vectors of 8, 16 and 32 bit lanes of 64 and 128 bits (pmin/pmax).
+        // The operands come from the register pairs (128 bits) or from a
+        // register (64 bits, the low qword), through a bit cast to the vector
+        // type; the result is cast back and observed
+        const uint laneBits[] = { 8, 16, 32 };
+        const uint totals[] = { 64, 128 };
+        const Op::Operation extremes[] = {
+            Op::OP_MINIMUM_SIGNED, Op::OP_MAXIMUM_SIGNED,
+            Op::OP_MINIMUM_UNSIGNED, Op::OP_MAXIMUM_UNSIGNED };
+        for (uint p = 0; p < pairsCount; p++)
+        {
+            for (uint l = 0; l < sizeof(laneBits) / sizeof(laneBits[0]); l++)
+            {
+                for (uint t = 0; t < sizeof(totals) / sizeof(totals[0]); t++)
+                {
+                    for (uint o = 0; o < sizeof(extremes) / sizeof(extremes[0]); o++)
+                    {
+                        const uint bits = totals[t];
+                        const uint lanes = bits / laneBits[l];
+                        const SemanticType vectorType =
+                            SemanticType::vector(integerType(laneBits[l]), lanes);
+                        SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+                        const uint second = (p + 3) % pairsCount;
+                        const SemanticOperand firstSource = (bits == 128) ?
+                            concatX(block, pairs[p][0], pairs[p][1]) :
+                            guestX(pairs[p][0], 64);
+                        const SemanticOperand secondSource = (bits == 128) ?
+                            concatX(block, pairs[second][0], pairs[second][1]) :
+                            guestX(pairs[second][0], 64);
+                        const SemanticOperand first = newTemp(block, vectorType);
+                        block.append(SemanticInstruction(Op::OP_BITCAST, vectorType,
+                                     first, firstSource));
+                        const SemanticOperand other = newTemp(block, vectorType);
+                        block.append(SemanticInstruction(Op::OP_BITCAST, vectorType,
+                                     other, secondSource));
+                        const SemanticOperand out = newTemp(block, vectorType);
+                        block.append(SemanticInstruction(extremes[o], vectorType,
+                                     out, first, other));
+                        const SemanticOperand bitsOut = newTemp(block, integerType(bits));
+                        block.append(SemanticInstruction(Op::OP_BITCAST, integerType(bits),
+                                     bitsOut, out));
+                        if (bits == 128)
+                            observeWide(block, bitsOut);
+                        else
+                            observe(block, bitsOut, 64);
+                        char name[80];
+                        snprintf(name, sizeof(name), "minmax %s %u x %u",
+                                 (o < 2) ? "signed" : "unsigned", laneBits[l], bits);
+                        runCase(name, block, false);
+                    }
+                }
             }
         }
     }

@@ -29,10 +29,14 @@
  *           the guest registers, the memory and the next address / exit with
  *           the expectation of the row.
  *
+ *   Part 4  The assembler line memo: 200 000 distinct lines are
+ *           assembled twice, the second pass hits the memo.
+ *
  * Author: Elad Raz <e@eladraz.com>
  */
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #if defined(__linux__) && defined(__x86_64__)
 #include <sys/mman.h>
 #define LOWERING_TEST_NATIVE 1
@@ -393,6 +397,9 @@ public:
         testLowerBlockApi();
         testEmptyBlock();
         testTrailingGuestLabels();
+        testAssemblerLineMemo();
+        testAssemblerMemoModes();
+        testAssemblerMemoPaths();
 #ifdef LOWERING_TEST_NATIVE
         testNativeRows();
         testNativeEdgeEncodings();
@@ -741,6 +748,131 @@ private:
         TESTS_EXCEPTION(lowerBlock(labels));
     }
 
+
+    // Part 4: the assembler line memo. LINES distinct lines are
+    // assembled twice: the second pass finds every line in the memo, and both
+    // passes give the same bytes. The second pass must take less than a second
+    cBuffer assembleLines(const char* text, double& seconds)
+    {
+        FirstPassBinaryPtr binary(new FirstPassBinary(
+                            OpcodeSubsystems::DISASSEMBLER_AMD_64, false));
+        binary->createNewBlockWithoutChange(0,
+                StackInterfacePtr(new TestLoweringStack(binary)));
+        binary->changeBasicBlock(0);
+        AssemblerInterfacePtr assembler = AssemblingFactory::generateAssembler(
+                            binary, OpcodeSubsystems::DISASSEMBLER_AMD_64);
+        const clock_t begin = clock();
+        assembleText(assembler, text);
+        seconds = (double)(clock() - begin) / CLOCKS_PER_SEC;
+        return binary->getCurrentBlockData();
+    }
+
+    void testAssemblerLineMemo()
+    {
+        static const uint LINES = 200000;
+        // "mov eax, <n>" with a distinct <n> per line
+        char* text = new char[LINES * 24];
+        uint length = 0;
+        for (uint i = 0; i < LINES; i++)
+            length += sprintf(text + length, "mov eax, %u\n", i);
+
+        double firstSeconds = 0;
+        double secondSeconds = 0;
+        const cBuffer first = assembleLines(text, firstSeconds);
+        const cBuffer second = assembleLines(text, secondSeconds);
+        delete[] text;
+
+        cout << "assembler line memo: " << LINES << " lines, first pass "
+             << (uint)(firstSeconds * 1000) << " ms, second pass (memo hits) "
+             << (uint)(secondSeconds * 1000) << " ms" << endl;
+        TESTS_ASSERT_EQUAL(first.getSize(), second.getSize());
+        for (uint i = 0; i < first.getSize(); i++)
+            TESTS_ASSERT_EQUAL(first[i], second[i]);
+        TESTS_ASSERT(secondSeconds * 2 < firstSeconds);
+    }
+
+    // The bytes of a text assembled in a processor mode (the stream is used
+    // directly, as TestAMD64Assembler does)
+    cBuffer assembleInMode(const char* text, IA32eInstructionSet::DisassemblerTypes mode)
+    {
+        FirstPassBinaryPtr binary(new FirstPassBinary(
+                            OpcodeSubsystems::DISASSEMBLER_AMD_64, false));
+        binary->createNewBlockWithoutChange(0,
+                StackInterfacePtr(new TestLoweringStack(binary)));
+        binary->changeBasicBlock(0);
+        {
+            IA32AssemblerStream stream(*binary, mode);
+            stream << text << endl;
+            stream.assemble();
+        }
+        return binary->getCurrentBlockData();
+    }
+
+    // The bytes must be 'count' instructions "mov <reg>, imm32" with the
+    // opcode 'op' and the immediate i (little endian), for i = 0 .. count - 1
+    void checkMovImmediates(const cBuffer& bytes, uint count, uint op)
+    {
+        TESTS_ASSERT_EQUAL(bytes.getSize(), count * 5);
+        for (uint i = 0; i < count; i++)
+        {
+            const uint at = i * 5;
+            TESTS_ASSERT_EQUAL((uint)bytes[at], op);
+            for (uint b = 0; b < 4; b++)
+                TESTS_ASSERT_EQUAL((uint)bytes[at + 1 + b], (i >> (8 * b)) & 0xFF);
+        }
+    }
+
+    // The memo is kept per processor mode: the same text has other bytes in
+    // 32 bit mode ("inc eax" is a one byte opcode) and in 64 bit mode (the REX
+    // space), and each mode gets its own bytes from the memo, twice
+    void testAssemblerMemoModes()
+    {
+        for (uint pass = 0; pass < 2; pass++)
+        {
+            cBuffer bytes32 = assembleInMode("inc eax",
+                                             IA32eInstructionSet::INTEL_32);
+            TESTS_ASSERT_EQUAL(bytes32.getSize(), 1);
+            TESTS_ASSERT_EQUAL((uint)bytes32[0], 0x40);
+
+            cBuffer bytes64 = assembleInMode("inc eax",
+                                             IA32eInstructionSet::AMD_64);
+            TESTS_ASSERT_EQUAL(bytes64.getSize(), 2);
+            TESTS_ASSERT_EQUAL((uint)bytes64[0], 0xFF);
+            TESTS_ASSERT_EQUAL((uint)bytes64[1], 0xC0);
+        }
+    }
+
+    // The memo limit: past it, lines are assembled and not memoized. With a
+    // limit of 1000 (the memo of this mode is already past it) and with a
+    // limit of zero, both passes must give the bytes of the encoding.
+    void testAssemblerMemoPaths()
+    {
+        static const uint LINES = 2000;
+        char* text = new char[LINES * 24];
+        uint length = 0;
+        for (uint i = 0; i < LINES; i++)
+            length += sprintf(text + length, "mov edi, %u\n", i);
+        char* textLimited = new char[LINES * 24];
+        length = 0;
+        for (uint i = 0; i < LINES; i++)
+            length += sprintf(textLimited + length, "mov ebp, %u\n", i);
+
+        double seconds = 0;
+        IA32AssemblerStream::setLineMemoForTests(1000);
+        const cBuffer first = assembleLines(text, seconds);
+        const cBuffer second = assembleLines(text, seconds);
+        IA32AssemblerStream::setLineMemoForTests(0);
+        const cBuffer limitFirst = assembleLines(textLimited, seconds);
+        const cBuffer limitSecond = assembleLines(textLimited, seconds);
+        IA32AssemblerStream::setLineMemoForTests(1u << 22);
+        delete[] text;
+        delete[] textLimited;
+
+        checkMovImmediates(first, LINES, 0xBF);
+        checkMovImmediates(second, LINES, 0xBF);
+        checkMovImmediates(limitFirst, LINES, 0xBD);
+        checkMovImmediates(limitSecond, LINES, 0xBD);
+    }
 
     // 3c: a block without IR still jumps to its fall-through address (R-L1)
     void testEmptyBlock()

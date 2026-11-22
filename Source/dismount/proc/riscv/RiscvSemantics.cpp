@@ -584,48 +584,15 @@ const RiscvSemanticEntry gHintEntry =
         0, 0, 0, 0, 0 },
       liftHint, 0, 0, 0, 0 };
 
-// Return the entry of an instruction which is already resolved (not
-// compressed with an expansion, not an alias with a general form), or NULL
-const riscvdis::RiscvSemanticEntry* lookupEntry(const RiscvOpcode& resolved)
+// The slot of a LookupCache not filled yet (a filled slot may be NULL)
+const RiscvSemanticEntry gUnfilledSlot = gHintEntry;
+
+// The first entry of the semantic table with the mnemonic and the operands
+// count, or NULL
+const riscvdis::RiscvSemanticEntry* scanSemanticTable(const RiscvSemanticEntry* table,
+                                                      const char* name,
+                                                      uint operandsCount)
 {
-    const RiscvEncodingEntry* encoding = resolved.getEntry();
-    const char* name = encoding->m_mnemonic;
-    const uint operandsCount = resolved.getOperandsCount();
-
-    // The area of the encoding entry decides the semantic table
-    struct AreaTable {
-        const RiscvEncodingEntry* m_encoding;
-        const RiscvSemanticEntry* m_semantic;
-    };
-    const AreaTable areas[] = {
-        { gRiscvBaseEncodingTable, gRiscvSemanticTable },
-        { gRiscvVectorEncodingTable, gRiscvVectorSemanticTable },
-        { gRiscvVectorMemoryEncodingTable, gRiscvVectorSemanticTable },
-        { gRiscvVectorExtensionEncodingTable, gRiscvVectorSemanticTable },
-        { gRiscvPrivilegedEncodingTable, gRiscvPrivilegedSemanticTable }
-    };
-    const RiscvSemanticEntry* table = NULL;
-    for (uint i = 0; i < sizeof(areas) / sizeof(areas[0]); i++)
-    {
-        const RiscvEncodingEntry* end = areas[i].m_encoding;
-        while (end->m_mnemonic != NULL)
-            end++;
-        if ((encoding >= areas[i].m_encoding) && (encoding < end))
-        {
-            table = areas[i].m_semantic;
-            break;
-        }
-    }
-    if (table == NULL)
-    {
-        // A compressed hint (an encoding of the compressed tables with no
-        // expansion) does nothing
-        if (resolved.isCompressed() &&
-            (resolved.getExpansion().getPointer() == NULL))
-            return &gHintEntry;
-        return NULL;
-    }
-
     for (const RiscvSemanticEntry* entry = table;
          entry->m_template.m_name != NULL; entry++)
     {
@@ -636,6 +603,112 @@ const riscvdis::RiscvSemanticEntry* lookupEntry(const RiscvOpcode& resolved)
             return entry;
     }
     return NULL;
+}
+
+// The result of lookupEntry() for an encoding entry and an operands count,
+// cached per encoding entry: the table ends are found once and each
+// (encoding entry, operands count) is scanned once, on first use. Lifting is
+// single threaded, so the slots are not locked.
+class LookupCache
+{
+public:
+    enum { CACHED_OPERANDS = 8 };
+
+    static LookupCache& get()
+    {
+        static LookupCache cache;
+        return cache;
+    }
+
+    // Return the semantic entry of the encoding entry (NULL when there is
+    // none). found is false when no encoding table holds the encoding entry.
+    const riscvdis::RiscvSemanticEntry* find(const RiscvEncodingEntry* encoding,
+                                             uint operandsCount,
+                                             bool& found)
+    {
+        for (uint i = 0; i < AREAS; i++)
+        {
+            Area& area = m_areas[i];
+            if ((encoding < area.m_encoding) || (encoding >= area.m_end))
+                continue;
+            found = true;
+            if (operandsCount >= CACHED_OPERANDS)
+                return scanSemanticTable(area.m_semantic, encoding->m_mnemonic,
+                                         operandsCount);
+            const uint slot = (uint)(encoding - area.m_encoding) * CACHED_OPERANDS +
+                              operandsCount;
+            const RiscvSemanticEntry*& cached = area.m_found[slot];
+            if (cached == &gUnfilledSlot)
+                cached = scanSemanticTable(area.m_semantic, encoding->m_mnemonic,
+                                           operandsCount);
+            return cached;
+        }
+        found = false;
+        return NULL;
+    }
+
+private:
+    enum { AREAS = 5 };
+
+    // An encoding table, the semantic table of its instructions, and the
+    // lookups of its entries (index = entry * CACHED_OPERANDS + operands count)
+    struct Area
+    {
+        const RiscvEncodingEntry* m_encoding;
+        const RiscvEncodingEntry* m_end;
+        const RiscvSemanticEntry* m_semantic;
+        cArray<const RiscvSemanticEntry*> m_found;
+    };
+
+    LookupCache()
+    {
+        // The area of an encoding entry decides the semantic table
+        struct AreaTable {
+            const RiscvEncodingEntry* m_encoding;
+            const RiscvSemanticEntry* m_semantic;
+        };
+        const AreaTable areas[AREAS] = {
+            { gRiscvBaseEncodingTable, gRiscvSemanticTable },
+            { gRiscvVectorEncodingTable, gRiscvVectorSemanticTable },
+            { gRiscvVectorMemoryEncodingTable, gRiscvVectorSemanticTable },
+            { gRiscvVectorExtensionEncodingTable, gRiscvVectorSemanticTable },
+            { gRiscvPrivilegedEncodingTable, gRiscvPrivilegedSemanticTable }
+        };
+        for (uint i = 0; i < AREAS; i++)
+        {
+            Area& area = m_areas[i];
+            area.m_encoding = areas[i].m_encoding;
+            area.m_end = area.m_encoding;
+            while (area.m_end->m_mnemonic != NULL)
+                area.m_end++;
+            area.m_semantic = areas[i].m_semantic;
+            const uint entries = (uint)(area.m_end - area.m_encoding);
+            area.m_found.changeSize(entries * CACHED_OPERANDS);
+            for (uint j = 0; j < entries * CACHED_OPERANDS; j++)
+                area.m_found[j] = &gUnfilledSlot;
+        }
+    }
+
+    Area m_areas[AREAS];
+};
+
+// Return the entry of an instruction which is already resolved (not
+// compressed with an expansion, not an alias with a general form), or NULL
+const riscvdis::RiscvSemanticEntry* lookupEntry(const RiscvOpcode& resolved)
+{
+    bool found = false;
+    const RiscvSemanticEntry* entry = LookupCache::get().find(
+        resolved.getEntry(), resolved.getOperandsCount(), found);
+    if (!found)
+    {
+        // A compressed hint (an encoding of the compressed tables with no
+        // expansion) does nothing
+        if (resolved.isCompressed() &&
+            (resolved.getExpansion().getPointer() == NULL))
+            return &gHintEntry;
+        return NULL;
+    }
+    return entry;
 }
 
 // Return true if the alias has semantics of its own: an entry for its

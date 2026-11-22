@@ -1238,19 +1238,12 @@ void liftHintSpace(ArmLiftContext& c, uint number)
     case 32: case 33: case 34: case 35: case 36: case 37: case 38: case 39:
         liftHint(c, Op::HINT_LANDING_PAD);
         break;
-    case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15:
-    case 24: case 25: case 26: case 27: case 28: case 29: case 30: case 31:
-        // The pointer authentication hints (pacia1716, paciasp, autiasp...):
-        // the keys are not modeled
-        c.emit(SemanticInstruction(Op::OP_HELPER, SemanticType::integer(64),
-            c.newTemporary(SemanticType::integer(64)),
-            c.getImmediate(ARM_HELPER_INSTRUCTION, SemanticType::integer(64)),
-            c.getImmediate(c.getInstruction().getEncoding(),
-                           SemanticType::integer(64))));
-        break;
     default:
         // nop, dgh, esb, psb, tsb, csdb, clrbhb, chkfeat and the unallocated
-        // hints
+        // hints. The pointer authentication hints (pacia1716, paciasp,
+        // autiasp...: CRm 1 and 3 with op2 0..7) are here too: a CPU without
+        // FEAT_PAuth executes them as nop and the keys are not modeled, so
+        // they lift to nothing (x16, x17 and x30 are unchanged)
         c.emit(SemanticInstruction(Op::OP_NOP, SemanticType(),
                                    SemanticOperand()));
         break;

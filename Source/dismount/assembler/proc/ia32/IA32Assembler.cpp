@@ -14,6 +14,7 @@
 #include "xStl/parser/parser.h"
 #include "xStl/data/array.h"
 #include "xStl/data/hash.h"
+#include "xStl/os/os.h"
 #include "dismount/assembler/proc/ia32/IA32Assembler.h"
 #include "dismount/IntegerEncoding.h"
 #include "dismount/proc/ia32/opcodeTable.h"
@@ -297,17 +298,176 @@ void IA32AssemblerStream::assemble()
 }
 
 /*
+ * The memo of the lines assembled for one processor mode (see assembleLine()):
+ * the narrow text of the line maps to its bytes. A chained hash table: a bucket
+ * array (cArray, a power of two buckets, load factor at most one, doubled by
+ * rehashing) of singly linked nodes. A node is one heap block holding the
+ * header and the text, and its bytes are a second small block (a line is two
+ * allocations). The lookup of a line is one 64-bit FNV-1a hash, then per node
+ * of the bucket the comparison of the hash, of the lengths and of the bytes.
+ * (Measured on llvm-tblgen A64: the cHash of xStl has a fixed number of
+ * buckets and a byte-sum hash; arenas of records, and one block holding both
+ * text and bytes, made the lowering that follows 25 % slower through malloc
+ * behaviour, while two small blocks per line match the standard unordered_map.)
+ *
+ * Memory: about 100 bytes per line (node 40 + text, bytes, two malloc headers,
+ * bucket 8), so about 0.4 GB per mode at the 2^22-line limit.
+ */
+class IA32LineMemo
+{
+public:
+    IA32LineMemo() : m_count(0)
+    {
+        m_buckets.changeSize(0x1000, false);
+        clearBuckets();
+    }
+
+    ~IA32LineMemo()
+    {
+        for (uint i = 0; i < m_buckets.getSize(); i++)
+        {
+            Node* node = m_buckets[i];
+            while (node != NULL)
+            {
+                Node* next = node->next;
+                cOS::smallMemoryFree(node->bytes);
+                cOS::smallMemoryFree(node);
+                node = next;
+            }
+        }
+    }
+
+    // The number of lines stored
+    uint count() const { return m_count; }
+
+    // The bytes of the text, or NULL when the text is not stored
+    const uint8* lookup(const char* text, uint length, uint& byteCount) const
+    {
+        const uint64 hash = hashText(text, length);
+        const Node* node = m_buckets[(uint)(hash & (m_buckets.getSize() - 1))];
+        for (; node != NULL; node = node->next)
+        {
+            if ((node->hash == hash) && (node->textLength == length) &&
+                sameText(node->data(), text, length))
+            {
+                byteCount = node->byteCount;
+                return node->bytes;
+            }
+        }
+        return NULL;
+    }
+
+    // Store the text with the 'count' bytes of 'block' from 'blockOffset'. The
+    // text must not be stored yet
+    void store(const char* text, uint length, const cBuffer& block,
+               uint blockOffset, uint count)
+    {
+        if (m_count >= m_buckets.getSize())
+            grow();
+        Node* node = (Node*)cOS::smallMemoryAllocation(sizeof(Node) + length);
+        node->bytes = (uint8*)cOS::smallMemoryAllocation(count ? count : 1);
+        node->hash = hashText(text, length);
+        node->textLength = length;
+        node->byteCount = count;
+        uint8* data = node->data();
+        for (uint i = 0; i < length; i++)
+            data[i] = (uint8)text[i];
+        for (uint i = 0; i < count; i++)
+            node->bytes[i] = block[blockOffset + i];
+        Node*& head = m_buckets[(uint)(node->hash & (m_buckets.getSize() - 1))];
+        node->next = head;
+        head = node;
+        m_count++;
+    }
+
+private:
+    // Copying a memo would share nothing and copy everything
+    IA32LineMemo(const IA32LineMemo&);
+    IA32LineMemo& operator=(const IA32LineMemo&);
+
+    // A stored line: the text follows the header; the bytes are a block of their own
+    struct Node
+    {
+        Node* next;
+        uint64 hash;
+        uint textLength;
+        uint byteCount;
+        uint8* bytes;
+
+        uint8* data() { return (uint8*)(this + 1); }
+        const uint8* data() const { return (const uint8*)(this + 1); }
+    };
+
+    static uint64 hashText(const char* text, uint length)
+    {
+        uint64 hash = 0xcbf29ce484222325ULL;
+        for (uint i = 0; i < length; i++)
+        {
+            hash ^= (uint8)text[i];
+            hash *= 0x100000001b3ULL;
+        }
+        return hash;
+    }
+
+    static bool sameText(const uint8* a, const char* b, uint length)
+    {
+        for (uint i = 0; i < length; i++)
+            if (a[i] != (uint8)b[i])
+                return false;
+        return true;
+    }
+
+    void clearBuckets()
+    {
+        for (uint i = 0; i < m_buckets.getSize(); i++)
+            m_buckets[i] = NULL;
+    }
+
+    // Double the buckets and relink the nodes (the nodes do not move)
+    void grow()
+    {
+        cArray<Node*> old;
+        old.swap(m_buckets);
+        const uint oldSize = old.getSize();
+        m_buckets.changeSize(oldSize * 2, false);
+        clearBuckets();
+        for (uint i = 0; i < oldSize; i++)
+        {
+            Node* node = old[i];
+            while (node != NULL)
+            {
+                Node* next = node->next;
+                Node*& head =
+                    m_buckets[(uint)(node->hash & (m_buckets.getSize() - 1))];
+                node->next = head;
+                head = node;
+                node = next;
+            }
+        }
+    }
+
+    cArray<Node*> m_buckets;
+    uint m_count;
+};
+
+// The limit of the lines memoized per processor mode (see setLineMemoForTests())
+static uint g_memoLimit = 1u << 22;
+
+void IA32AssemblerStream::setLineMemoForTests(uint limit)
+{
+    g_memoLimit = limit;
+}
+
+/*
  * The encoding of an instruction line depends on its text and on the processor
  * mode only: a relative operand is relative to the start of the instruction and
  * a rip relative displacement to its end. The bytes are appended to the current
  * block, and the only other effect, the dependency of a label, is never
  * memoized (see IA32AssemblerStream::writeImmediate()). The memo is kept for the
  * whole run, like the candidate rows of candidates(): one per processor mode.
- * It stops growing at MEMO_LIMIT entries (the lines beyond it are assembled
+ * It stops growing at g_memoLimit entries (the lines beyond it are assembled
  * as before).
  */
-static const uint MEMO_LIMIT = 1u << 18;
-
 void IA32AssemblerStream::assembleLine(Parser& parser, const char* source,
                                        uint length)
 {
@@ -317,40 +477,28 @@ void IA32AssemblerStream::assembleLine(Parser& parser, const char* source,
     while ((end < length) && !cChar::isNewLine(source[end]))
         end++;
 
-    static cHash<cString, cArray<uint8> > memos[3];
-    static uint memoCount[3] = { 0, 0, 0 };
-    const uint mode = (uint)m_processorMode;
-    cHash<cString, cArray<uint8> >& memo = memos[mode];
+    static IA32LineMemo memos[3];
+    IA32LineMemo& memo = memos[(uint)m_processorMode];
 
-    cSArray<char> keyText;
-    keyText.changeSize(end - start + 1);
-    for (uint i = start; i < end; i++)
-        keyText[i - start] = source[i];
-    keyText[end - start] = 0;
-    cString key(keyText.getBuffer());
-
-    if (memo.hasKey(key))
+    const char* text = source + start;
+    const uint textLength = end - start;
+    uint hitCount = 0;
+    const uint8* hit = memo.lookup(text, textLength, hitCount);
+    if (hit != NULL)
     {
-        const cArray<uint8>& bytes = memo[key];
-        m_binary.appendBuffer(bytes.getBuffer(), bytes.getSize());
+        m_binary.appendBuffer(hit, hitCount);
         return;
     }
 
     const uint oldSize = m_binary.getCurrentBlockData().getSize();
     m_hasLabel = false;
     assembleInstruction(parser, source);
-    if (m_hasLabel || (memoCount[mode] >= MEMO_LIMIT))
+    if (m_hasLabel || (memo.count() >= g_memoLimit))
         return;
 
     // Record the bytes this line appended to the current block
     const cBuffer& block = m_binary.getCurrentBlockData();
-    const uint count = block.getSize() - oldSize;
-    cArray<uint8> bytes;
-    bytes.changeSize(count);
-    for (uint i = 0; i < count; i++)
-        bytes[i] = block[oldSize + i];
-    memo.append(key, bytes);
-    memoCount[mode]++;
+    memo.store(text, textLength, block, oldSize, block.getSize() - oldSize);
 }
 
 void IA32AssemblerStream::assembleInstruction(Parser& parser, const char* source)

@@ -172,6 +172,24 @@ const char* const MNEMONICS[] = {
     "fmadd", "fmsub", "fnmadd", "fnmsub",
     // SIMD
     "cnt", "addv", "movi",
+    // The bitwise select of the vectors (BSL, BIT, BIF), see the
+    // rows of selectRows below
+    "bsl", "bit", "bif",
+    // The minimum and the maximum of the vectors (SMAX, SMIN, UMAX,
+    // UMIN) and the reductions across the lanes (SMAXV, SMINV, UMAXV, UMINV),
+    // see the rows of minmaxRows below
+    "smax", "smin", "umax", "umin", "smaxv", "sminv", "umaxv", "uminv",
+    // The saturating add and subtract of the vectors of 64 bit lanes
+    // (SQADD, UQADD, SQSUB, UQSUB), see the rows of saturateRows below
+    "sqadd", "uqadd", "sqsub", "uqsub",
+    // The float compares of the vectors to a lane mask (FCMEQ,
+    // FCMGE, FCMGT and the zero forms FCMLE, FCMLT), and the conversions of
+    // the integer vectors to floats (SCVTF, UCVTF), see the rows of
+    // ARM_VECTOR_COMPARE_ROWS and ARM_VECTOR_CONVERT_ROWS below
+    "fcmeq", "fcmge", "fcmgt", "fcmle", "fcmlt",
+    // The conversions of two lanes between 2 x f32 and 2 x f64
+    // (FCVTL, FCVTL2, FCVTN, FCVTN2), see ARM_VECTOR_FCVT_ROWS
+    "fcvtl", "fcvtl2", "fcvtn", "fcvtn2",
     // The LSE atomic memory operations of 8, 16, 32 and 64 bits (the
     // compare-and-swap, the swap and the load-and-operate forms with every
     // a/l/al ordering), lowered by AMD64LoweringAtomic.cpp. The pair forms
@@ -217,6 +235,75 @@ const uint MNEMONIC_COUNT = sizeof(MNEMONICS) / sizeof(MNEMONICS[0]);
 { {0x1F028C20}, 1, "fmsub s0, s1, s2, s3", "v1=7fc00001 v2=7f800002 v3=3f800000", "" }, \
 { {0x1F220C20}, 1, "fnmadd s0, s1, s2, s3", "v1=00000000 v2=7f800000 v3=7f800001", "" }, \
 { {0x1F228C20}, 1, "fnmsub s0, s1, s2, s3", "v1=ffc00001 v2=00000000 v3=3f800000", "" }
+
+// The vector floats of 128 bits: the lane-wise add, subtract,
+// multiply, divide and negate of 2 x f64 (.2d) and 4 x f32 (.4s); further rows add
+// the 64 bit vectors of 2 x f32 (.2s), the by-element multiply included. The inputs
+// are the random cases of the row (the setup is empty); the last two rows
+// write a source register (v1 = v1 + v2), which the lowering must load first
+#define ARM_VECTOR_FLOAT_ROWS \
+{ {0x4E62D420}, 1, "fadd v0.2d, v1.2d, v2.2d", "", "" }, \
+{ {0x4E22D420}, 1, "fadd v0.4s, v1.4s, v2.4s", "", "" }, \
+{ {0x4EE2D420}, 1, "fsub v0.2d, v1.2d, v2.2d", "", "" }, \
+{ {0x4EA2D420}, 1, "fsub v0.4s, v1.4s, v2.4s", "", "" }, \
+{ {0x6E62DC20}, 1, "fmul v0.2d, v1.2d, v2.2d", "", "" }, \
+{ {0x6E22DC20}, 1, "fmul v0.4s, v1.4s, v2.4s", "", "" }, \
+{ {0x6E62FC20}, 1, "fdiv v0.2d, v1.2d, v2.2d", "", "" }, \
+{ {0x6E22FC20}, 1, "fdiv v0.4s, v1.4s, v2.4s", "", "" }, \
+{ {0x6EE0F820}, 1, "fneg v0.2d, v1.2d", "", "" }, \
+{ {0x6EA0F820}, 1, "fneg v0.4s, v1.4s", "", "" }, \
+{ {0x4E62D421}, 1, "fadd v1.2d, v1.2d, v2.2d", "", "" }, \
+{ {0x6E22FC21}, 1, "fdiv v1.4s, v1.4s, v2.4s", "", "" }, \
+{ {0x0E22D420}, 1, "fadd v0.2s, v1.2s, v2.2s", "", "" }, \
+{ {0x0EA2D420}, 1, "fsub v0.2s, v1.2s, v2.2s", "", "" }, \
+{ {0x2E22DC20}, 1, "fmul v0.2s, v1.2s, v2.2s", "", "" }, \
+{ {0x2E22FC20}, 1, "fdiv v0.2s, v1.2s, v2.2s", "", "" }, \
+{ {0x2EA0F820}, 1, "fneg v0.2s, v1.2s", "", "" }, \
+{ {0x0E22D421}, 1, "fadd v1.2s, v1.2s, v2.2s", "", "" }, \
+{ {0x0F829020}, 1, "fmul v0.2s, v1.2s, v2.s[0]", "", "" }
+
+// The float compares of 2 x f64 (.2d) and 4 x f32 (.4s) to a lane
+// mask: the register forms and the #0.0 forms (the zero operand is a splat).
+// The lanes are random values with the edge values (NaN lanes included), so
+// the NaN lanes are false for FCMEQ, FCMGE and FCMGT as on ARM. The mask
+// select of the lifter (OP_SELECT by the mask) is part of each row. The last
+// row aliases the destination with the second source
+#define ARM_VECTOR_COMPARE_ROWS \
+{ {0x4E62E420}, 1, "fcmeq v0.2d, v1.2d, v2.2d", "", "" }, \
+{ {0x6E22E420}, 1, "fcmge v0.4s, v1.4s, v2.4s", "", "" }, \
+{ {0x6E62E420}, 1, "fcmge v0.2d, v1.2d, v2.2d", "", "" }, \
+{ {0x6EE2E420}, 1, "fcmgt v0.2d, v1.2d, v2.2d", "", "" }, \
+{ {0x6EE1E441}, 1, "fcmgt v1.2d, v2.2d, v1.2d", "", "" }, \
+{ {0x4EE0D820}, 1, "fcmeq v0.2d, v1.2d, #0.0", "", "" }, \
+{ {0x4EA0C820}, 1, "fcmgt v0.4s, v1.4s, #0.0", "", "" }, \
+{ {0x6EE0C820}, 1, "fcmge v0.2d, v1.2d, #0.0", "", "" }, \
+{ {0x6EE0D820}, 1, "fcmle v0.2d, v1.2d, #0.0", "", "" }, \
+{ {0x6EA0D820}, 1, "fcmle v0.4s, v1.4s, #0.0", "", "" }, \
+{ {0x4EA0E820}, 1, "fcmlt v0.4s, v1.4s, #0.0", "", "" }
+
+// The integer vectors of 2 x 64 (.2d) and 4 x 32 (.4s) bit lanes to
+// floats of the same lanes: signed (SCVTF) and unsigned (UCVTF), with the
+// fixed point counts (#fbits) and the aliased rows. The random lanes cover the
+// values at and above 2^63 (unsigned) and the negative values (signed)
+#define ARM_VECTOR_CONVERT_ROWS \
+{ {0x4E61D820}, 1, "scvtf v0.2d, v1.2d", "", "" }, \
+{ {0x6E61D820}, 1, "ucvtf v0.2d, v1.2d", "", "" }, \
+{ {0x4E21D820}, 1, "scvtf v0.4s, v1.4s", "", "" }, \
+{ {0x6E21D820}, 1, "ucvtf v0.4s, v1.4s", "", "" }, \
+{ {0x4F5FE420}, 1, "scvtf v0.2d, v1.2d, #33", "", "" }, \
+{ {0x6F39E420}, 1, "ucvtf v0.4s, v1.4s, #7", "", "" }, \
+{ {0x4F3DE420}, 1, "scvtf v0.4s, v1.4s, #3", "", "" }, \
+{ {0x6F7FE420}, 1, "ucvtf v0.2d, v1.2d, #1", "", "" }, \
+{ {0x4E61D821}, 1, "scvtf v1.2d, v1.2d", "", "" }
+
+// The conversions of two lanes, fcvtl and fcvtl2 (2 x f32 to 2 x f64),
+// fcvtn and fcvtn2 (2 x f64 to 2 x f32, the 64 bit half of the destination
+// written, the other half kept by fcvtn2)
+#define ARM_VECTOR_FCVT_ROWS \
+{ {0x0E617820}, 1, "fcvtl v0.2d, v1.2s", "", "" }, \
+{ {0x4E617862}, 1, "fcvtl2 v2.2d, v3.4s", "", "" }, \
+{ {0x0E616820}, 1, "fcvtn v0.2s, v1.2d", "", "" }, \
+{ {0x4E616820}, 1, "fcvtn2 v0.4s, v1.2d", "", "" }
 
 // The rows of the static musl guests, { {words}, count, "text", "setup", "expected" }
 // (expected is not used: the oracle is the interpreter)
@@ -887,6 +974,42 @@ uint nanWidth(const char* text, uint mnemonicLen)
     }
 }
 
+// The lane width (64 for .2d, 32 for .4s) of a vector float add, subtract,
+// multiply, divide or negate, 0 for the other rows. Each lane of
+// such a result has the NaN rule of its scalar form: the default NaN of an
+// invalid operation is negative on the x86 host and positive on ARM, so a
+// NaN lane is compared by class (see compareCase())
+uint vectorNaNWidth(const char* text)
+{
+    // The conversions compare their destination lanes (fcvtl: 64 bit,
+    // fcvtn: 32 bit lanes)
+    if (strncmp(text, "fcvtl", 5) == 0)
+        return 64;
+    if (strncmp(text, "fcvtn", 5) == 0)
+        return 32;
+    const uint length = mnemonicLength(text);
+    const bool isArithmetic = (length == 4) &&
+        ((strncmp(text, "fadd", 4) == 0) || (strncmp(text, "fsub", 4) == 0) ||
+         (strncmp(text, "fmul", 4) == 0) || (strncmp(text, "fdiv", 4) == 0) ||
+         (strncmp(text, "fneg", 4) == 0));
+    if (!isArithmetic || !isVectorText(text))
+        return 0;
+    if (strstr(text, ".2d") != NULL)
+        return 64;
+    if ((strstr(text, ".4s") != NULL) || (strstr(text, ".2s") != NULL))
+        return 32;
+    return 0;
+}
+
+// The lane 'index' of 'bits' bits (64 or 32) of a 128 bit value
+uint64 vectorLane(uint64 lo, uint64 hi, uint index, uint bits)
+{
+    const uint64 word = (index * bits < 64) ? lo : hi;
+    const uint shift = (index * bits) % 64;
+    const uint64 mask = (bits == 64) ? ~(uint64)0 : (((uint64)1 << bits) - 1);
+    return (word >> shift) & mask;
+}
+
 // Does the text have a half precision register operand (h0-h31)
 bool hasHalfOperand(const char* text)
 {
@@ -943,6 +1066,22 @@ public:
         static const CorpusRow fusedRows[] = { ARM_FUSED_ROWS };
         for (uint i = 0; i < sizeof(fusedRows) / sizeof(fusedRows[0]); i++)
             considerCorpus(fusedRows[i], NULL, 0, false);
+        // The vector float rows of add, subtract, multiply, divide, negate
+        static const CorpusRow vectorFloat[] = { ARM_VECTOR_FLOAT_ROWS };
+        for (uint i = 0; i < sizeof(vectorFloat) / sizeof(vectorFloat[0]); i++)
+            considerCorpus(vectorFloat[i], NULL, 0, false);
+        // The vector compares to a lane mask and the vector
+        // integer to float conversions (see the macros above)
+        static const CorpusRow vectorCompare[] = { ARM_VECTOR_COMPARE_ROWS };
+        for (uint i = 0; i < sizeof(vectorCompare) / sizeof(vectorCompare[0]); i++)
+            considerCorpus(vectorCompare[i], NULL, 0, false);
+        static const CorpusRow vectorConvert[] = { ARM_VECTOR_CONVERT_ROWS };
+        for (uint i = 0; i < sizeof(vectorConvert) / sizeof(vectorConvert[0]); i++)
+            considerCorpus(vectorConvert[i], NULL, 0, false);
+        // The two lane conversions (fcvtl, fcvtn; see the macro above)
+        static const CorpusRow fcvtRows[] = { ARM_VECTOR_FCVT_ROWS };
+        for (uint i = 0; i < sizeof(fcvtRows) / sizeof(fcvtRows[0]); i++)
+            considerCorpus(fcvtRows[i], NULL, 0, false);
         // The scalar floating point rows (no arrangement)
         static const CorpusRow simdFloat[] = { ARM64_SIMD_ROWS_FLOAT };
         for (uint i = 0; i < sizeof(simdFloat) / sizeof(simdFloat[0]); i++)
@@ -953,6 +1092,64 @@ public:
         for (uint i = 0; i < sizeof(simdInteger) / sizeof(simdInteger[0]); i++)
             considerCorpus(simdInteger[i], SIMD_INTEGER_MNEMONICS,
                            SIMD_INTEGER_COUNT, false);
+        // The bitwise select of 16 and 8 bytes (BSL, BIT, BIF; the
+        // vector forms, which the text rows above leave out). Random inputs
+        // with the edge values, the interpreter against the lowered code
+        static const CorpusRow selectRows[] = {
+            { { 0x6e671cc5 }, 1, "bsl v5.16b, v6.16b, v7.16b", "", NULL },
+            { { 0x6eab1d49 }, 1, "bit v9.16b, v10.16b, v11.16b", "", NULL },
+            { { 0x6eee1dac }, 1, "bif v12.16b, v13.16b, v14.16b", "", NULL },
+            { { 0x2e651c83 }, 1, "bsl v3.8b, v4.8b, v5.8b", "", NULL },
+            { { 0x2eb61eb4 }, 1, "bit v20.8b, v21.8b, v22.8b", "", NULL },
+            { { 0x2ee01ffe }, 1, "bif v30.8b, v31.8b, v0.8b", "", NULL },
+            { { 0x6e621d22 }, 1, "bsl v2.16b, v9.16b, v2.16b", "", NULL },
+            { { 0x2e601c00 }, 1, "bsl v0.8b, v0.8b, v0.8b", "", NULL },
+        };
+        for (uint i = 0; i < sizeof(selectRows) / sizeof(selectRows[0]); i++)
+            considerCorpus(selectRows[i], NULL, 0, false);
+        // The minimum and maximum of 8, 16 and 32 bit lanes of 64 and
+        // 128 bits (signed and unsigned), and the reductions over the lanes
+        // (the reduction lifts to a chain of scalar minimum and maximum of the
+        // lanes). Random inputs with the edge values, the interpreter against
+        // the lowered code
+        static const CorpusRow minmaxRows[] = {
+            { { 0x2ea764c5 }, 1, "umax v5.2s, v6.2s, v7.2s", "", NULL },
+            { { 0x6ea76cc5 }, 1, "umin v5.4s, v6.4s, v7.4s", "", NULL },
+            { { 0x0e236441 }, 1, "smax v1.8b, v2.8b, v3.8b", "", NULL },
+            { { 0x4e236c41 }, 1, "smin v1.16b, v2.16b, v3.16b", "", NULL },
+            { { 0x2e636441 }, 1, "umax v1.4h, v2.4h, v3.4h", "", NULL },
+            { { 0x6e636c41 }, 1, "umin v1.8h, v2.8h, v3.8h", "", NULL },
+            { { 0x4ea664a4 }, 1, "smax v4.4s, v5.4s, v6.4s", "", NULL },
+            { { 0x0ea66ca4 }, 1, "smin v4.2s, v5.2s, v6.2s", "", NULL },
+            { { 0x2e30a820 }, 1, "umaxv b0, v1.8b", "", NULL },
+            { { 0x6e31a820 }, 1, "uminv b0, v1.16b", "", NULL },
+            { { 0x0e70a862 }, 1, "smaxv h2, v3.4h", "", NULL },
+            { { 0x4eb1a862 }, 1, "sminv s2, v3.4s", "", NULL },
+            { { 0x6e70a862 }, 1, "umaxv h2, v3.8h", "", NULL },
+            { { 0x6eb1a862 }, 1, "uminv s2, v3.4s", "", NULL },
+            { { 0x4e30a821 }, 1, "smaxv b1, v1.16b", "", NULL },
+        };
+        for (uint i = 0; i < sizeof(minmaxRows) / sizeof(minmaxRows[0]); i++)
+            considerCorpus(minmaxRows[i], NULL, 0, false);
+        // The saturating add and subtract of two 64 bit lanes (.2d,
+        // signed and unsigned). Random inputs with the edge values, the
+        // interpreter against the lowered code
+        static const CorpusRow saturateRows[] = {
+            { { 0x6ee70cc5 }, 1, "uqadd v5.2d, v6.2d, v7.2d", "", NULL },
+            { { 0x6ee32c41 }, 1, "uqsub v1.2d, v2.2d, v3.2d", "", NULL },
+            { { 0x4ee62ca4 }, 1, "sqsub v4.2d, v5.2d, v6.2d", "", NULL },
+            { { 0x4ee60ca4 }, 1, "sqadd v4.2d, v5.2d, v6.2d", "", NULL },
+            { { 0x6eeb2d49 }, 1, "uqsub v9.2d, v10.2d, v11.2d", "", NULL },
+            { { 0x6efe0fe0 }, 1, "uqadd v0.2d, v31.2d, v30.2d", "", NULL },
+            // The lanes of 8, 16 and 32 bits of the 64 bit vectors
+            { { 0x2ea32c41 }, 1, "uqsub v1.2s, v2.2s, v3.2s", "", NULL },
+            { { 0x0e260ca4 }, 1, "sqadd v4.8b, v5.8b, v6.8b", "", NULL },
+            { { 0x0e662ca4 }, 1, "sqsub v4.4h, v5.4h, v6.4h", "", NULL },
+            { { 0x2e2b2d49 }, 1, "uqsub v9.8b, v10.8b, v11.8b", "", NULL },
+            { { 0x0ebe0fe0 }, 1, "sqadd v0.2s, v31.2s, v30.2s", "", NULL },
+        };
+        for (uint i = 0; i < sizeof(saturateRows) / sizeof(saturateRows[0]); i++)
+            considerCorpus(saturateRows[i], NULL, 0, false);
         // The scalar rows of the disassembler corpus, for the mnemonics the
         // semantics corpus doesn't have in scalar form
         static const TextRow3 text3[] = { ARM64_TEXT_ROWS };
@@ -1408,6 +1605,22 @@ private:
             const uint64 expectedHi = value.getWord(1);
             if ((actualLo == expectedLo) && (actualHi == expectedHi))
                 continue;
+            // A vector float result: every lane is equal, or both
+            // lanes are NaN
+            const uint laneW = vectorNaNWidth(row.m_text);
+            if (laneW != 0)
+            {
+                bool lanesOk = true;
+                for (uint lane = 0; lane < 128 / laneW; lane++)
+                {
+                    const uint64 a = vectorLane(actualLo, actualHi, lane, laneW);
+                    const uint64 e = vectorLane(expectedLo, expectedHi, lane, laneW);
+                    if ((a != e) && !(isNaNLane(a, laneW) && isNaNLane(e, laneW)))
+                        lanesOk = false;
+                }
+                if (lanesOk)
+                    continue;
+            }
             // (a NaN result may be in any register: the rule is per register)
             const bool nanClass = (nanW != 0) &&
                 isNaNLane(actualLo, nanW) && isNaNLane(expectedLo, nanW) &&
