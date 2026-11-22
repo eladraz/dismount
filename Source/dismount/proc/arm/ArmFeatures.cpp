@@ -120,7 +120,7 @@ const FeatureInfo gFeatures[ArmFeatures::FEATURES_COUNT] = {
     /* FEAT_DPB */           { "ccpp",            SUPPORT_NONE },
     // PAuth: xpaci, xpacd and xpaclri strip the code exactly (47 bit addresses of
     // the user mode, checked against the M4); the hint space forms (paciasp,
-    // autiasp...) are lifted to a helper (ARM_HELPER_INSTRUCTION); the keys and the
+    // autiasp...) are nop, as on a CPU without FEAT_PAuth; the keys and the
     // QARMA algorithm are not modeled, so pac*, aut*, the branches and returns with
     // authentication and ldraa / ldrab are not lifted
     /* FEAT_PAUTH */         { "pauth",           SUPPORT_PARTIAL_VERIFIED },

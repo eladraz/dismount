@@ -2906,7 +2906,18 @@
     { {0xdac143e0}, 1, "xpaci x0", "x0=56ffc14c7b35b3a2", "x0=ffffc14c7b35b3a2" }, \
     { {0xdac147e0}, 1, "xpacd x0", "x0=56ffc14c7b35b3a2", "x0=ffffc14c7b35b3a2" }, \
     { {0xd50320ff}, 1, "xpaclri", "x30=56ffc14c7b35b3a2", "x30=ffffc14c7b35b3a2" }, \
-    { {0xd503233f}, 1, "paciasp", "", "exit=helper" }, \
+    { {0xd503211f}, 1, "pacia1716", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2" }, \
+    { {0xd503215f}, 1, "pacib1716", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2" }, \
+    { {0xd503219f}, 1, "autia1716", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2" }, \
+    { {0xd50321df}, 1, "autib1716", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2" }, \
+    { {0xd503231f}, 1, "paciaz", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2" }, \
+    { {0xd503233f}, 1, "paciasp", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2" }, \
+    { {0xd503235f}, 1, "pacibz", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2" }, \
+    { {0xd503237f}, 1, "pacibsp", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2" }, \
+    { {0xd503239f}, 1, "autiaz", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2" }, \
+    { {0xd50323bf}, 1, "autiasp", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2" }, \
+    { {0xd50323df}, 1, "autibz", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2" }, \
+    { {0xd50323ff}, 1, "autibsp", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2", "x16=1122334455667788 x17=99aabbccddeeff00 x30=56ffc14c7b35b3a2" }, \
     { {0x19010440}, 1, "cpyfp [x0]!, [x1]!, x2!", "", "exit=undefined" }, \
     { {0xd5380600}, 1, "mrs x0, id_aa64isar0_el1", "", "exit=helper" }, \
 

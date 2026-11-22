@@ -98,6 +98,12 @@ public:
                         IA32eInstructionSet::DisassemblerTypes processorMode);
 
     /*
+     * Test hook: the number of lines memoized per processor mode (2^22 by
+     * default)
+     */
+    static void setLineMemoForTests(uint limit);
+
+    /*
      * Destructor. Compile the stream (if any data is pending) and never throws.
      */
     virtual ~IA32AssemblerStream();

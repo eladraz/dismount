@@ -72,7 +72,7 @@
  *   OP_XOR                             DONE   WP8b; 128 bits
  *   OP_NOT                             DONE   WP8b; 128 bits
  *   OP_AND_NOT                         DONE   WP8b; 128 bits
- *   OP_BITWISE_SELECT                  TODO   later
+ *   OP_BITWISE_SELECT                  DONE   128 bits and vectors up to 64 bits
  *   OP_SHIFT_LEFT                      DONE   WP8b count >= width clamped
  *   OP_SHIFT_RIGHT_LOGICAL             DONE   WP8b
  *   OP_SHIFT_RIGHT_ARITHMETIC          DONE   WP8b
@@ -102,7 +102,7 @@
  *   OP_FLOAT_NEGATE                    DONE   sign bit toggled (btc)
  *   OP_FLOAT_COPY_SIGN                 TODO   later
  *   OP_FLOAT_ROUND                     DONE   roundsd/roundss (SSE4.1), all modes (AMD64LoweringFloat.cpp section 6)
- *   OP_FLOAT_CONVERT                   DONE   f32<->f64 (cvtss2sd/cvtsd2ss)
+ *   OP_FLOAT_CONVERT                   DONE   f32<->f64 (cvtss2sd/cvtsd2ss); 2-lane vectors (cvtps2pd/cvtpd2ps)
  *   OP_SIGNED_TO_FLOAT                 DONE   8-64 to f32/f64 (cvtsi2ss/sd)
  *   OP_UNSIGNED_TO_FLOAT               DONE   8-64 to f32/f64, 64 bit halve-and-double (sticky bit)
  *   OP_FLOAT_TO_SIGNED                 DONE   32/64 toward zero, indefinite/NaN-zero/NaN-max (cvtt + cmov); every rounding mode but odd (round first)
@@ -112,15 +112,15 @@
  *   OP_FLOAT_GET_EXPONENT              TODO   later
  *   OP_FLOAT_RECIPROCAL_ESTIMATE       TODO   later
  *   OP_FLOAT_RECIPROCAL_SQRT_ESTIMATE  TODO   later
- *   OP_ADD_SATURATE_SIGNED             TODO   later
- *   OP_ADD_SATURATE_UNSIGNED           TODO   later
- *   OP_SUBTRACT_SATURATE_SIGNED        TODO   later
- *   OP_SUBTRACT_SATURATE_UNSIGNED      TODO   later
+ *   OP_ADD_SATURATE_SIGNED             DONE   8-64 bits (one lane of the SIMD lifts)
+ *   OP_ADD_SATURATE_UNSIGNED           DONE   8-64 bits
+ *   OP_SUBTRACT_SATURATE_SIGNED        DONE   8-64 bits
+ *   OP_SUBTRACT_SATURATE_UNSIGNED      DONE   8-64 bits
  *   OP_AVERAGE_UNSIGNED                TODO   later
- *   OP_MINIMUM_SIGNED                  TODO   later
- *   OP_MINIMUM_UNSIGNED                TODO   later
- *   OP_MAXIMUM_SIGNED                  TODO   later
- *   OP_MAXIMUM_UNSIGNED                TODO   later
+ *   OP_MINIMUM_SIGNED                  DONE   8-64 cmp+cmov, vectors of 8/16/32-bit lanes (pmin, SSE4.1)
+ *   OP_MINIMUM_UNSIGNED                DONE   as OP_MINIMUM_SIGNED
+ *   OP_MAXIMUM_SIGNED                  DONE   as OP_MINIMUM_SIGNED
+ *   OP_MAXIMUM_UNSIGNED                DONE   as OP_MINIMUM_SIGNED
  *   OP_ABSOLUTE                        TODO   later
  *   OP_MULTIPLY_HIGH_ROUNDING          TODO   later
  *   OP_SHIFT_RIGHT_ROUNDING            TODO   later

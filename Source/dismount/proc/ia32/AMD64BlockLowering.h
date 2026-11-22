@@ -145,6 +145,9 @@ private:
     // The float values of 8 to 64 bits: their bits are moved as an integer
     void lowerWideFloatLoad(const SemanticInstruction& instruction);
     void lowerWideFloatStore(const SemanticInstruction& instruction);
+    // The minimum and maximum (signed and unsigned) of the vectors of
+    // 8, 16 or 32 bit lanes of 64 or 128 bits (pmin/pmax, SSE2 and SSE4.1)
+    void lowerWideMinMax(const SemanticInstruction& instruction);
 
     // Write a line of assembly (the lines of an IR instruction are assembled
     // together, see flush())
@@ -231,6 +234,19 @@ private:
     bool lowerWide(const SemanticInstruction& instruction);
     bool lowerIntegerExtra(const SemanticInstruction& instruction);
     bool lowerFloat(const SemanticInstruction& instruction);
+    // The vector floats of 128 bits (2 x f64, 4 x f32): add, subtract,
+    // multiply, divide and negate, one packed SSE instruction (AMD64LoweringFloat.cpp,
+    // section 9)
+    void lowerVectorFloat(const SemanticInstruction& instruction);
+    // AMD64LoweringFloat.cpp, section 9: the compare of 2 x f64 or
+    // 4 x f32 to a lane mask (cmppd/cmpps), the select of a 128 bit integer
+    // vector by a lane mask (pand/pandn/por), and the conversion of 2 x 64 or
+    // 4 x 32 bit integers to floats (lane by lane through the scalar
+    // conversion, cvtdq2ps for the signed 4 x 32)
+    void lowerVectorCompare(const SemanticInstruction& instruction);
+    void lowerVectorSelect(const SemanticInstruction& instruction);
+    void lowerVectorIntegerToFloat(const SemanticInstruction& instruction);
+    void lowerVectorConvert(const SemanticInstruction& instruction);
 
     // The scalar floating point lowering (AMD64LoweringFloat.cpp): the
     // width in bits (32 or 64) of a scalar float type, throws for the others
@@ -286,6 +302,12 @@ private:
     // The conversions between the floats and the integers (section 4 of
     // AMD64LoweringFloat.cpp)
     void lowerIntegerToFloat(const SemanticInstruction& instruction);
+    // The conversion of the integer in rax (extended to 64 bits: signed, or
+    // zero extended, or the unsigned 64 bit value) to xmm0 of 'bits', with
+    // 'fraction' fixed point bits and the rounding 'mode' (shared by
+    // the scalar and the lane forms). Clobbers rcx, rdx, xmm1 and the flags
+    void lineIntegerToFloat(bool isSigned, uint sourceBits, uint bits,
+                            uint fraction, SemanticOperation::RoundingMode mode);
     void lowerFloatToInteger(const SemanticInstruction& instruction);
     void lowerFloatConvert(const SemanticInstruction& instruction);
     // OP_FLOAT_CLASSIFY of a scalar f32/f64: the fclass mask (section 5 of
@@ -317,6 +339,10 @@ private:
     void lowerBitReverse(const SemanticInstruction& instruction);
     void lowerHighSignedUnsigned(const SemanticInstruction& instruction);
     void lowerAddCarry(const SemanticInstruction& instruction);
+    // The minimum and maximum of the integers of 8 to 64 bits (cmp, cmov)
+    void lowerMinMax(const SemanticInstruction& instruction);
+    // The saturating add and subtract (signed and unsigned) of 64 bits
+    void lowerSaturate(const SemanticInstruction& instruction);
     // The atomic operations (AMD64LoweringAtomic.cpp). The loops of the RMW
     // combine operations use a local label, so they are lowered by lowerBlock()
     void lowerAtomic(const SemanticInstruction& instruction);
