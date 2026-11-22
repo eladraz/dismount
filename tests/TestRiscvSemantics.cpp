@@ -60,6 +60,23 @@ static const RiscvSemanticRow gRiscv64SemanticRows[] = {
     RISCV64_SEMANTIC_ROWS
 };
 
+// The fcsr fields (fflags, frm) through the CSR instructions: the lifted block
+// is run after the sub-register rule. The codes are the instruction bytes in
+// stream order (csrc fflags, a0 is 0x00153073). fcsr is compared in its low 8 bits.
+static const RiscvSemanticRow gRiscvFenvRows[] = {
+    { "73301500", "csrc fflags, a0", "x10=13 fcsr=ff", "fcsr=ec" },
+    { "73301500", "csrc fflags, a0 (high bits of the source are ignored)", "x10=ffffffe0 fcsr=ff", "fcsr=ff" },
+    { "73201500", "csrs fflags, a0", "x10=a fcsr=40", "fcsr=4a" },
+    { "73252000", "frrm a0", "fcsr=e4", "x10=7 fcsr=e4" },
+    { "f3221000", "frflags t0", "fcsr=ff", "x5=1f fcsr=ff" },
+    { "f3352600", "csrrc a1, frm, a2", "x12=2 fcsr=e4", "x11=7 fcsr=a4" },
+    { "f3151600", "csrrw a1, fflags, a2", "x12=25 fcsr=e9", "x11=9 fcsr=e5" },
+    { "73102500", "fsrm a0", "x10=3 fcsr=1f", "fcsr=7f" },
+    { "73202500", "csrs frm, a0 (only the field bits of the source count)", "x10=ff00 fcsr=3", "fcsr=3" },
+    { "f3151000", "csrrw a1, fflags, zero", "fcsr=ff", "x11=1f fcsr=e0" },
+    { NULL, NULL, NULL, NULL }
+};
+
 static const RiscvSemanticRow gRiscv32SemanticRows[] = {
     RISCV32_SEMANTIC_ROWS
 };
@@ -302,7 +319,9 @@ private:
     // Run a row on RV64 or RV32. The row is OK if the state after the
     // instructions is the expected one: the registers which the row names have
     // the value, all the others are unchanged
-    void runRow(const RiscvSemanticRow& row, bool is64)
+    // 'legalize': the block is run after the sub-register rule of the legalizer
+    // (the translator's form), which refuses a block it can't rewrite
+    void runRow(const RiscvSemanticRow& row, bool is64, bool legalize = false)
     {
         const RiscvInstructionSet::DisassemblerTypes type = is64 ?
             RiscvInstructionSet::RISCV_RV64 : RiscvInstructionSet::RISCV_RV32;
@@ -383,6 +402,22 @@ private:
         block.setFallThroughAddress(ProcessorAddress(is64 ?
                 ProcessorAddress::PROCESSOR_64 : ProcessorAddress::PROCESSOR_32,
                 (pc + code.getSize()) & addressMask));
+
+        if (legalize)
+        {
+            ArchitectureDescriptionPtr host(
+                    ArchitectureDescriptionFactory::getArchitecture(
+                            OpcodeSubsystems::DISASSEMBLER_AMD_64));
+            SemanticLegalizer legalizer(architecture, host);
+            try
+            {
+                legalizer.expandSubRegisters(block);
+            } catch (cException&)
+            {
+                RISCV_SEMANTIC_FAIL(row.m_text, "the legalizer refuses the block");
+                return;
+            }
+        }
 
         SemanticInterpreter interpreter(architecture, memory);
         for (uint i = 1; i < 32; i++)
@@ -565,6 +600,14 @@ private:
                 RISCV_SEMANTIC_FAIL(row.m_text, message);
             }
         }
+    }
+
+    // The fcsr fields through the CSR instructions, run as the translator runs them
+    void testFenvCsrRows()
+    {
+        for (const RiscvSemanticRow* row = gRiscvFenvRows; row->m_text != NULL; row++)
+            runRow(*row, true, true);
+        TESTS_ASSERT(m_failures == 0);
     }
 
     void testRows()
@@ -769,6 +812,7 @@ private:
     {
         testCoverage();
         testRows();
+        testFenvCsrRows();
         testSubRegisterOffsetRead();
         testClassification();
         testHelpers();

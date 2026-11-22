@@ -104,9 +104,24 @@
  * OP_FLOAT_ROUND and the float to integer conversions take the directed
  * modes), the behaviors other than the default and BEHAVIOR_MINMAX_NUMBER (BEHAVIOR_MULTIPLY_EXTENDED, the ARM
  * minimum and maximum propagation rules BEHAVIOR_MINMAX_PROPAGATE_NAN: they
- * throw), the vector floats, and the float moves, loads and
+ * throw), the vector floats other than section 9, and the float moves, loads and
  * stores (BITCAST and the 128 bit values). The refused ones throw
  * "AMD64 lowering: operation ...".
+ *
+ *   Section 9  vector floats of 128 bits (2 x f64, 4 x f32): OP_FLOAT_ADD,
+ *              SUBTRACT, MULTIPLY, DIVIDE (addpd/addps ...) and NEGATE (the
+ *              sign mask, xorpd/xorps). The rounding and the NaN rules are
+ *              the scalar ones. The other vector float operations throw.
+ *              The same five operations of 64 bit vectors (2 x f32),
+ *              on the low qword of the registers (movq in and out).
+ *              OP_COMPARE of the vectors to a lane mask (cmppd/cmpps
+ *              with the predicate of the condition: EQ, NEQ, LT, LE, GT and
+ *              GE of the ordered forms, ORD, UNORD; the NaN lanes are false
+ *              except NEQ and UNORD), OP_SELECT of a 128 bit integer vector
+ *              by a lane mask (pand, pandn, por), and OP_SIGNED_TO_FLOAT /
+ *              OP_UNSIGNED_TO_FLOAT of 2 x 64 and 4 x 32 bit lanes (lane by
+ *              lane through the scalar conversion; the signed 4 x 32 with
+ *              cvtdq2ps in the nearest modes). The other vector forms throw.
  *
  * The float to integer conversions are branch free (the saturation and the
  * selections are cmov), so they are lowered by lower() and by lowerBlock().
@@ -706,36 +721,29 @@ void BlockLowering::loadScaledXmm(const SemanticOperand& source, uint sourceBits
         roundXmm0(mode, sourceBits);
 }
 
-void BlockLowering::lowerIntegerToFloat(const SemanticInstruction& instruction)
+// The integer in rax (extended to 64 bits: signed, zero extended, or the
+// unsigned 64 bit value) to xmm0 (shared by the scalar and the lane
+// forms of the conversion)
+void BlockLowering::lineIntegerToFloat(bool isSigned, uint sourceBits, uint bits,
+                                       uint fraction,
+                                       SemanticOperation::RoundingMode mode)
 {
-    const SemanticOperation::Operation operation = instruction.getOperation();
-    const SemanticOperand& destination = instruction.getDestination();
-    const SemanticOperand& source = instruction.getSource(0);
-    const uint bits = getFloatWidth(destination.getType());
-    const uint sourceBits = getWidth(source.getType(), WIDTH_INTEGERS);
-    checkFloatBehavior(instruction);
-    checkIntegerToFloatRounding(instruction);
-    const SemanticOperation::RoundingMode mode = instruction.getRoundingMode();
     // The fixed point count: the result is the integer times 2^-fraction.
     // The scaling by a power of two is exact (no subnormal result: the count
     // is at most 64), so rounding then scaling is the one rounding of the
     // interpreter
-    const uint fraction = getFractionBits(instruction);
     const double scale = powerOfTwo(-(int)fraction);
-    const bool isSigned = (operation == SemanticOperation::OP_SIGNED_TO_FLOAT);
     const bool isDouble = (bits == 64);
     if (isSigned || (sourceBits < 64))
     {
         // The value is below 2^63 (a narrower unsigned integer is zero
         // extended): its 64 bit form converts with one rounding
-        load(SCRATCH_A, source, isSigned ? EXTEND_SIGN : EXTEND_ZERO);
         lineConvertToFloat(isDouble ? "cvtsi2sd xmm0, rax" : "cvtsi2ss xmm0, rax", mode);
         if (fraction != 0)
         {
             loadPatternXmm(1, floatPattern(scale, bits), bits);
             line(isDouble ? "mulsd xmm0, xmm1" : "mulss xmm0, xmm1");
         }
-        storeXmm(destination, bits);
         return;
     }
 
@@ -743,7 +751,6 @@ void BlockLowering::lowerIntegerToFloat(const SemanticInstruction& instruction)
     // back (a sticky bit), converts with one rounding; the value is doubled
     // again when its sign bit (the bit 63) was set. Both factors are exact
     char text[120];
-    load(SCRATCH_A, source, EXTEND_ZERO);
     line("mov rdx, rax");
     line("shr rdx, 1");
     line("mov rcx, rax");
@@ -764,6 +771,24 @@ void BlockLowering::lowerIntegerToFloat(const SemanticInstruction& instruction)
     line("cmovs rcx, rdx");
     line(isDouble ? "movq xmm1, rcx" : "movd xmm1, ecx");
     line(isDouble ? "mulsd xmm0, xmm1" : "mulss xmm0, xmm1");
+}
+
+void BlockLowering::lowerIntegerToFloat(const SemanticInstruction& instruction)
+{
+    const SemanticOperation::Operation operation = instruction.getOperation();
+    const SemanticOperand& destination = instruction.getDestination();
+    const SemanticOperand& source = instruction.getSource(0);
+    const uint bits = getFloatWidth(destination.getType());
+    const uint sourceBits = getWidth(source.getType(), WIDTH_INTEGERS);
+    checkFloatBehavior(instruction);
+    checkIntegerToFloatRounding(instruction);
+    const SemanticOperation::RoundingMode mode = instruction.getRoundingMode();
+    const uint fraction = getFractionBits(instruction);
+    const bool isSigned = (operation == SemanticOperation::OP_SIGNED_TO_FLOAT);
+    // The unsigned 64 bit value is zero extended too (lineIntegerToFloat
+    // takes the value of rax as it is)
+    load(SCRATCH_A, source, isSigned ? EXTEND_SIGN : EXTEND_ZERO);
+    lineIntegerToFloat(isSigned, sourceBits, bits, fraction, mode);
     storeXmm(destination, bits);
 }
 
@@ -1480,11 +1505,440 @@ void BlockLowering::lowerFloatMultiplyAdd(const SemanticInstruction& instruction
 }
 
 /////////////////////////////////////////////////////////////////////////////
+// Section 9: vector floats of 128 bits
+/////////////////////////////////////////////////////////////////////////////
+
+namespace {
+
+// A 128 bit vector of 2 x f64 or 4 x f32 (the vector floats of section 9)
+bool isVectorFloat128(const SemanticType& type)
+{
+    if ((type.getKind() != SemanticType::KIND_FLOAT) || !type.isVector() ||
+        type.isScalable() || (type.getTotalBits() != 128))
+        return false;
+    return ((type.getFloatFormat() == SemanticType::FLOAT_DOUBLE) &&
+            (type.getLanes() == 2)) ||
+           ((type.getFloatFormat() == SemanticType::FLOAT_SINGLE) &&
+            (type.getLanes() == 4));
+}
+
+// A 64 bit vector of 2 x f32: the arithmetic of section 9 on the
+// low qword of the SSE registers
+bool isVectorFloat64(const SemanticType& type)
+{
+    return (type.getKind() == SemanticType::KIND_FLOAT) && type.isVector() &&
+           !type.isScalable() && (type.getTotalBits() == 64) &&
+           (type.getFloatFormat() == SemanticType::FLOAT_SINGLE) &&
+           (type.getLanes() == 2);
+}
+
+// The operations of section 9: the lane-wise add, subtract, multiply, divide
+// and the negation (the sign bit of each lane)
+bool isVectorFloatOperation(SemanticOperation::Operation operation)
+{
+    return (operation == SemanticOperation::OP_FLOAT_ADD) ||
+           (operation == SemanticOperation::OP_FLOAT_SUBTRACT) ||
+           (operation == SemanticOperation::OP_FLOAT_MULTIPLY) ||
+           (operation == SemanticOperation::OP_FLOAT_DIVIDE) ||
+           (operation == SemanticOperation::OP_FLOAT_NEGATE);
+}
+
+// The packed SSE mnemonic of a two operand operation: pd (2 x f64) or ps (4 x f32)
+const char* getPackedMnemonic(SemanticOperation::Operation operation,
+                              bool isDouble)
+{
+    switch (operation)
+    {
+    case SemanticOperation::OP_FLOAT_ADD:
+        return isDouble ? "addpd" : "addps";
+    case SemanticOperation::OP_FLOAT_SUBTRACT:
+        return isDouble ? "subpd" : "subps";
+    case SemanticOperation::OP_FLOAT_MULTIPLY:
+        return isDouble ? "mulpd" : "mulps";
+    default:
+        return isDouble ? "divpd" : "divps";
+    }
+}
+
+} // namespace
+
+// A vector value is a 16 byte slot of the state: movups loads and stores it
+// (no alignment is needed). The constants of 128 bits are refused by the
+// lowering (see loadPiece()), so a vector source is a slot
+void BlockLowering::lowerVectorFloat(const SemanticInstruction& instruction)
+{
+    const SemanticOperation::Operation operation = instruction.getOperation();
+    const SemanticOperand& destination = instruction.getDestination();
+    checkFloatInstruction(instruction);
+    const bool isDouble = (destination.getType().getFloatFormat() ==
+                           SemanticType::FLOAT_DOUBLE);
+    const bool isNegate = (operation == SemanticOperation::OP_FLOAT_NEGATE);
+    const uint sources = isNegate ? 1 : 2;
+    // The 64 bit vectors (2 x f32) are the low qword of the registers
+    const bool isWide = (destination.getType().getTotalBits() == 128);
+    for (uint s = 0; s < sources; s++)
+    {
+        const SemanticOperand& source = instruction.getSource(s);
+        const bool isSourceShape = isWide ? isVectorFloat128(source.getType()) :
+                                            isVectorFloat64(source.getType());
+        if (!isSourceShape ||
+            (source.getType().getFloatFormat() !=
+                                destination.getType().getFloatFormat()) ||
+            isConstantOperand(source))
+            fail("a vector float source is not a vector of the width of the "
+                 "destination");
+    }
+    if (!isWide)
+    {
+        // The 64 bit vector. movq zeroes the high qword, its lanes
+        // are not stored. The sign of each lane is toggled by the mask of the
+        // two lanes (xorps); the packed operations are the same as at 128 bits
+        loadPiece(SCRATCH_A, instruction.getSource(0), 0, 64);
+        line("movq xmm0, rax");
+        if (isNegate)
+        {
+            line("mov rcx, 0x8000000080000000");
+            line("movq xmm1, rcx");
+            line("xorps xmm0, xmm1");
+        } else
+        {
+            loadPiece(SCRATCH_C, instruction.getSource(1), 0, 64);
+            line("movq xmm1, rcx");
+            char text[80];
+            snprintf(text, sizeof(text), "%s xmm0, xmm1",
+                     getPackedMnemonic(operation, false));
+            line(text);
+        }
+        line("movq rax, xmm0");
+        storePiece(destination, 0, SCRATCH_A, 64);
+        return;
+    }
+
+    // Both sources are loaded before the destination is written: the
+    // destination may be one of them
+    char text[160];
+    cString load("movups xmm0, ");
+    load += getSlotMemory(instruction.getSource(0), 0, 128);
+    line(load);
+    if (isNegate)
+    {
+        // The sign bit of every lane is toggled: xor with the sign mask
+        if (isDouble)
+        {
+            line("mov rax, 0x8000000000000000");
+            line("movq xmm1, rax");
+            line("punpcklqdq xmm1, xmm1");
+            line("xorpd xmm0, xmm1");
+        } else
+        {
+            line("mov eax, 0x80000000");
+            line("movd xmm1, eax");
+            line("pshufd xmm1, xmm1, 0");
+            line("xorps xmm0, xmm1");
+        }
+    } else
+    {
+        cString second("movups xmm1, ");
+        second += getSlotMemory(instruction.getSource(1), 0, 128);
+        line(second);
+        snprintf(text, sizeof(text), "%s xmm0, xmm1",
+                 getPackedMnemonic(operation, isDouble));
+        line(text);
+    }
+    cString store("movups ");
+    store += getSlotMemory(destination, 0, 128);
+    store += cString(", xmm0");
+    line(store);
+}
+
+// Section 9: the compare to a lane mask, the select by a lane mask
+// and the integer to float conversions of 128 bit vectors.
+//
+// The mask of a vector compare is the 16 byte image of the packed compare:
+// every lane is all ones (true) or all zeros (false). A vector select reads
+// its condition in that form (pand/pandn), so a lane mask is only ever
+// produced by the float compare below (an integer vector compare is refused
+// by the target, see isSupported()).
+
+namespace {
+
+// The predicate (the imm8 of cmppd/cmpps, the 8 legacy predicates) of an IR
+// compare of vector floats, and whether the operands are swapped (a > b is
+// b < a). A NaN lane gives false for EQ_OQ, LT_OS, LE_OS, ORD_Q and true for
+// NEQ_UQ and UNORD_Q, as the scalar ucomis forms do (the signaling LT and LE
+// set the exception flags, which are not kept: see the header)
+bool getVectorComparePredicate(SemanticOperation::Condition condition,
+                               uint& predicate, bool& swapped)
+{
+    swapped = false;
+    switch (condition)
+    {
+    case SemanticOperation::COND_FLOAT_EQUAL:
+        predicate = 0;      // EQ_OQ: equal, ordered
+        return true;
+    case SemanticOperation::COND_FLOAT_NOT_EQUAL:
+        predicate = 4;      // NEQ_UQ: not equal, or unordered
+        return true;
+    case SemanticOperation::COND_FLOAT_LESS:
+        predicate = 1;      // LT_OS: a < b
+        return true;
+    case SemanticOperation::COND_FLOAT_LESS_EQUAL:
+        predicate = 2;      // LE_OS: a <= b
+        return true;
+    case SemanticOperation::COND_FLOAT_GREATER:
+        predicate = 1;      // LT_OS: b < a
+        swapped = true;
+        return true;
+    case SemanticOperation::COND_FLOAT_GREATER_EQUAL:
+        predicate = 2;      // LE_OS: b <= a
+        swapped = true;
+        return true;
+    case SemanticOperation::COND_FLOAT_ORDERED:
+        predicate = 7;      // ORD_Q
+        return true;
+    case SemanticOperation::COND_FLOAT_UNORDERED:
+        predicate = 3;      // UNORD_Q
+        return true;
+    default:
+        return false;
+    }
+}
+
+// The lane count of a 128 bit integer vector of 64 or 32 bit lanes, 0 for
+// the others
+uint getIntegerVectorLanes(const SemanticType& type)
+{
+    if ((type.getKind() != SemanticType::KIND_INTEGER) || !type.isVector() ||
+        type.isScalable() || (type.getTotalBits() != 128))
+        return 0;
+    if ((type.getElementBits() != 64) && (type.getElementBits() != 32))
+        return 0;
+    return type.getLanes();
+}
+
+} // namespace
+
+void BlockLowering::lowerVectorCompare(const SemanticInstruction& instruction)
+{
+    const SemanticOperand& destination = instruction.getDestination();
+    const SemanticOperand& s0 = instruction.getSource(0);
+    const SemanticOperand& s1 = instruction.getSource(1);
+    if (!isVectorFloat128(s0.getType()) || !isVectorFloat128(s1.getType()) ||
+        (s0.getType().getFloatFormat() != s1.getType().getFloatFormat()) ||
+        isConstantOperand(s0) || isConstantOperand(s1))
+        fail("a vector float compare is of two 128 bit vectors of the same width");
+    const uint lanes = s0.getType().getLanes();
+    const SemanticType& mask = destination.getType();
+    if ((mask.getKind() != SemanticType::KIND_MASK) ||
+        (mask.getLanes() != lanes) ||
+        (destination.getKind() != SemanticOperand::KIND_TEMPORARY))
+        fail("the result of a vector float compare is a lane mask in a temporary");
+
+    uint predicate = 0;
+    bool swapped = false;
+    if (!getVectorComparePredicate(instruction.getCondition(), predicate, swapped))
+        fail("this condition is not a vector float compare");
+    const bool isDouble = (s0.getType().getFloatFormat() ==
+                           SemanticType::FLOAT_DOUBLE);
+    // cmppd xmm0, xmm1, imm: xmm0 = xmm0 OP xmm1 lane by lane. The operands
+    // are read before the mask is written: the destination may be a source
+    const SemanticOperand& first = swapped ? s1 : s0;
+    const SemanticOperand& second = swapped ? s0 : s1;
+    cString load0("movups xmm0, ");
+    load0 += getSlotMemory(first, 0, 128);
+    line(load0);
+    cString load1("movups xmm1, ");
+    load1 += getSlotMemory(second, 0, 128);
+    line(load1);
+    char text[80];
+    snprintf(text, sizeof(text), "%s xmm0, xmm1, %u",
+             isDouble ? "cmppd" : "cmpps", predicate);
+    line(text);
+    cString store("movups ");
+    store += getSlotMemory(destination, 0, 128);
+    store += cString(", xmm0");
+    line(store);
+}
+
+void BlockLowering::lowerVectorSelect(const SemanticInstruction& instruction)
+{
+    const SemanticOperand& destination = instruction.getDestination();
+    const SemanticOperand& condition = instruction.getSource(0);
+    const SemanticOperand& ifTrue = instruction.getSource(1);
+    const SemanticOperand& ifFalse = instruction.getSource(2);
+    const uint lanes = getIntegerVectorLanes(destination.getType());
+    if (lanes == 0)
+        fail("a vector select is of a 128 bit integer vector of 64 or 32 bit lanes");
+    if ((condition.getType().getKind() != SemanticType::KIND_MASK) ||
+        (condition.getType().getLanes() != lanes) ||
+        (condition.getKind() != SemanticOperand::KIND_TEMPORARY))
+        fail("a vector select takes the lane mask of a compare in a temporary");
+    if ((getIntegerVectorLanes(ifTrue.getType()) != lanes) ||
+        (getIntegerVectorLanes(ifFalse.getType()) != lanes) ||
+        isConstantOperand(ifTrue) || isConstantOperand(ifFalse))
+        fail("the values of a vector select are 128 bit vectors of the destination's lanes");
+
+    // result = (ifTrue AND mask) OR (ifFalse AND NOT mask): every value is
+    // read into a register before the destination is written
+    cString loadMask("movups xmm0, ");
+    loadMask += getSlotMemory(condition, 0, 128);
+    line(loadMask);
+    cString loadTrue("movups xmm1, ");
+    loadTrue += getSlotMemory(ifTrue, 0, 128);
+    line(loadTrue);
+    line("pand xmm1, xmm0");
+    cString loadFalse("movups xmm2, ");
+    loadFalse += getSlotMemory(ifFalse, 0, 128);
+    line(loadFalse);
+    line("pandn xmm0, xmm2");
+    line("por xmm0, xmm1");
+    cString store("movups ");
+    store += getSlotMemory(destination, 0, 128);
+    store += cString(", xmm0");
+    line(store);
+}
+
+void BlockLowering::lowerVectorIntegerToFloat(const SemanticInstruction& instruction)
+{
+    const SemanticOperation::Operation operation = instruction.getOperation();
+    const SemanticOperand& destination = instruction.getDestination();
+    const SemanticOperand& source = instruction.getSource(0);
+    const SemanticType& floatType = destination.getType();
+    const uint lanes = floatType.getLanes();
+    const bool isDouble = (floatType.getFloatFormat() == SemanticType::FLOAT_DOUBLE);
+    const uint laneBits = isDouble ? 64 : 32;
+    if (!isVectorFloat128(floatType) || (getIntegerVectorLanes(source.getType()) != lanes) ||
+        (source.getType().getElementBits() != laneBits) ||
+        isConstantOperand(source))
+        fail("a vector integer to float conversion is of 2 x 64 or 4 x 32 bit lanes");
+    checkFloatBehavior(instruction);
+    checkIntegerToFloatRounding(instruction);
+    const SemanticOperation::RoundingMode mode = instruction.getRoundingMode();
+    const uint fraction = getFractionBits(instruction);
+    const bool isSigned = (operation == SemanticOperation::OP_SIGNED_TO_FLOAT);
+    const bool isNearest = (mode == SemanticOperation::ROUND_DYNAMIC) ||
+                           (mode == SemanticOperation::ROUND_NEAREST_EVEN);
+    char text[120];
+    if (isSigned && !isDouble && isNearest)
+    {
+        // Four signed dwords: cvtdq2ps rounds each lane once, as cvtsi2ss of
+        // the lane does. The fixed point scale is the exact product
+        cString load("movups xmm0, ");
+        load += getSlotMemory(source, 0, 128);
+        line(load);
+        line("cvtdq2ps xmm0, xmm0");
+        if (fraction != 0)
+        {
+            snprintf(text, sizeof(text), "mov eax, 0x%llx",
+                     (unsigned long long)floatPattern(powerOfTwo(-(int)fraction), 32));
+            line(text);
+            line("movd xmm1, eax");
+            line("pshufd xmm1, xmm1, 0");
+            line("mulps xmm0, xmm1");
+        }
+        cString store("movups ");
+        store += getSlotMemory(destination, 0, 128);
+        store += cString(", xmm0");
+        line(store);
+        return;
+    }
+
+    // Lane by lane through the scalar conversion (section 4): the lane is
+    // loaded zero extended, sign extended for the signed 32 bit lanes, then
+    // converted with the same sequence as the scalar form
+    for (uint lane = 0; lane < lanes; lane++)
+    {
+        const uint offset = lane * (laneBits / 8);
+        loadPiece(SCRATCH_A, source, offset, laneBits);
+        if (isSigned && (laneBits == 32))
+            line("movsxd rax, eax");
+        lineIntegerToFloat(isSigned, laneBits, laneBits, fraction, mode);
+        snprintf(text, sizeof(text), "%s ", isDouble ? "movsd" : "movss");
+        cString store(text);
+        store += getSlotMemory(destination, offset, laneBits);
+        store += cString(", xmm0");
+        line(store);
+    }
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// Section 10: the conversions of two lanes between 2 x f32 and 2 x f64
+/////////////////////////////////////////////////////////////////////////////
+
+namespace {
+
+// A 64 bit vector of 2 x f32 or a 128 bit vector of 2 x f64 (the two sides of
+// the conversions of section 10)
+bool isConvertPairShape(const SemanticType& type, bool isWide)
+{
+    if ((type.getKind() != SemanticType::KIND_FLOAT) || !type.isVector() ||
+        type.isScalable() || (type.getLanes() != 2))
+        return false;
+    if (isWide)
+        return (type.getTotalBits() == 128) &&
+               (type.getFloatFormat() == SemanticType::FLOAT_DOUBLE);
+    return (type.getTotalBits() == 64) &&
+           (type.getFloatFormat() == SemanticType::FLOAT_SINGLE);
+}
+
+} // namespace
+
+// The fcvtl and fcvtl2 forms (2 x f32 to 2 x f64, the lifter's source is the
+// 64 bit half) and the fcvtn and fcvtn2 forms (2 x f64 to 2 x f32, the
+// destination's 64 bit half is written, the upper one kept by the lifter's
+// join). The widening is exact (cvtps2pd); the narrowing rounds in the mode of
+// MXCSR, as the scalar cvtsd2ss does: the rounding and the NaN rules are the
+// scalar ones, the same checks apply
+void BlockLowering::lowerVectorConvert(const SemanticInstruction& instruction)
+{
+    const SemanticOperand& destination = instruction.getDestination();
+    const SemanticOperand& source = instruction.getSource(0);
+    checkFloatInstruction(instruction);
+    if (isConstantOperand(source))
+        fail("a constant vector conversion is not implemented");
+    if (isConvertPairShape(destination.getType(), true) &&
+        isConvertPairShape(source.getType(), false))
+    {
+        // Widening: the two singles of the 64 bit source to two doubles
+        loadPiece(SCRATCH_A, source, 0, 64);
+        line("movq xmm0, rax");
+        line("cvtps2pd xmm0, xmm0");
+        cString store("movups ");
+        store += getSlotMemory(destination, 0, 128);
+        store += cString(", xmm0");
+        line(store);
+        return;
+    }
+    if (isConvertPairShape(destination.getType(), false) &&
+        isConvertPairShape(source.getType(), true))
+    {
+        // Narrowing: cvtpd2ps puts the two singles in the low qword and zeroes
+        // the high one
+        cString fetch("movups xmm0, ");
+        fetch += getSlotMemory(source, 0, 128);
+        line(fetch);
+        line("cvtpd2ps xmm0, xmm0");
+        line("movq rax, xmm0");
+        storePiece(destination, 0, SCRATCH_A, 64);
+        return;
+    }
+    fail("a vector float conversion of these shapes is not implemented");
+}
+
+/////////////////////////////////////////////////////////////////////////////
 // Dispatch
 /////////////////////////////////////////////////////////////////////////////
 
 bool BlockLowering::lowerFloat(const SemanticInstruction& instruction)
 {
+    // The vector floats of 128 bits (section 9)
+    if (isVectorFloatOperation(instruction.getOperation()) &&
+        (isVectorFloat128(instruction.getDestination().getType()) ||
+         isVectorFloat64(instruction.getDestination().getType())))
+    {
+        lowerVectorFloat(instruction);
+        return true;
+    }
     switch (instruction.getOperation())
     {
     case SemanticOperation::OP_FLOAT_ADD:
@@ -1500,12 +1954,25 @@ bool BlockLowering::lowerFloat(const SemanticInstruction& instruction)
         lowerFloatMultiplyAdd(instruction);
         return true;
     case SemanticOperation::OP_COMPARE:
+        // The vector compare to a lane mask
+        if (isVectorFloat128(instruction.getSource(0).getType()))
+        {
+            lowerVectorCompare(instruction);
+            return true;
+        }
         if (instruction.getSource(0).getType().getKind() !=
                                                 SemanticType::KIND_FLOAT)
             return false;
         lowerFloatCompare(instruction);
         return true;
     case SemanticOperation::OP_SELECT:
+        // The vector select by a lane mask
+        if ((instruction.getSource(0).getType().getKind() == SemanticType::KIND_MASK) &&
+            instruction.getSource(0).getType().isVector())
+        {
+            lowerVectorSelect(instruction);
+            return true;
+        }
         // Only the scalar f32/f64 are selected here; any other value is
         // selected as its bits by lowerSelect()
         if (!isScalarSingleOrDouble(instruction.getDestination().getType()))
@@ -1514,6 +1981,12 @@ bool BlockLowering::lowerFloat(const SemanticInstruction& instruction)
         return true;
     case SemanticOperation::OP_SIGNED_TO_FLOAT:
     case SemanticOperation::OP_UNSIGNED_TO_FLOAT:
+        // The vector of 2 x f64 or 4 x f32 (section 9)
+        if (isVectorFloat128(instruction.getDestination().getType()))
+        {
+            lowerVectorIntegerToFloat(instruction);
+            return true;
+        }
         lowerIntegerToFloat(instruction);
         return true;
     case SemanticOperation::OP_FLOAT_TO_SIGNED:
@@ -1521,6 +1994,13 @@ bool BlockLowering::lowerFloat(const SemanticInstruction& instruction)
         lowerFloatToInteger(instruction);
         return true;
     case SemanticOperation::OP_FLOAT_CONVERT:
+        // The two lane conversions (section 10)
+        if (isConvertPairShape(instruction.getDestination().getType(), true) ||
+            isConvertPairShape(instruction.getDestination().getType(), false))
+        {
+            lowerVectorConvert(instruction);
+            return true;
+        }
         lowerFloatConvert(instruction);
         return true;
     case SemanticOperation::OP_FLOAT_CLASSIFY:

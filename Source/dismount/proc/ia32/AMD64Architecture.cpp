@@ -342,6 +342,48 @@ bool AMD64Architecture::isSupported(SemanticOperation::Operation operation,
         return true;
     }
 
+    // --- begin: the minimum and the maximum, signed and unsigned: the
+    // integers of 8 to 64 bits (AMD64LoweringInteger.cpp: cmp and cmov) and the
+    // vectors of 8, 16 or 32 bit lanes of 64 or 128 bits (AMD64LoweringWide.cpp:
+    // the SSE2 and SSE4.1 pmin/pmax). Checked before the 64 bit scalars below,
+    // which only ask the IA-32 table
+    if (((operation == SemanticOperation::OP_MINIMUM_SIGNED) ||
+         (operation == SemanticOperation::OP_MINIMUM_UNSIGNED) ||
+         (operation == SemanticOperation::OP_MAXIMUM_SIGNED) ||
+         (operation == SemanticOperation::OP_MAXIMUM_UNSIGNED)) &&
+        (type.getKind() == SemanticType::KIND_INTEGER) && !type.isScalable())
+    {
+        if (!type.isVector())
+        {
+            const uint bits = type.getTotalBits();
+            if ((bits == 8) || (bits == 16) || (bits == 32) || (bits == 64))
+                return true;
+        } else
+        {
+            const uint lane = type.getElementBits();
+            const uint bits = type.getTotalBits();
+            if (((lane == 8) || (lane == 16) || (lane == 32)) &&
+                ((bits == 64) || (bits == 128)))
+            {
+                return true;
+            }
+        }
+    }
+    // --- end: minimum and maximum
+    // --- begin: the saturating add and subtract of 64 bits (the scalar
+    // lanes of the SIMD lifts, AMD64LoweringInteger.cpp: add or sub, then a
+    // conditional move). Placed before the 64 bit scalar rule, which only asks
+    // the IA-32 table for 32 bits
+    if (((operation == SemanticOperation::OP_ADD_SATURATE_SIGNED) ||
+         (operation == SemanticOperation::OP_ADD_SATURATE_UNSIGNED) ||
+         (operation == SemanticOperation::OP_SUBTRACT_SATURATE_SIGNED) ||
+         (operation == SemanticOperation::OP_SUBTRACT_SATURATE_UNSIGNED)) &&
+        (type.getKind() == SemanticType::KIND_INTEGER) && !type.isVector() &&
+        !type.isScalable() && (type.getTotalBits() == 64))
+    {
+        return true;
+    }
+    // --- end: saturating 64 bit
     // The general purpose registers are 64 bits: the scalar integer
     // operations of 64 bits are the ones which IA-32 has for 32 bits
     if ((type.getKind() == SemanticType::KIND_INTEGER) && !type.isVector() &&
@@ -374,5 +416,79 @@ bool AMD64Architecture::isSupported(SemanticOperation::Operation operation,
     {
         return true;
     }
+    // --- begin: the bitwise select (BSL, BIT, BIF of 128 bits and of the vectors
+    // up to 64 bits): (s0 & s1) | (~s0 & s2) per qword (AMD64LoweringWide.cpp)
+    if ((operation == SemanticOperation::OP_BITWISE_SELECT) &&
+        (type.getKind() == SemanticType::KIND_INTEGER) && !type.isScalable() &&
+        ((type.getTotalBits() == 128) ||
+         (type.isVector() && (type.getTotalBits() <= 64))))
+    {
+        return true;
+    }
+    // --- end: bitwise select
+    // --- begin: the vector floats of 128 bits, 2 x f64 and 4 x f32, of add,
+    // subtract, multiply, divide and negate: one packed SSE instruction each
+    // (AMD64LoweringFloat.cpp, section 9)
+    if (((operation == SemanticOperation::OP_FLOAT_ADD) ||
+         (operation == SemanticOperation::OP_FLOAT_SUBTRACT) ||
+         (operation == SemanticOperation::OP_FLOAT_MULTIPLY) ||
+         (operation == SemanticOperation::OP_FLOAT_DIVIDE) ||
+         (operation == SemanticOperation::OP_FLOAT_NEGATE)) &&
+        (type.getKind() == SemanticType::KIND_FLOAT) && type.isVector() &&
+        !type.isScalable() && (type.getTotalBits() == 128) &&
+        (((type.getFloatFormat() == SemanticType::FLOAT_DOUBLE) &&
+          (type.getLanes() == 2)) ||
+         ((type.getFloatFormat() == SemanticType::FLOAT_SINGLE) &&
+          (type.getLanes() == 4))))
+    {
+        return true;
+    }
+    // The compare of 2 x f64 or 4 x f32 to a lane mask (cmppd/cmpps),
+    // the conversion of 2 x 64 or 4 x 32 bit integers to the same floats
+    // (AMD64LoweringFloat.cpp, section 9). The type is the float vector: the
+    // compare's operands and the conversion's result. The select by the lane
+    // mask is OP_SELECT, which is a movement of 128 bits already
+    if (((operation == SemanticOperation::OP_COMPARE) ||
+         (operation == SemanticOperation::OP_SIGNED_TO_FLOAT) ||
+         (operation == SemanticOperation::OP_UNSIGNED_TO_FLOAT)) &&
+        (type.getKind() == SemanticType::KIND_FLOAT) && type.isVector() &&
+        !type.isScalable() && (type.getTotalBits() == 128) &&
+        (((type.getFloatFormat() == SemanticType::FLOAT_DOUBLE) &&
+          (type.getLanes() == 2)) ||
+         ((type.getFloatFormat() == SemanticType::FLOAT_SINGLE) &&
+          (type.getLanes() == 4))))
+    {
+        return true;
+    }
+    // --- begin: the last groups of the A64 census. The saturating add and
+    // subtract of the scalar lanes of 8, 16 and 32 bits (the lanes of the SIMD
+    // lifts, AMD64LoweringInteger.cpp: extended, then clamped), and the vector
+    // floats of 2 x f32 (64 bits: one packed SSE instruction on the low qword,
+    // AMD64LoweringFloat.cpp, section 9)
+    if (((operation == SemanticOperation::OP_ADD_SATURATE_SIGNED) ||
+         (operation == SemanticOperation::OP_ADD_SATURATE_UNSIGNED) ||
+         (operation == SemanticOperation::OP_SUBTRACT_SATURATE_SIGNED) ||
+         (operation == SemanticOperation::OP_SUBTRACT_SATURATE_UNSIGNED)) &&
+        (type.getKind() == SemanticType::KIND_INTEGER) && !type.isVector() &&
+        !type.isScalable() &&
+        ((type.getTotalBits() == 8) || (type.getTotalBits() == 16) ||
+         (type.getTotalBits() == 32)))
+    {
+        return true;
+    }
+    if (((operation == SemanticOperation::OP_FLOAT_ADD) ||
+         (operation == SemanticOperation::OP_FLOAT_SUBTRACT) ||
+         (operation == SemanticOperation::OP_FLOAT_MULTIPLY) ||
+         (operation == SemanticOperation::OP_FLOAT_DIVIDE) ||
+         (operation == SemanticOperation::OP_FLOAT_NEGATE)) &&
+        (type.getKind() == SemanticType::KIND_FLOAT) && type.isVector() &&
+        !type.isScalable() && (type.getTotalBits() == 64) &&
+        (type.getFloatFormat() == SemanticType::FLOAT_SINGLE) &&
+        (type.getLanes() == 2))
+    {
+        return true;
+    }
+    // --- end: narrow saturating, 2 x f32
+    // --- end: vector floats
     return m_ia32.isSupported(operation, type);
 }

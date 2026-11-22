@@ -71,6 +71,16 @@
     { 0x1a4e4, 0x2ea01c00, "bit v0.8b, v0.8b, v0.8b", "" }, \
     { 0x1e7ec, 0x6e621d22, "bsl v2.16b, v9.16b, v2.16b", "" }, \
     { 0x1a200, 0x2e601c00, "bsl v0.8b, v0.8b, v0.8b", "" }, \
+    { 0x1fa10, 0x6e671cc5, "bsl v5.16b, v6.16b, v7.16b", "" }, \
+    { 0x1fa14, 0x6eab1d49, "bit v9.16b, v10.16b, v11.16b", "" }, \
+    { 0x1fa18, 0x6eee1dac, "bif v12.16b, v13.16b, v14.16b", "" }, \
+    { 0x1fb10, 0x2e651c83, "bsl v3.8b, v4.8b, v5.8b", "" }, \
+    { 0x1fc10, 0x6ee70cc5, "uqadd v5.2d, v6.2d, v7.2d", "" }, \
+    { 0x1fc14, 0x6ee32c41, "uqsub v1.2d, v2.2d, v3.2d", "" }, \
+    { 0x1fc18, 0x4ee62ca4, "sqsub v4.2d, v5.2d, v6.2d", "" }, \
+    { 0x1fc1c, 0x4ee60ca4, "sqadd v4.2d, v5.2d, v6.2d", "" }, \
+    { 0x1fa20, 0x2eb61eb4, "bit v20.8b, v21.8b, v22.8b", "" }, \
+    { 0x1fa24, 0x2ee01ffe, "bif v30.8b, v31.8b, v0.8b", "" }, \
     { 0x1c498, 0x4e20481a, "cls v26.16b, v0.16b", "" }, \
     { 0x17c54, 0x0ea04865, "cls v5.2s, v3.2s", "" }, \
     { 0x1784c, 0x0e604811, "cls v17.4h, v0.4h", "" }, \

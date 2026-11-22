@@ -332,6 +332,8 @@ public:
         testDivisions();
         testBitOperations();
         testHighSignedUnsigned();
+        testMinMax();
+        testSaturate();
         testAddCarry();
         testArm64AddCarry();
 #endif
@@ -603,6 +605,65 @@ private:
             runBlock("multiply_high_signed_unsigned",
                      SemanticOperation::OP_MULTIPLY_HIGH_SIGNED_UNSIGNED,
                      widths[w], SemanticOperation::BEHAVIOR_DEFAULT, true);
+        }
+    }
+
+    // The minimum and the maximum, signed and unsigned, of 8 to 64
+    // bits (cmp and cmov). The edge values of each width are the signed and
+    // unsigned extremes, so both orders are checked at the sign bit
+    void testMinMax()
+    {
+        static const struct {
+            SemanticOperation::Operation m_operation;
+            const char* m_name;
+        } operations[] = {
+            { SemanticOperation::OP_MINIMUM_SIGNED, "minimum_signed" },
+            { SemanticOperation::OP_MAXIMUM_SIGNED, "maximum_signed" },
+            { SemanticOperation::OP_MINIMUM_UNSIGNED, "minimum_unsigned" },
+            { SemanticOperation::OP_MAXIMUM_UNSIGNED, "maximum_unsigned" }
+        };
+        static const uint widths[] = { 8, 16, 32, 64 };
+        for (uint o = 0; o < sizeof(operations) / sizeof(operations[0]); o++)
+        {
+            for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
+            {
+                runBlock(operations[o].m_name, operations[o].m_operation,
+                         widths[w], SemanticOperation::BEHAVIOR_DEFAULT, true);
+            }
+        }
+    }
+
+    // The saturating add and subtract of 64 bits (the lanes of the
+    // SIMD lifts): the edge values of the carry and the overflow are in the
+    // random inputs of runBlock(), which compares the native code with the
+    // interpreter
+    void testSaturate()
+    {
+        static const struct {
+            SemanticOperation::Operation m_operation;
+            const char* m_name;
+        } operations[] = {
+            { SemanticOperation::OP_ADD_SATURATE_SIGNED, "add_saturate_signed" },
+            { SemanticOperation::OP_ADD_SATURATE_UNSIGNED, "add_saturate_unsigned" },
+            { SemanticOperation::OP_SUBTRACT_SATURATE_SIGNED, "subtract_saturate_signed" },
+            { SemanticOperation::OP_SUBTRACT_SATURATE_UNSIGNED, "subtract_saturate_unsigned" }
+        };
+        for (uint o = 0; o < sizeof(operations) / sizeof(operations[0]); o++)
+        {
+            runBlock(operations[o].m_name, operations[o].m_operation, 64,
+                     SemanticOperation::BEHAVIOR_DEFAULT, true);
+        }
+        // The narrow lanes (8, 16 and 32 bits) of the SIMD lifts
+        static const uint widths[] = { 8, 16, 32 };
+        for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
+        {
+            for (uint o = 0; o < sizeof(operations) / sizeof(operations[0]); o++)
+            {
+                char name[64];
+                snprintf(name, sizeof(name), "%s%u", operations[o].m_name, widths[w]);
+                runBlock(name, operations[o].m_operation, widths[w],
+                         SemanticOperation::BEHAVIOR_DEFAULT, true);
+            }
         }
     }
 

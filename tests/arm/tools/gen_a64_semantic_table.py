@@ -26,7 +26,7 @@ OUTPUT = os.path.join(armlib.REPO, 'Source', 'dismount', 'proc', 'arm', 'Arm64Se
 # The mnemonics which are NOT lifted, and why (regular expressions, full match)
 UNLIFTED = [
     # FEAT_PAuth: the keys and the QARMA algorithm are not modeled. The hint space forms
-    # (paciasp...) are lifted to a helper, xpaci / xpacd / xpaclri strip the code exactly
+    # (paciasp...) are nop as on a CPU without FEAT_PAuth, xpaci / xpacd / xpaclri strip the code exactly
     (r'pac[a-z0-9]*|aut[a-z0-9]*|braa[a-z]*|brab[a-z]*|blraa[a-z]*|blrab[a-z]*|retaa[a-z0-9]*|retab[a-z0-9]*|'
      r'eretaa|eretab|ldraa|ldrab', 'pauth'),
     # FEAT_MTE: the allocation tags are not part of the memory of the IR

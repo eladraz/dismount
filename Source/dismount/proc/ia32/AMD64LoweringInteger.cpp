@@ -24,6 +24,17 @@
  *   OP_ADD_CARRY, 8 to 64 bits (adc and the flags of adds with carry, A64)
  *       d = s0 + s1 + (s2 & 1), the carry is a boolean (bit 0 only, as the
  *       interpreter reads it).
+ *   OP_MINIMUM_SIGNED/UNSIGNED, OP_MAXIMUM_SIGNED/UNSIGNED, 8 to 64 bits
+ *       The operands are extended to 64 bits (sign or zero, as the signedness),
+ *       compared, and the conditional move takes the other one.
+ *   OP_ADD/SUBTRACT_SATURATE_SIGNED/UNSIGNED, 64 bits
+ *       add or sub, then a conditional move: the carry (unsigned add, to all
+ *       ones), the borrow (unsigned sub, to zero), or the overflow (signed,
+ *       to the largest or the smallest value by the sign of the wrapped result).
+ *   OP_ADD/SUBTRACT_SATURATE_SIGNED/UNSIGNED, 8, 16, 32 bits
+ *       both operands extended to 64 bits by their signedness, add or sub (no
+ *       overflow of 64 bits), then clamped to the range of the width by a
+ *       compare and a conditional move against the bounds.
  *
  * The scratch registers are rax, rcx and rdx only. The operands are read again
  * from the state when a value is needed after the registers were overwritten.
@@ -91,6 +102,18 @@ bool BlockLowering::lowerIntegerExtra(const SemanticInstruction& instruction)
         return true;
     case SemanticOperation::OP_ADD_CARRY:
         lowerAddCarry(instruction);
+        return true;
+    case SemanticOperation::OP_MINIMUM_SIGNED:
+    case SemanticOperation::OP_MINIMUM_UNSIGNED:
+    case SemanticOperation::OP_MAXIMUM_SIGNED:
+    case SemanticOperation::OP_MAXIMUM_UNSIGNED:
+        lowerMinMax(instruction);
+        return true;
+    case SemanticOperation::OP_ADD_SATURATE_SIGNED:
+    case SemanticOperation::OP_ADD_SATURATE_UNSIGNED:
+    case SemanticOperation::OP_SUBTRACT_SATURATE_SIGNED:
+    case SemanticOperation::OP_SUBTRACT_SATURATE_UNSIGNED:
+        lowerSaturate(instruction);
         return true;
     default:
         return false;
@@ -382,5 +405,130 @@ void BlockLowering::lowerAddCarry(const SemanticInstruction& instruction)
     line("and rdx, 1");
     line("add rax, rcx");
     line("add rax, rdx");
+    store(destination, SCRATCH_A);
+}
+
+void BlockLowering::lowerSaturate(const SemanticInstruction& instruction)
+{
+    // d = s0 +/- s1 saturated to 64 bits. The operation sets the flags,
+    // the loads are before it (they may set the flags too) and the constants
+    // of the saturation are loaded by mov, which keeps them. The unsigned add
+    // saturates on the carry to all ones, the unsigned subtract on the borrow
+    // to zero. The signed forms saturate on the overflow: the true result has
+    // the sign of the operands, the wrapped one the opposite, so the value is
+    // the largest when the wrapped result is negative, else the smallest
+    //
+    // The widths of 8, 16 and 32 bits (the lanes of the 64 bit
+    // vectors of the SIMD lifts): both operands are extended to 64 bits by
+    // their signedness, so the sum or the difference is exact, and it is
+    // clamped to the bounds of the width by a compare and a cmov
+    const SemanticOperation::Operation operation = instruction.getOperation();
+    const SemanticOperand& destination = instruction.getDestination();
+    const uint bits = getWidth(destination.getType(), WIDTH_INTEGERS);
+    if (((bits != 8) && (bits != 16) && (bits != 32) && (bits != 64)) ||
+        (getWidth(instruction.getSource(0).getType(), WIDTH_INTEGERS) != bits) ||
+        (getWidth(instruction.getSource(1).getType(), WIDTH_INTEGERS) != bits))
+    {
+        fail("the saturating operation of values of other sizes is not implemented");
+    }
+    const bool isAdd = (operation == SemanticOperation::OP_ADD_SATURATE_SIGNED) ||
+                       (operation == SemanticOperation::OP_ADD_SATURATE_UNSIGNED);
+    const bool isSigned = (operation == SemanticOperation::OP_ADD_SATURATE_SIGNED) ||
+                          (operation == SemanticOperation::OP_SUBTRACT_SATURATE_SIGNED);
+    if (bits < 64)
+    {
+        // The narrow forms. The bounds are the 64 bit values of the
+        // range of the width (signed: -2^(bits-1) .. 2^(bits-1)-1; unsigned:
+        // 0 .. 2^bits-1), the compares are signed for the bounds of the signed
+        // forms and for the sub (its result is negative below zero), unsigned
+        // for the add of the unsigned forms (its result is never negative)
+        const Extension extension = isSigned ? EXTEND_SIGN : EXTEND_ZERO;
+        load(SCRATCH_A, instruction.getSource(0), extension);
+        load(SCRATCH_C, instruction.getSource(1), extension);
+        line(isAdd ? "add rax, rcx" : "sub rax, rcx");
+        char text[120];
+        if (isSigned)
+        {
+            const int64 maximum = ((int64)1 << (bits - 1)) - 1;
+            const int64 minimum = -maximum - 1;
+            snprintf(text, sizeof(text), "mov rdx, 0x%llx", (unsigned long long)maximum);
+            line(text);
+            line("cmp rax, rdx");
+            line("cmovg rax, rdx");
+            snprintf(text, sizeof(text), "mov rdx, 0x%llx", (unsigned long long)minimum);
+            line(text);
+            line("cmp rax, rdx");
+            line("cmovl rax, rdx");
+        } else if (isAdd)
+        {
+            snprintf(text, sizeof(text), "mov rdx, 0x%llx",
+                     (unsigned long long)(((uint64)1 << bits) - 1));
+            line(text);
+            line("cmp rax, rdx");
+            line("cmova rax, rdx");
+        } else
+        {
+            line("mov rdx, 0x0");
+            line("cmp rax, rdx");
+            line("cmovl rax, rdx");
+        }
+        store(destination, SCRATCH_A);
+        return;
+    }
+    load(SCRATCH_A, instruction.getSource(0), EXTEND_ZERO);
+    load(SCRATCH_C, instruction.getSource(1), EXTEND_ZERO);
+    line(isAdd ? "add rax, rcx" : "sub rax, rcx");
+    if (!isSigned)
+    {
+        if (isAdd)
+        {
+            line("mov rdx, 0xffffffffffffffff");
+            line("cmovc rax, rdx");
+        } else
+        {
+            line("mov rdx, 0x0");
+            line("cmovb rax, rdx");
+        }
+    } else
+    {
+        // rcx: the smallest value, or the largest when the wrapped result is
+        // negative (SF set), the true result being positive. rax keeps the
+        // wrapped result unless the operation overflowed (OF set)
+        line("mov rcx, 0x8000000000000000");
+        line("mov rdx, 0x7fffffffffffffff");
+        line("cmovs rcx, rdx");
+        line("cmovo rax, rcx");
+    }
+    store(destination, SCRATCH_A);
+}
+
+void BlockLowering::lowerMinMax(const SemanticInstruction& instruction)
+{
+    // d = max(s0, s1) or min(s0, s1). Both operands are extended to 64
+    // bits by their signedness, so one 64 bit compare orders them as the
+    // width does; the conditional move takes s1 when it is the result
+    const SemanticOperation::Operation operation = instruction.getOperation();
+    const SemanticOperand& destination = instruction.getDestination();
+    const uint bits = getWidth(destination.getType(), WIDTH_INTEGERS);
+    if ((getWidth(instruction.getSource(0).getType(), WIDTH_INTEGERS) != bits) ||
+        (getWidth(instruction.getSource(1).getType(), WIDTH_INTEGERS) != bits))
+    {
+        fail("the operands have another width than the result");
+    }
+    const bool isSigned = (operation == SemanticOperation::OP_MINIMUM_SIGNED) ||
+                          (operation == SemanticOperation::OP_MAXIMUM_SIGNED);
+    const bool isMaximum = (operation == SemanticOperation::OP_MAXIMUM_SIGNED) ||
+                           (operation == SemanticOperation::OP_MAXIMUM_UNSIGNED);
+    const Extension extension = isSigned ? EXTEND_SIGN : EXTEND_ZERO;
+    load(SCRATCH_A, instruction.getSource(0), extension);
+    load(SCRATCH_C, instruction.getSource(1), extension);
+    line("cmp rax, rcx");
+    // The move is taken when the first operand is on the wrong side
+    const char* move = NULL;
+    if (isMaximum)
+        move = isSigned ? "cmovl rax, rcx" : "cmovb rax, rcx";
+    else
+        move = isSigned ? "cmovg rax, rcx" : "cmova rax, rcx";
+    line(move);
     store(destination, SCRATCH_A);
 }

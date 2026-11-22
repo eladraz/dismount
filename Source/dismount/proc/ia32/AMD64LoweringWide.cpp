@@ -25,6 +25,11 @@
  *                     a byte position, of 8..64 bits
  *   OP_BROADCAST      a scalar into a vector of 8..64 bit lanes, up to 128 bits
  *   OP_AND OP_OR OP_XOR OP_NOT OP_AND_NOT   of 128 bits (two qwords)
+ *   OP_BITWISE_SELECT                 of 128 bits (two qwords) and of the
+ *                                     vectors of up to 64 bits
+ *   OP_MINIMUM/MAXIMUM_SIGNED/UNSIGNED  of vectors of 8, 16 or 32 bit lanes,
+ *                                     64 or 128 bits (pmin/pmax in xmm0
+ *                                     and xmm1; the scalars are in AMD64LoweringInteger.cpp)
  * Not implemented (the lowering throws): a constant of 128 bits, EXTRACT of
  * 128 bits at a position other than 0, INSERT into 128 bits at a bit position
  * which is not a byte position.
@@ -538,14 +543,42 @@ void amd64lowering::BlockLowering::lowerWideLogic(
     // after the qwords of the sources it reads
     const SemanticOperation::Operation operation = instruction.getOperation();
     const bool isUnary = (operation == SemanticOperation::OP_NOT);
+    const bool isSelect = (operation == SemanticOperation::OP_BITWISE_SELECT);
     const SemanticOperand& destination = instruction.getDestination();
     const SemanticOperand& first = instruction.getSource(0);
     const SemanticOperand* second = isUnary ? NULL : &instruction.getSource(1);
+    const SemanticOperand* third = isSelect ? &instruction.getSource(2) : NULL;
     const uint bits = getWideBits(destination.getType());
     if (getWideBits(first.getType()) != bits)
         fail("the logic of values of other sizes is not implemented");
     if ((second != NULL) && (getWideBits(second->getType()) != bits))
         fail("the logic of values of other sizes is not implemented");
+    if ((third != NULL) && (getWideBits(third->getType()) != bits))
+        fail("the logic of values of other sizes is not implemented");
+    if (isSelect)
+    {
+        // d = (s0 & s1) | (~s0 & s2), s0 being the mask. One piece of
+        // up to 64 bits, or the two qwords of 128 bits (each qword of d is
+        // written after the qword of the sources it reads). The loads of
+        // rcx may clobber rdx, so the first product is kept in xmm0
+        const uint pieceBits = (bits <= 64) ? bits : 64;
+        const uint pieces = (bits <= 64) ? 1 : 2;
+        for (uint piece = 0; piece < pieces; piece++)
+        {
+            const uint extra = piece * 8;
+            loadPiece(SCRATCH_A, first, extra, pieceBits);
+            loadPiece(SCRATCH_C, *second, extra, pieceBits);
+            line("and rcx, rax");
+            line("movq xmm0, rcx");
+            line("not rax");
+            loadPiece(SCRATCH_C, *third, extra, pieceBits);
+            line("and rax, rcx");
+            line("movq rcx, xmm0");
+            line("or rax, rcx");
+            storePiece(destination, extra, SCRATCH_A, pieceBits);
+        }
+        return;
+    }
     if (bits <= 64)
     {
         loadPiece(SCRATCH_A, first, 0, bits);
@@ -645,6 +678,83 @@ void amd64lowering::BlockLowering::lowerWideFloatStore(
     snprintf(text, sizeof(text), "mov %s [%s+rax], %s", getSizeKeyword(bits),
              m_base.getASCIIstring().getBuffer(), getRegister(SCRATCH_C, bits));
     line(text);
+}
+
+// The lanes of a vector of 64 or 128 bits, minimum and maximum in
+// xmm0 and xmm1. The 64 bit vectors are loaded through rax and rcx (their
+// slot is 8 bytes, a constant too), the high qword of xmm is zero and its lanes
+// are not stored
+void amd64lowering::BlockLowering::lowerWideMinMax(
+                                    const SemanticInstruction& instruction)
+{
+    const SemanticOperation::Operation operation = instruction.getOperation();
+    const SemanticOperand& destination = instruction.getDestination();
+    const SemanticOperand& first = instruction.getSource(0);
+    const SemanticOperand& second = instruction.getSource(1);
+    const SemanticType& type = destination.getType();
+    const uint bits = type.getTotalBits();
+    const uint lane = type.getElementBits();
+    if ((bits != 64) && (bits != 128))
+        fail("the minimum or maximum of vectors of this size is not implemented");
+    if ((lane != 8) && (lane != 16) && (lane != 32))
+        fail("the minimum or maximum of this lane size is not implemented");
+    if ((getWideBits(first.getType()) != bits) ||
+        (getWideBits(second.getType()) != bits))
+    {
+        fail("the minimum or maximum of values of other sizes is not implemented");
+    }
+    const bool isSigned = (operation == SemanticOperation::OP_MINIMUM_SIGNED) ||
+                          (operation == SemanticOperation::OP_MAXIMUM_SIGNED);
+    const bool isMaximum = (operation == SemanticOperation::OP_MAXIMUM_SIGNED) ||
+                           (operation == SemanticOperation::OP_MAXIMUM_UNSIGNED);
+    // The mnemonics: the byte forms of unsigned minimum and maximum are SSE2
+    // (pminub, pmaxub) and so are the word forms of signed ones (pminsw,
+    // pmaxsw); the others are SSE4.1
+    const char* mnemonic = NULL;
+    switch (lane)
+    {
+    case 8:
+        mnemonic = isMaximum ? (isSigned ? "pmaxsb" : "pmaxub") :
+                               (isSigned ? "pminsb" : "pminub");
+        break;
+    case 16:
+        mnemonic = isMaximum ? (isSigned ? "pmaxsw" : "pmaxuw") :
+                               (isSigned ? "pminsw" : "pminuw");
+        break;
+    default:
+        mnemonic = isMaximum ? (isSigned ? "pmaxsd" : "pmaxud") :
+                               (isSigned ? "pminsd" : "pminud");
+        break;
+    }
+    if (bits == 128)
+    {
+        if (isConstant(first) || isConstant(second))
+            fail("a constant of 128 bits is not implemented");
+        cString fetchFirst("movdqu xmm0, ");
+        fetchFirst += getSlotMemory(first, 0, 128);
+        line(fetchFirst);
+        cString fetchSecond("movdqu xmm1, ");
+        fetchSecond += getSlotMemory(second, 0, 128);
+        line(fetchSecond);
+    } else
+    {
+        loadPiece(SCRATCH_A, first, 0, 64);
+        line("movq xmm0, rax");
+        loadPiece(SCRATCH_C, second, 0, 64);
+        line("movq xmm1, rcx");
+    }
+    line(cString(mnemonic) + cString(" xmm0, xmm1"));
+    if (bits == 128)
+    {
+        cString spill("movdqu ");
+        spill += getSlotMemory(destination, 0, 128);
+        spill += cString(", xmm0");
+        line(spill);
+    } else
+    {
+        line("movq rax, xmm0");
+        storePiece(destination, 0, SCRATCH_A, 64);
+    }
 }
 
 bool amd64lowering::BlockLowering::lowerWide(const SemanticInstruction& instruction)
@@ -760,11 +870,21 @@ bool amd64lowering::BlockLowering::lowerWide(const SemanticInstruction& instruct
     case SemanticOperation::OP_BROADCAST:
         lowerWideBroadcast(instruction);
         return true;
+    case SemanticOperation::OP_MINIMUM_SIGNED:
+    case SemanticOperation::OP_MINIMUM_UNSIGNED:
+    case SemanticOperation::OP_MAXIMUM_SIGNED:
+    case SemanticOperation::OP_MAXIMUM_UNSIGNED:
+        // The vectors are done here; the scalars are the other lowering's
+        if (!destination.getType().isVector())
+            return false;
+        lowerWideMinMax(instruction);
+        return true;
     case SemanticOperation::OP_AND:
     case SemanticOperation::OP_OR:
     case SemanticOperation::OP_XOR:
     case SemanticOperation::OP_NOT:
     case SemanticOperation::OP_AND_NOT:
+    case SemanticOperation::OP_BITWISE_SELECT:
         // The narrow scalar logic is the other lowerings'; the vectors are
         // done here (their bits, in one piece or by qwords)
         if ((destination.getType().getTotalBits() != 128) &&
