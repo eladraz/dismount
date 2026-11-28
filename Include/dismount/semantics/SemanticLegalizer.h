@@ -115,6 +115,11 @@ public:
      * temporaries and labels, are kept. A block without flag operations is
      * unchanged.
      *
+     * The recipes expanded are ADD, SUBTRACT, LOGIC, SHIFT_LEFT,
+     * SHIFT_RIGHT_LOGICAL, SHIFT_RIGHT_ARITHMETIC, ROTATE_LEFT, ROTATE_RIGHT,
+     * MULTIPLY_UNSIGNED, MULTIPLY_SIGNED, EXPLICIT and FLOAT_COMPARE;
+     * FLAGS_PREDICATE_TEST is refused.
+     *
      * The emitted IR uses the integer compare, the boolean and integer logic,
      * the shifts, the moves and the truncations and extensions; a float compare
      * recipe emits OP_COMPARE on the float type with the COND_FLOAT conditions

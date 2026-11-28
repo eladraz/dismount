@@ -270,6 +270,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestArm64SemanticsSme.cpp
 		tests/TestSemanticFloatArm.cpp
 		tests/TestArmAArch32Semantics.cpp
+		tests/TestSemanticLegalizerIA32Flags.cpp
 		$ENV{XSTL_PATH}/tests/tests.cpp)
 	target_link_libraries(test_dismount ${DISMOUNT_TEST_LIBS})
 endif()

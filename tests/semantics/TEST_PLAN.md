@@ -440,3 +440,12 @@ python3 -I tests/semantics/run_legalizer_diff.py --mode subregs|flags|fused|all 
 * `ERR` lines are reported, not failed: a decoder or state limit is not a legalizer defect.
 * Default corpus: `tests/semantics/corpus/baseline.asm`, `flags.asm`, and the `bits 32` files of `tests/ia32/corpus`
   (`i386`, `pentium`, `p6`, `00_addressing32`, `02_prefixes`, `03_immediates`, `04_branches`).
+
+Results with the flag recipes (default corpus, 74528 runs per mode):
+* `legalizer_diff mode=subregs lines=9617 asm_err=301 states=74528 ok=74528 diff=0 refused=0 err=0`
+* `legalizer_diff mode=flags lines=9617 asm_err=301 states=74528 ok=74528 diff=0 refused=0 err=0`
+* `legalizer_diff mode=fused lines=9617 asm_err=301 states=74528 ok=74528 diff=0 refused=0 err=0`
+* `legalizer_diff mode=all lines=9617 asm_err=301 states=74528 ok=72976 diff=0 refused=1552 err=0`. The 1552 refusals: the
+  odd widths of rcl/rcr and the 16-bit shld/shrd (`shift_left<33 bits>` 432, `shift_left<48 bits>` 248,
+  `shift_right_logical<48 bits>` 248), and 624 `undefined guest instruction` (a lowering gap). Each matches an
+  allow pattern of `all`; none is a refusal of the flags rule.
