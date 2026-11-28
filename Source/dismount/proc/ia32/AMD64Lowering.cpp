@@ -53,7 +53,7 @@
  *   OP_ADD                             DONE   WP8b
  *   OP_ADD_CARRY                       DONE   d = s0 + s1 + (s2 & 1), 8-64 (AMD64LoweringInteger.cpp)
  *   OP_SUBTRACT                        DONE   WP8b
- *   OP_SUBTRACT_BORROW                 TODO   WP8b
+ *   OP_SUBTRACT_BORROW                 DONE   d = s0 - s1 - (s2 & 1), 8-64 (AMD64LoweringInteger.cpp)
  *   OP_NEGATE                          DONE   WP8b
  *   OP_MULTIPLY                        DONE   WP8b low half, 8/16/32/64
  *   OP_MULTIPLY_HIGH_SIGNED            DONE   WP8b 16/32/64
