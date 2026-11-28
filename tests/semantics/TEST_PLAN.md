@@ -436,7 +436,8 @@ python3 -I tests/semantics/run_legalizer_diff.py --mode subregs|flags|fused|all 
 * Exit status 1 when a run is a DIFF, or when a refusal matches none of the allow patterns. Default allow lists:
   * `subregs`: `sub-register (write which keeps its parent )?(fpu_top|fpu_c[0-3]|mm[0-7])` (x87).
   * `flags` and `fused`: the same, and `float compare` (fcomi, comis*).
-  * `all`: the same, and `is not supported by the target` and `undefined guest instruction` (lowering gaps).
+  * `all`: the same, and `undefined guest instruction` (lowering gap). The odd widths are widened, so no
+    `is not supported by the target` refusal is allowed any more.
 * `ERR` lines are reported, not failed: a decoder or state limit is not a legalizer defect.
 * Default corpus: `tests/semantics/corpus/baseline.asm`, `flags.asm`, and the `bits 32` files of `tests/ia32/corpus`
   (`i386`, `pentium`, `p6`, `00_addressing32`, `02_prefixes`, `03_immediates`, `04_branches`).
@@ -449,3 +450,8 @@ Results with the flag recipes (default corpus, 74528 runs per mode):
   odd widths of rcl/rcr and the 16-bit shld/shrd (`shift_left<33 bits>` 432, `shift_left<48 bits>` 248,
   `shift_right_logical<48 bits>` 248), and 624 `undefined guest instruction` (a lowering gap). Each matches an
   allow pattern of `all`; none is a refusal of the flags rule.
+
+Results with the odd-width widening (default corpus):
+* `legalizer_diff mode=all lines=9617 asm_err=301 states=74528 ok=73904 diff=0 refused=624 err=0`. The 928 odd-width refusals
+  of the results above are now `ok`; the 624 `undefined guest instruction` stay.
+* `legalizer_diff mode=subregs|flags|fused` are unchanged (`ok=74528 diff=0 refused=0`).
