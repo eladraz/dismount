@@ -184,6 +184,7 @@ private:
     void lowerBranch(const SemanticInstruction& instruction);
     void lowerBranchConditional(const SemanticInstruction& instruction);
     void lowerTrap(const SemanticInstruction& instruction);
+    void lowerHelper(const SemanticInstruction& instruction);
     void lowerLabel(const SemanticInstruction& instruction);
 
     // The offset in the code of the next instruction written

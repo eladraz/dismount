@@ -147,13 +147,20 @@ public:
         // A trap. The program counter slot holds the address of the
         // instruction; bits 8-15 of the reason are the
         // SemanticOperation::TrapKind and bits 16-63 the trap number (s0)
-        EXIT_TRAP = 4
+        EXIT_TRAP = 4,
+        // A runtime helper (OP_HELPER with no operands, e.g. cpuid, rdtsc).
+        // The program counter slot holds the address of the guest instruction
+        // AFTER the helper's (the runtime resumes there); bits 16-63 are the
+        // helper number (SemanticOperation s0, ia32dis::IA32_HELPER_*)
+        EXIT_HELPER = 5
     };
 
-    // The shift of the trap kind and of the trap number in EXIT_TRAP
+    // The shift of the trap kind and of the trap number in EXIT_TRAP, and of
+    // the helper number in EXIT_HELPER
     enum {
         EXIT_TRAP_KIND_SHIFT = 8,
-        EXIT_TRAP_NUMBER_SHIFT = 16
+        EXIT_TRAP_NUMBER_SHIFT = 16,
+        EXIT_HELPER_NUMBER_SHIFT = 16
     };
 
     // A label defined by the lowered code: B_<guest address> of a guest
