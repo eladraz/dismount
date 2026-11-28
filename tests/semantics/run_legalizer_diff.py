@@ -47,19 +47,22 @@ DEFAULT_FILES = [
     os.path.join(IA32_DIR, 'corpus', '02_prefixes.asm'),
     os.path.join(IA32_DIR, 'corpus', '03_immediates.asm'),
     os.path.join(IA32_DIR, 'corpus', '04_branches.asm'),
+    os.path.join(TESTS_DIR, 'corpus', 'x87_edge.asm'),
+    os.path.join(IA32_DIR, 'corpus', 'x87.asm'),
 ]
 
 MODES = ('subregs', 'flags', 'fused', 'all')
 
 # The refusals each mode accepts (the rules which come later in the plan)
-X87_ALLOW = r'sub-register (write which keeps its parent )?(fpu_top|fpu_c[0-3]|mm[0-7])'
-FLOAT_COMPARE_ALLOW = r'float compare'
+# (the x87 fields of IA-32 are expanded: no refusal is allowed for them;
+# an MMX write (a 64 bit field of an 80 bit parent) stays refused)
+X87_ALLOW = r'sub-register (write which keeps its parent )?mm[0-7]'
 LOWERING_ALLOW = (r'undefined guest instruction',)
 DEFAULT_ALLOW = {
-    'subregs': [X87_ALLOW],
-    'flags': [X87_ALLOW, FLOAT_COMPARE_ALLOW],
-    'fused': [X87_ALLOW, FLOAT_COMPARE_ALLOW],
-    'all': [X87_ALLOW, FLOAT_COMPARE_ALLOW] + list(LOWERING_ALLOW),
+    'subregs': [],
+    'flags': [],
+    'fused': [],
+    'all': list(LOWERING_ALLOW),
 }
 
 # The shift and rotate lines: ecx takes a count from this list in half the states

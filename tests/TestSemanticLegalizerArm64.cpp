@@ -1124,30 +1124,38 @@ static void zeroRegisters(const ArchitectureDescription& architecture,
             }
         }
 
-        // A compare which raises the exception flags is refused, unchanged
-        SemanticBlock raising(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE);
-        SemanticInstruction compare(SemanticOperation::OP_SET_FLAGS, doubleType,
-                SemanticOperand(),
-                SemanticOperand::registerOperand(ARM64_REG_Z0, doubleType),
-                SemanticOperand::registerOperand((ARM64_REG_Z0 + 1), doubleType));
-        compare.setFlags(recipe, SemanticFlags::FLAGS_ARITHMETIC);
-        compare.setAttributes(SemanticInstruction::ATTRIBUTE_FLOAT_EXCEPTIONS);
-        raising.append(compare);
-        SemanticBlock before(raising);
-        SemanticLegalizer legalizer(architecture, architecture);
-        bool isRefused = false;
-        try
+        // A compare which raises the exception flags is expanded: one
+        // more compare carries the exception attribute (the signaling kind
+        // raises on any NaN: LESS), and no OP_SET_FLAGS is left
         {
+            SemanticBlock raising(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE);
+            SemanticInstruction compare(SemanticOperation::OP_SET_FLAGS, doubleType,
+                    SemanticOperand(),
+                    SemanticOperand::registerOperand(ARM64_REG_Z0, doubleType),
+                    SemanticOperand::registerOperand((ARM64_REG_Z0 + 1), doubleType));
+            compare.setFlags(recipe, SemanticFlags::FLAGS_ARITHMETIC);
+            compare.setKind(SemanticOperation::FLOAT_COMPARE_SIGNALING);
+            compare.setAttributes(SemanticInstruction::ATTRIBUTE_FLOAT_EXCEPTIONS);
+            raising.append(compare);
+            SemanticLegalizer legalizer(architecture, architecture);
             legalizer.expandFlags(raising);
-        } catch (cException&)
-        {
-            isRefused = true;
+            TESTS_ASSERT(!hasFlagOperation(raising));
+            uint raises = 0;
+            const cList<SemanticInstruction>& after = raising.getInstructions();
+            for (cList<SemanticInstruction>::iterator i = after.begin();
+                 i != after.end(); i++)
+            {
+                if (((*i).getOperation() == SemanticOperation::OP_COMPARE) &&
+                    ((*i).getAttributes() &
+                     SemanticInstruction::ATTRIBUTE_FLOAT_EXCEPTIONS) != 0)
+                {
+                    raises++;
+                    TESTS_ASSERT((*i).getCondition() ==
+                                 SemanticOperation::COND_FLOAT_LESS);
+                }
+            }
+            TESTS_ASSERT(raises == 1);
         }
-        TESTS_ASSERT(isRefused);
-        const cList<SemanticInstruction>& after = raising.getInstructions();
-        TESTS_ASSERT(after.length() == 1);
-        TESTS_ASSERT((*after.begin()).getOperation() ==
-                     SemanticOperation::OP_SET_FLAGS);
 
         char summary[256];
         snprintf(summary, sizeof(summary),

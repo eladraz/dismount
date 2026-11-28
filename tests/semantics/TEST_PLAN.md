@@ -455,3 +455,17 @@ Results with the odd-width widening (default corpus):
 * `legalizer_diff mode=all lines=9617 asm_err=301 states=74528 ok=73904 diff=0 refused=624 err=0`. The 928 odd-width refusals
   of the results above are now `ok`; the 624 `undefined guest instruction` stay.
 * `legalizer_diff mode=subregs|flags|fused` are unchanged (`ok=74528 diff=0 refused=0`).
+
+Results with the x87 rules (the x87 corpora `corpus/x87_edge.asm` and `ia32/corpus/x87.asm` are in the default files, 17665 lines,
+138808 runs per mode; `X87_ALLOW` is gone from every mode):
+* before (without the x87 rules, the same lines): `mode=all` refuses 63144 `sub-register fpu_top`, 88 `sub-register write which keeps its
+  parent fpu_c1` and 72 `read_register_indexed<80 bits>: odd width` (not allowed), plus the 624 `undefined guest instruction`.
+* after: `legalizer_diff mode=subregs lines=17665 asm_err=314 states=138808 ok=138808 diff=0 refused=0 err=0`;
+  `mode=flags` and `mode=fused`: the same (`diff=0 refused=0`); `mode=all lines=17665 asm_err=314 states=138808 ok=138184 diff=0 refused=624 err=0`
+  (the 624 `undefined guest instruction`).
+
+The native x87 lowering (`TestSemanticLoweringX87.cpp`, Linux x86-64) runs the same corpora natively (the lowered code and the
+lifted block from the same states, see that file): 7770 rows, 32563 native checks, 96 helper exits (checked by the exit, the helper
+number and the resume address), 0 refusals, 0 mismatches. 265 directed lines with an unmasked exception are not run (their exit is the
+#MF of the lowering, which the interpreter doesn't reproduce), and 885 runs fault on the 64 KiB test memory
+(a random register-based address, or the absolute `[0x12345678]` of the IA-32 corpus); those trials are not compared.

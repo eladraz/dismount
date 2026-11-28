@@ -275,7 +275,8 @@ public:
         m_address(0),
         m_fuse(fuse),
         m_fused(FUSED_NONE),
-        m_hasCarry(false)
+        m_hasCarry(false),
+        m_hasExceptionCompare(false)
     {
     }
 
@@ -396,6 +397,9 @@ private:
     // The carry of the current OP_SET_FLAGS, once computed (see carryOf)
     SemanticOperand m_carry;
     bool m_hasCarry;
+    // The exception compare of the current OP_SET_FLAGS is emitted (see
+    // floatCompareFlag)
+    bool m_hasExceptionCompare;
 };
 
 SemanticOperand FlagRewrite::bit(bool value)
@@ -759,13 +763,34 @@ SemanticOperand FlagRewrite::floatCompareFlag(
     {
         failNotImplemented("float compare of the type", type.getTotalBits());
     }
-    // The exception flags of a compare are recorded in the status register
-    // of the architecture, which the expansion doesn't model (comisd and
-    // fcomi raise them)
-    if ((instruction.getAttributes() &
-         SemanticInstruction::ATTRIBUTE_FLOAT_EXCEPTIONS) != 0)
+    // A compare which raises the exception flags (fcomi, comisd, ...): the
+    // flags below are computed from compares which raise nothing, so one more
+    // compare carries the exceptions. It is emitted once per instruction, is
+    // a dead temporary (removeDeadValues keeps it: it has the exception
+    // attribute), and records the exceptions of the operands the way the
+    // instruction does: UNORDERED for an unordered (quiet) compare, which
+    // raises only on an sNaN, LESS for a signaling one, which raises on any
+    // NaN. The interpreter records them in the status register of the
+    // architecture (commitFloatFlags)
+    const bool isRaising =
+        (instruction.getAttributes() &
+         SemanticInstruction::ATTRIBUTE_FLOAT_EXCEPTIONS) != 0;
+    if (isRaising && !m_hasExceptionCompare)
     {
-        failText("float compare which raises the exception flags");
+        const bool isSignaling = (instruction.getKind() ==
+                                  SemanticOperation::FLOAT_COMPARE_SIGNALING);
+        SemanticInstruction raise(SemanticOperation::OP_COMPARE, type,
+                                  m_block.newTemporary(SemanticType::integer(1)),
+                                  instruction.getSource(0),
+                                  instruction.getSource(1));
+        raise.setCondition(isSignaling ? SemanticOperation::COND_FLOAT_LESS :
+                                         SemanticOperation::COND_FLOAT_UNORDERED);
+        raise.setBehavior(isSignaling ?
+                          SemanticOperation::BEHAVIOR_COMPARE_SIGNALING :
+                          SemanticOperation::BEHAVIOR_COMPARE_QUIET);
+        raise.setAttributes(instruction.getAttributes());
+        m_block.append(raise);
+        m_hasExceptionCompare = true;
     }
     SemanticOperation::Condition condition;
     switch (flag)
@@ -1199,6 +1224,7 @@ void FlagRewrite::rewriteSetFlags(const SemanticInstruction& instruction)
     }
     // The carry is computed for this instruction only (see carryOf)
     m_hasCarry = false;
+    m_hasExceptionCompare = false;
 
     // The condition of a conditional compare (ccmp) is on the flags before
     // the instruction. The flags it doesn't select are the false flags

@@ -330,6 +330,47 @@ private:
                        const SemanticOperand& n, const SemanticOperand& m, uint bits);
     void lowerArmFusedNaN(const SemanticOperand& c, const SemanticOperand& n,
                           const SemanticOperand& m, uint bits);
+    // The 80-bit values of the x87 (AMD64LoweringX87.cpp): the movements and
+    // the x87 register file (section 1 and 2). lowerX87() returns false, and
+    // leaves the instruction alone, when no 80-bit value is involved or the
+    // operation is an arithmetic of f80 (the other files)
+    bool lowerX87(const SemanticInstruction& instruction);
+    bool isExtendedOperation(const SemanticInstruction& instruction) const;
+    void lowerExtended(const SemanticInstruction& instruction);
+    // The f80 arithmetic through the host x87 (section 3): a frame around the
+    // operation (lineX87Begin / lineX87End), the flag and the classify
+    // operations. Returns false for an operation which is not one of them
+    bool lowerExtendedFloat(const SemanticInstruction& instruction);
+    void lowerExtendedCompare(const SemanticInstruction& instruction);
+    // NEGATE and ABSOLUTE of a 32 or 64 bit x87 operand (the bit of the sign)
+    void lowerX87Sign(const SemanticInstruction& instruction);
+    void lowerExtendedClassify(const SemanticInstruction& instruction);
+    // The frame: the host control word of the rounding 'mode' with all the
+    // exceptions masked, and the end (see AMD64LoweringX87.cpp)
+    void lineX87Begin(SemanticOperation::RoundingMode mode);
+    void lineX87End(bool raises, uint mask, bool saved = false);
+    // The status bits an instruction records (its exceptions)
+    uint x87StatusMask(const SemanticInstruction& instruction) const;
+    // fld, fstp, fild... of a slot; the zero bytes 10-15 of an f80 slot
+    void lineX87Memory(const char* mnemonic, const SemanticOperand& operand,
+                       uint bits);
+    void zeroPadding80(const SemanticOperand& destination);
+    // The local label of this instruction (lowerBlock() only)
+    cString x87Label(const char* tag) const;
+    // Throw for an 80 bit constant (the lowering reads the slots only)
+    void checkSlot80(const SemanticOperand& operand) const;
+    // Copy 10 bytes of an 80 bit value; bytes 10-15 of the destination are 0
+    void copyExtended(const SemanticOperand& destination,
+                      const SemanticOperand& source);
+    // The bits [position, position + bits) of an 80 bit value, zero extended
+    void extractBits(const SemanticOperand& destination,
+                     const SemanticOperand& source, uint64 position, uint bits);
+    // d = c ? a : b on an 80 bit value, by masks (no branch)
+    void selectExtended(const SemanticInstruction& instruction);
+    // The index (ANDed with 7) and the x87 slot address: rax is the byte
+    // offset of ST(i) in the file, rdx = r15 + the file's offset
+    void lineRegisterFile(const SemanticInstruction& instruction);
+
     // The operations of AMD64LoweringInteger.cpp. A division uses the local
     // labels L_d<index>_<tag> of its IR instruction, so it is only lowered by
     // lowerBlock() (see defineLocalLabel())

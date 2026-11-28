@@ -14,8 +14,13 @@
  * memory must be equal. The hand-checked rows also pin the reference: their
  * expected state is asserted on the rewritten block's run.
  *
- * Refusals: an x87 field (fpu_top) and an MMX register (a 64 bit field of an
- * 80 bit parent) are refused, and the block the rule was given is unchanged.
+ * x87: the x87 status fields of odd widths (fpu_top, 3 bits at offset 11;
+ * fpu_c0..3, 1 bit) and the tag byte are rewritten too. Each x87 row runs on
+ * eight generated x87 states (random TOP, random tag subset, the x87 edge
+ * values, cw 0x027F or 0x037F) and the hand checks pin fld1, fnstsw and fincstp.
+ *
+ * Refusals: an MMX register (a 64 bit field of an 80 bit parent) is refused,
+ * and the block the rule was given is unchanged.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -114,6 +119,24 @@ const IA32SubRegisterRow gRows[] = {
     { "66f7f9", "idiv cx", "", "" },
 };
 
+// The x87 rows: the x87 fields of the status word and the tag byte
+struct IA32X87Row {
+    const char* m_hex;
+    const char* m_text;
+};
+
+const IA32X87Row gX87Rows[] = {
+    { "d9e8", "fld1" },
+    { "ddd8", "fstp st0" },
+    { "d9c9", "fxch st1" },
+    { "d9f7", "fincstp" },
+    { "d9f6", "fdecstp" },
+    { "dfe0", "fnstsw ax" },
+        { "d8d1", "fcom st1" },
+    { "dbe3", "fninit" },
+    { "dde1", "fucom st1" },
+};
+
 const char* const kGprNames[8] = { "eax", "ecx", "edx", "ebx", "esp", "ebp",
                                    "esi", "edi" };
 const char* const kFlagNames[7] = { "CF", "PF", "AF", "ZF", "SF", "DF", "OF" };
@@ -130,12 +153,23 @@ struct IA32TestState {
     uint m_flags[7];
     bool m_hasPreset;
     uint8 m_preset[PRESET_SIZE];
+    // The x87 state (m_hasX87): the control word, the status word with TOP,
+    // the abridged tag, and the eight 80 bit registers by physical number
+    bool m_hasX87;
+    uint32 m_control;
+    uint32 m_status;
+    uint32 m_tag;
+    uint64 m_significand[8];
+    uint32 m_signExponent[8];
 
-    IA32TestState() : m_hasPreset(false)
+    IA32TestState() : m_hasPreset(false), m_hasX87(false), m_control(0x037F),
+                      m_status(0), m_tag(0)
     {
         memset(m_gpr, 0, sizeof(m_gpr));
         memset(m_flags, 0, sizeof(m_flags));
         memset(m_preset, 0, sizeof(m_preset));
+        memset(m_significand, 0, sizeof(m_significand));
+        memset(m_signExponent, 0, sizeof(m_signExponent));
         m_gpr[4] = 0x00100000;   // esp
         m_gpr[6] = (uint32)DATA_ADDRESS;   // esi
         m_gpr[7] = (uint32)DATA_ADDRESS;   // edi
@@ -304,6 +338,66 @@ void generateState(uint64 seed, IA32TestState& state)
     }
 }
 
+// The next value of an xorshift64 generator (the state is never 0)
+uint64 nextRandom(uint64& s)
+{
+    s ^= s << 13;
+    s ^= s >> 7;
+    s ^= s << 17;
+    return s;
+}
+
+// A generated x87 state of a row: the general state of generateState() and
+// the x87 part. The edge values are the ones of the x87 rule (zeros, ones,
+// denormal, max, infinities, quiet and signaling NaNs); the control word is
+// 0x027F or 0x037F (all exceptions masked), the status word has TOP and
+// C0..C3 at random with no exception flag, and the tag is a random subset
+void generateX87State(uint64 seed, IA32TestState& state)
+{
+    generateState(seed, state);
+    uint64 s = seed * 0x9e3779b97f4a7c15ULL + 0x2545f4914f6cdd1dULL;
+    if (s == 0)
+        s = 1;
+    nextRandom(s);
+    nextRandom(s);
+    // The edge pairs (sign and exponent, significand)
+    const uint32 signExponents[9] = { 0x0000, 0x8000, 0x3FFF, 0xBFFF, 0x0000,
+                                      0x7FFE, 0x7FFF, 0x7FFF, 0x7FFF };
+    const uint64 significands[9] = { 0, 0, 0x8000000000000000ULL,
+                                    0x8000000000000000ULL, 1,
+                                    0xFFFFFFFFFFFFFFFFULL, 0x8000000000000000ULL,
+                                    0xC000000000000000ULL,
+                                    0xA000000000000001ULL };
+    state.m_hasX87 = true;
+    state.m_control = ((nextRandom(s) & 1) != 0) ? 0x027F : 0x037F;
+    {
+        // C0..C3 (bits 8, 9, 10, 14) and TOP (bits 11-13) at random
+        const uint64 r = nextRandom(s);
+        state.m_status = (uint32)(((r >> 0) & 1) << 8) |
+                         (uint32)(((r >> 1) & 1) << 9) |
+                         (uint32)(((r >> 2) & 1) << 10) |
+                         (uint32)(((r >> 3) & 1) << 14) |
+                         (uint32)(((r >> 4) & 7) << 11);
+    }
+    state.m_tag = (uint32)(nextRandom(s) & 0xFF);
+    for (uint i = 0; i < 8; i++)
+    {
+        const uint64 r = nextRandom(s);
+        if ((r & 3) == 0)
+        {
+            const uint e = (uint)((r >> 8) % 9);
+            state.m_signExponent[i] = signExponents[e];
+            state.m_significand[i] = significands[e];
+        } else
+        {
+            // A normal: the exponent near 1, the significand with its top bit
+            state.m_signExponent[i] = (uint32)(((r >> 16) & 1) << 15) |
+                                      (uint32)(0x3FF0 + ((r >> 20) & 0x1F));
+            state.m_significand[i] = nextRandom(s) | 0x8000000000000000ULL;
+        }
+    }
+}
+
 // Put the start state into an interpreter
 void applyState(SemanticInterpreter& interpreter, const IA32TestState& state)
 {
@@ -312,6 +406,17 @@ void applyState(SemanticInterpreter& interpreter, const IA32TestState& state)
     for (uint i = 0; i < 7; i++)
         interpreter.setRegister(IA32_REG_CF + i, SemanticValue(state.m_flags[i]));
     interpreter.setRegister(IA32_REG_EIP, SemanticValue(ROW_ADDRESS));
+    if (!state.m_hasX87)
+        return;
+    interpreter.setRegister(IA32_REG_FPU_CONTROL, SemanticValue(state.m_control));
+    interpreter.setRegister(IA32_REG_FPU_STATUS, SemanticValue(state.m_status));
+    interpreter.setRegister(IA32_REG_FPU_TAG, SemanticValue(state.m_tag));
+    for (uint i = 0; i < 8; i++)
+    {
+        SemanticValue value(state.m_significand[i]);
+        value.setWord(1, state.m_signExponent[i]);
+        interpreter.setRegister(IA32_REG_FPR0 + i, value);
+    }
 }
 
 // Set the preset data of a state in a memory
@@ -660,6 +765,124 @@ public:
         }
     }
 
+    // The x87 rows: the rule on the x87 fields, from eight generated x87
+    // states each, then the hand checks of fld1, fnstsw and fincstp
+    void testX87Rows(uint& rows, uint& states)
+    {
+        IA32SemanticLifter lifter(OpcodeSubsystems::DISASSEMBLER_INTEL_32,
+                                  IA32SemanticLifter::SEGMENTS_FLAT);
+        const ArchitectureDescriptionPtr architecture = lifter.getArchitecture();
+        SemanticLegalizer legalizer(architecture, architecture);
+        const uint rowsCount = sizeof(gX87Rows) / sizeof(gX87Rows[0]);
+        for (uint r = 0; r < rowsCount; r++)
+        {
+            const IA32X87Row& row = gX87Rows[r];
+            OpcodePtr opcode;
+            uint size = 0;
+            if (!decodeRow(row.m_hex, row.m_text, opcode, size))
+            {
+                fail(row.m_text, "the bytes do not decode to the row text");
+                continue;
+            }
+            SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+            lifter.lift(opcode, block);
+            block.setFallThroughAddress(rowAddress() + size);
+            SemanticBlock copy(block);
+            try
+            {
+                legalizer.expandSubRegisters(copy);
+                legalizer.widenNarrowValues(copy);
+            } catch (cException&)
+            {
+                fail(row.m_text, "the x87 rule refused the row");
+                continue;
+            }
+            if (hasSubRegister(*architecture, copy))
+                fail(row.m_text, "a sub-register operand is left");
+            const uint32 seed = crc32Of(row.m_text);
+            for (uint k = 0; k < 8; k++)
+            {
+                IA32TestState generated;
+                generateX87State((uint64)seed + k + 1, generated);
+                runPair(architecture, block, copy, generated, row.m_text, NULL);
+                states++;
+            }
+            rows++;
+        }
+        checkX87Hand(architecture, legalizer);
+    }
+
+    // The hand-checked x87 rows, on the rewritten block: fld1 from TOP 0 with
+    // an empty stack (TOP 7, tag bit 7, ST(0) = 1.0 in physical 7), fnstsw
+    // ax with the status 0x3800 (ax = 0x3800), and fincstp from TOP 7 (TOP 0)
+    void checkX87Hand(const ArchitectureDescriptionPtr& architecture,
+                      SemanticLegalizer& legalizer)
+    {
+        IA32SemanticLifter lifter(OpcodeSubsystems::DISASSEMBLER_INTEL_32,
+                                  IA32SemanticLifter::SEGMENTS_FLAT);
+        struct Hand {
+            const char* m_hex;
+            const char* m_text;
+            uint m_top;
+            uint m_tag;
+            uint m_status;
+        } hands[3] = {
+            { "d9e8", "fld1", 0, 0, 0 },
+            { "dfe0", "fnstsw ax", 7, 0, 0x3800 },
+            { "d9f7", "fincstp", 7, 0, 0 },
+        };
+        for (uint h = 0; h < 3; h++)
+        {
+            OpcodePtr opcode;
+            uint size = 0;
+            if (!decodeRow(hands[h].m_hex, hands[h].m_text, opcode, size))
+            {
+                fail(hands[h].m_text, "the bytes do not decode to the row text");
+                continue;
+            }
+            SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+            lifter.lift(opcode, block);
+            block.setFallThroughAddress(rowAddress() + size);
+            legalizer.expandSubRegisters(block);
+            legalizer.widenNarrowValues(block);
+
+            IA32TestState state;
+            state.m_hasX87 = true;
+            state.m_control = 0x037F;
+            state.m_status = (uint32)(hands[h].m_top << 11) | hands[h].m_status;
+            state.m_tag = hands[h].m_tag;
+            IA32TestMemory memory;
+            SemanticInterpreter b(architecture, memory);
+            applyState(b, state);
+            b.run(block);
+            const uint top = (uint)((b.getRegister(IA32_REG_FPU_STATUS).getWord(0) >> 11) & 7);
+            const uint tag = (uint)b.getRegister(IA32_REG_FPU_TAG).getWord(0);
+            const uint status = (uint)b.getRegister(IA32_REG_FPU_STATUS).getWord(0);
+            const uint64 ax = b.getRegister(IA32_REG_EAX).getWord(0) & 0xFFFF;
+            if (h == 0)
+            {
+                // fld1: TOP 7, tag bit 7 valid, ST(0) = 3FFF:8000000000000000
+                if (top != 7)
+                    fail(hands[h].m_text, "fld1 does not set TOP = 7");
+                if (tag != 0x80)
+                    fail(hands[h].m_text, "fld1 does not set the tag bit of fpr7");
+                if (b.getRegister(IA32_REG_FPR0 + 7).getWord(0) != 0x8000000000000000ULL ||
+                    (b.getRegister(IA32_REG_FPR0 + 7).getWord(1) & 0xFFFF) != 0x3FFF)
+                    fail(hands[h].m_text, "fld1 does not write 1.0 to fpr7");
+            } else if (h == 1)
+            {
+                if (ax != 0x3800)
+                    fail(hands[h].m_text, "fnstsw ax does not give ax = 0x3800");
+            } else
+            {
+                if (top != 0)
+                    fail(hands[h].m_text, "fincstp from TOP 7 does not give TOP 0");
+                if ((status & 0x3800) != 0)
+                    fail(hands[h].m_text, "fincstp leaves TOP in the status word");
+            }
+        }
+    }
+
     // A refused rewrite throws, and the block it was given is unchanged
     void testRefusals()
     {
@@ -667,32 +890,6 @@ public:
                                   IA32SemanticLifter::SEGMENTS_FLAT);
         const ArchitectureDescriptionPtr architecture = lifter.getArchitecture();
         SemanticLegalizer legalizer(architecture, architecture);
-
-        // fld1 writes fpu_top (3 bits of fpu_status), which the rule refuses
-        {
-            OpcodePtr opcode;
-            uint size = 0;
-            if (!decodeRow("d9e8", "fld1", opcode, size))
-                fail("fld1", "the bytes do not decode to the row text");
-            SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
-            lifter.lift(opcode, block);
-            block.setFallThroughAddress(rowAddress() + size);
-            const SemanticBlock before(block);
-            bool isRefused = false;
-            try
-            {
-                legalizer.expandSubRegisters(block);
-            } catch (cException& e)
-            {
-                isRefused = true;
-                if (!containsText(e.getMessage(), "fpu_top"))
-                    fail("fld1", "the refusal does not name fpu_top");
-            }
-            if (!isRefused)
-                fail("fld1", "fpu_top was not refused");
-            if (!sameBlock(block, before))
-                fail("fld1", "the refused block was changed");
-        }
 
         // A 64 bit write of mm0 (a field of an 80 bit parent) is refused
         {
@@ -728,6 +925,9 @@ public:
         uint inserts = 0;
         uint offset8 = 0;
         testRows(rows, states, inserts, offset8);
+        uint x87Rows = 0;
+        uint x87States = 0;
+        testX87Rows(x87Rows, x87States);
         testRefusals();
 
         char summary[256];
@@ -737,6 +937,11 @@ public:
                  (unsigned)rows, (unsigned)states, (unsigned)inserts,
                  (unsigned)offset8, (unsigned)(m_failures - failuresBefore));
         cout << summary << endl;
+        snprintf(summary, sizeof(summary),
+                 "IA-32 x87 sub-register rows: %u rows, %u states",
+                 (unsigned)x87Rows, (unsigned)x87States);
+        cout << summary << endl;
+        TESTS_ASSERT(x87Rows == sizeof(gX87Rows) / sizeof(gX87Rows[0]));
         TESTS_ASSERT(rows >= kFloorRows);
         TESTS_ASSERT(inserts >= kFloorInserts);
         TESTS_ASSERT(offset8 >= kFloorOffset8);
