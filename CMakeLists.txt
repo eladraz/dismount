@@ -78,6 +78,7 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/proc/ia32/AMD64LoweringInteger.cpp
 	Source/dismount/proc/ia32/AMD64LoweringAtomic.cpp
 	Source/dismount/proc/ia32/AMD64LoweringFloat.cpp
+	Source/dismount/proc/ia32/AMD64LoweringX87.cpp
 	Source/dismount/proc/ia32/IA32Architecture.cpp
 	Source/dismount/proc/ia32/AMD64Architecture.cpp
 	Source/dismount/proc/ia32/IA32OperandDecoder.cpp
@@ -260,6 +261,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestSemanticLegalizerArm64.cpp
 		tests/TestSemanticLegalizerIA32SubRegisters.cpp
 		tests/TestSemanticLoweringFloat.cpp
+		tests/TestSemanticLoweringX87.cpp
 		tests/TestSemanticLoweringWide.cpp
 		tests/TestSemanticLoweringInteger.cpp
 		tests/TestSemanticLoweringArm64.cpp

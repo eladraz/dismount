@@ -85,6 +85,9 @@
     <ClCompile Include="TestSemanticLoweringFloat.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestSemanticLoweringX87.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestSemanticLoweringWide.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

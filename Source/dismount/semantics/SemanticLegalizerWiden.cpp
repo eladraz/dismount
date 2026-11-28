@@ -547,6 +547,17 @@ void WidenBlock::rewrite(const SemanticInstruction& instruction, uint index)
         break;
     }
 
+    // The x87 register file: the index of ST(i) is the physical number
+    // (TOP + i, 3 bits). Its carrier holds it zero-extended, and the count is
+    // a constant (8), so the indexed access is the same at the carrier
+    case SemanticOperation::OP_READ_REGISTER_INDEXED:
+    case SemanticOperation::OP_WRITE_REGISTER_INDEXED:
+        if (isOddType(type))
+            refuseOperation(instruction);
+        add(operation, bits, carried(destination), carried(source0),
+            carried(source1), carried(source2));
+        break;
+
     // The rotate through the carry, the double shifts and the flag writes
     // have been expanded before the widening; the others have no rule
     default:

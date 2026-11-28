@@ -329,6 +329,15 @@ bool AMD64Architecture::isSupported(SemanticOperation::Operation operation,
         {
             return true;
         }
+        // The 16 bit signed result of an f80 (the x87 fistp word,
+        // AMD64LoweringX87.cpp, section 3). The operand is not known here: an
+        // f32 or f64 source of 16 bits is refused by the lowering
+        if ((operation == SemanticOperation::OP_FLOAT_TO_SIGNED) &&
+            (type.getKind() == SemanticType::KIND_INTEGER) &&
+            (type.getTotalBits() == 16))
+        {
+            return true;
+        }
     }
 
     // The fused multiply-add of the scalar f32/f64 (AMD64LoweringFloat.cpp,
@@ -384,6 +393,35 @@ bool AMD64Architecture::isSupported(SemanticOperation::Operation operation,
         return true;
     }
     // --- end: saturating 64 bit
+    // The x87 operations of 80 bits which the IA-32 table doesn't have (the
+    // arithmetic and the compares are its isFloatOperation): the lowering of
+    // AMD64LoweringX87.cpp, section 3
+    if ((type.getKind() == SemanticType::KIND_FLOAT) && !type.isVector() &&
+        !type.isScalable() &&
+        (type.getFloatFormat() == SemanticType::FLOAT_EXTENDED))
+    {
+        switch (operation)
+        {
+        case SemanticOperation::OP_FLOAT_NEGATE:
+        case SemanticOperation::OP_FLOAT_ABSOLUTE:
+        case SemanticOperation::OP_FLOAT_SCALE:
+        case SemanticOperation::OP_FLOAT_GET_EXPONENT:
+        case SemanticOperation::OP_FLOAT_CLASSIFY:
+        case SemanticOperation::OP_SIGNED_TO_FLOAT:
+        case SemanticOperation::OP_FLOAT_TO_SIGNED:
+            return true;
+        default:
+            break;
+        }
+    }
+    // The x87 register file of 80 bits: the indexed access to ST(i) is the
+    // lowering of AMD64LoweringX87.cpp (section 2)
+    if (((operation == SemanticOperation::OP_READ_REGISTER_INDEXED) ||
+         (operation == SemanticOperation::OP_WRITE_REGISTER_INDEXED)) &&
+        (type.getTotalBits() == 80) && !type.isVector() && !type.isScalable())
+    {
+        return true;
+    }
     // The general purpose registers are 64 bits: the scalar integer
     // operations of 64 bits are the ones which IA-32 has for 32 bits
     if ((type.getKind() == SemanticType::KIND_INTEGER) && !type.isVector() &&
