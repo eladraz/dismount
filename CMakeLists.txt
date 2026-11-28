@@ -257,6 +257,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestSemanticPrinter.cpp
 		tests/TestSemanticLowering.cpp
 		tests/TestSemanticLegalizerArm64.cpp
+		tests/TestSemanticLegalizerIA32SubRegisters.cpp
 		tests/TestSemanticLoweringFloat.cpp
 		tests/TestSemanticLoweringWide.cpp
 		tests/TestSemanticLoweringInteger.cpp

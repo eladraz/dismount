@@ -35,10 +35,13 @@
  *            from the recipe (integer recipes, the conditional form of ccmp),
  *            and OP_TEST_FLAGS into the boolean IR of its condition. The
  *            expansion computes what the SemanticInterpreter computes.
- *   Alias    Reading a guest sub-register (w0, s0) is a truncate of its
- *            parent register; writing one that zero extends its parent (w0
- *            zeroes x0[32..63]) is a zero extend of the value into the parent.
- *            The zero registers (xzr, wzr) read as 0 and drop their writes.
+ *   Alias    Reading a guest sub-register (w0, s0, ah) is a shift and a
+ *            truncate of its parent register; writing one that zero extends
+ *            its parent (w0 zeroes x0[32..63]) is a zero extend of the value
+ *            into the parent; writing one that keeps the rest of its parent
+ *            (IA-32 al, ah) is an insert: the parent is masked and or-ed with
+ *            the value shifted to the offset. The zero registers (xzr, wzr)
+ *            read as 0 and drop their writes.
  *   Memory   The guest memory model is kept on the target: an IA-32 (total
  *            store order) guest on a weak ARM target gets the fences or the
  *            acquire/release accesses that TSO implies.
@@ -76,7 +79,7 @@ public:
      * in a temporary and written back, a zero register reads as 0 and its
      * writes go to a temporary nobody reads. The guest instructions keep
      * their addresses. A sub-register write which keeps the rest of its parent
-     * is refused (no target has it yet).
+     * is an insert into the parent (see below).
      *
      * RISC-V has sub-registers too: fflags (bits 0-4 of fcsr) and vxsat (bit
      * 0 of vcsr) are read as a truncate of their parent, and the writes of
@@ -84,11 +87,20 @@ public:
      * vxrm (vcsr bits 1-2), which have a bit offset. RISC-V x0 is a zero
      * register, so it reads as 0 and its writes are dropped.
      *
+     * IA-32 has the sub-registers which keep the rest of their parent (al,
+     * ah, ax): a write of one is an insert, parent = (parent & ~(m << o)) |
+     * (zext(value) << o), with m the field mask and o its bit offset. The
+     * insert covers a field of 8, 16 or 32 bits in a parent of at most 64
+     * bits. The fields of other widths (RISC-V fflags, vxsat, frm, vxrm), the
+     * flags, and the x87 fields (IA-32 fpu_top, fpu_c0..3, mm0..7) are refused
+     * for writes; reads of a field of a width other than 8, 16, 32 or 64 are
+     * refused too.
+     *
      * block - A block lifted from the guest processor
      *
      * Throw exception for a sub-register which is not a plain part of a full
-     * register (bit offset or a parent of its own), and for a sub-register
-     * write which keeps the rest of its parent. The block is unchanged then.
+     * register (a parent of its own), and for a sub-register write which the
+     * insert does not cover. The block is unchanged then.
      */
     void expandSubRegisters(SemanticBlock& block);
 
