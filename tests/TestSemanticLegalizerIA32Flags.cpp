@@ -35,6 +35,16 @@
  *           one without. Each is run from 8 states against the expansion of all
  *           flags: the exits, the registers, the memory window and the flags that
  *           are live out or read by the block must be equal.
+ *   Part 6  The float compares: fcomi, fucomi, fcomip, comiss, comisd,
+ *           ucomiss, ucomisd. The flags come from compares which raise
+ *           nothing, plus one compare which carries the exception flags
+ *           (ATTRIBUTE_FLOAT_EXCEPTIONS). Each row runs like the lifted one
+ *           from 8 states with the x87 registers (any TOP, any tag), xmm0 and
+ *           xmm1 at the NaN, signaling NaN, zero and infinity edges, and
+ *           mxcsr / fpu_control with every exception masked. Every register
+ *           must be equal (the flags, mxcsr and fpu_status included). The
+ *           hand rows pin the SDM results: an unordered result sets ZF PF CF,
+ *           comis* raises IE on any NaN and ucomis* only on an sNaN.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -331,6 +341,17 @@ static const FlagsLiftedRow gLiftedRows[] = {
     { "f7e1", "7210", "mul ecx ; jb $+0x12" },
 };
 
+// The float rows (Part 6): the compares which raise the exception flags
+static const FlagsLiftedRow gFloatRows[] = {
+    { "dbf1", NULL, "fcomi st1" },
+    { "dbe9", NULL, "fucomi st1" },
+    { "dff1", NULL, "fcomip st1" },
+    { "0f2fc1", NULL, "comiss xmm0,xmm1" },
+    { "660f2fc1", NULL, "comisd xmm0,xmm1" },
+    { "0f2ec1", NULL, "ucomiss xmm0,xmm1" },
+    { "660f2ec1", NULL, "ucomisd xmm0,xmm1" },
+};
+
 // A hand-checked row: the registers and eflags before, the eax and edx after,
 // and the flags of 'flagMask' after (the value of each flag is in flagValue)
 struct FlagsHandRowLifted {
@@ -509,6 +530,95 @@ static FlagsLiftedState generateState(FlagsRandom& random)
                         (sizeof(kCountEdges) / sizeof(kCountEdges[0]))];
     state.m_eflags = (uint32)(random.next() & 0x8d5);
     return state;
+}
+
+// The float state of a Part 6 run (on top of the general state): the eight
+// 80 bit x87 registers by physical number, the control, status (with TOP) and
+// tag words, the low 64 bits of xmm0 and xmm1, and mxcsr
+struct FlagsFloatState {
+    uint64 m_significand[8];
+    uint32 m_signExponent[8];
+    uint32 m_control;
+    uint32 m_status;
+    uint32 m_tag;
+    uint64 m_xmm[2];
+    uint32 m_mxcsr;
+};
+
+// The double and single edges of the compares (the sign, zeros, one, the
+// denormal, infinities, quiet and signaling NaNs)
+static const uint64 kDoubleEdges[9] = {
+    0, 0x8000000000000000ULL, 0x3FF0000000000000ULL, 0xBFF0000000000000ULL,
+    1, 0x7FF0000000000000ULL, 0x7FF8000000000000ULL, 0x7FF4000000000001ULL,
+    0xFFF8000000000000ULL };
+static const uint32 kSingleEdges[9] = {
+    0, 0x80000000, 0x3F800000, 0xBF800000, 1, 0x7F800000, 0x7FC00000,
+    0x7FA00000, 0xFFC00000 };
+// The 80 bit edges (sign and exponent, significand): the same classes
+static const uint32 kExtendedSignExponents[9] = { 0x0000, 0x8000, 0x3FFF,
+    0xBFFF, 0x0000, 0x7FFF, 0x7FFF, 0x7FFF, 0xFFFF };
+static const uint64 kExtendedSignificands[9] = { 0, 0,
+    0x8000000000000000ULL, 0x8000000000000000ULL, 1, 0x8000000000000000ULL,
+    0xC000000000000000ULL, 0xA000000000000001ULL, 0xC000000000000000ULL };
+
+// A generated float state: the x87 registers at random (edges half the time),
+// TOP and the tags at random, the xmm low halves at the edges, mxcsr and the
+// control word with every exception masked
+static FlagsFloatState generateFloatState(FlagsRandom& random)
+{
+    FlagsFloatState state;
+    for (uint i = 0; i < 8; i++)
+    {
+        const uint64 value = random.next();
+        if ((value & 3) == 0)
+        {
+            const uint e = (uint)((value >> 8) % 9);
+            state.m_signExponent[i] = kExtendedSignExponents[e];
+            state.m_significand[i] = kExtendedSignificands[e];
+        } else
+        {
+            state.m_signExponent[i] = (uint32)(((value >> 16) & 1) << 15) |
+                                      (uint32)(0x3FF0 + ((value >> 20) & 0x1F));
+            state.m_significand[i] = random.next() | 0x8000000000000000ULL;
+        }
+    }
+    // TOP at random in bits 11-13, the status with C0..C3 at random
+    const uint64 status = random.next();
+    state.m_status = (uint32)((status & 7) << 11) |
+                     (uint32)(((status >> 8) & 1) << 8) |
+                     (uint32)(((status >> 9) & 1) << 9) |
+                     (uint32)(((status >> 10) & 1) << 10) |
+                     (uint32)(((status >> 11) & 1) << 14);
+    state.m_tag = (uint32)(random.next() & 0xFF);
+    state.m_control = 0x037F;
+    state.m_mxcsr = 0x1F80;
+    for (uint k = 0; k < 2; k++)
+    {
+        const uint64 value = random.next();
+        uint64 low = kDoubleEdges[(value >> 8) % 9];
+        if ((value & 1) != 0)
+            low = (low & ~(uint64)0xFFFFFFFF) | kSingleEdges[(value >> 16) % 9];
+        state.m_xmm[k] = ((value & 2) != 0) ? low : random.next();
+    }
+    return state;
+}
+
+// Put a float state into an interpreter
+static void applyFloatState(SemanticInterpreter& interpreter,
+                            const FlagsFloatState& state)
+{
+    interpreter.setRegister(IA32_REG_FPU_CONTROL, SemanticValue(state.m_control));
+    interpreter.setRegister(IA32_REG_FPU_STATUS, SemanticValue(state.m_status));
+    interpreter.setRegister(IA32_REG_FPU_TAG, SemanticValue(state.m_tag));
+    for (uint i = 0; i < 8; i++)
+    {
+        SemanticValue value(state.m_significand[i]);
+        value.setWord(1, state.m_signExponent[i]);
+        interpreter.setRegister(IA32_REG_FPR0 + i, value);
+    }
+    interpreter.setRegister(IA32_REG_XMM0, SemanticValue(state.m_xmm[0]));
+    interpreter.setRegister(IA32_REG_XMM1, SemanticValue(state.m_xmm[1]));
+    interpreter.setRegister(IA32_REG_MXCSR, SemanticValue(state.m_mxcsr));
 }
 
 } // namespace
@@ -914,7 +1024,8 @@ public:
     bool compareLifted(const char* text,
                        const ArchitectureDescriptionPtr& architecture,
                        SemanticBlock& lifted, SemanticBlock& rewritten,
-                       const FlagsLiftedState& state)
+                       const FlagsLiftedState& state,
+                       const FlagsFloatState* floats = NULL)
     {
         FlagsWindowMemory memory;
         FlagsWindowMemory copyMemory;
@@ -922,6 +1033,11 @@ public:
         SemanticInterpreter copyInterpreter(architecture, copyMemory);
         applyLiftedState(interpreter, architecture, state);
         applyLiftedState(copyInterpreter, architecture, state);
+        if (floats != NULL)
+        {
+            applyFloatState(interpreter, *floats);
+            applyFloatState(copyInterpreter, *floats);
+        }
         const SemanticInterpreter::ExitReason reason = interpreter.run(lifted);
         const SemanticInterpreter::ExitReason copyReason =
                                                 copyInterpreter.run(rewritten);
@@ -1133,6 +1249,153 @@ public:
                  "flags conditional: %u cases, %u mismatches", (unsigned)cases,
                  (unsigned)(m_failures - failuresBefore));
         cout << summary << endl;
+        TESTS_ASSERT(m_failures == failuresBefore);
+    }
+
+    // Part 6: the float compare rows, from float states. Both expansions
+    // (fuse off and on) run like the lifted block; every register must agree
+    void testFloatRows()
+    {
+        const uint failuresBefore = m_failures;
+        ArchitectureDescriptionPtr architecture(
+                new IA32Architecture(OpcodeSubsystems::DISASSEMBLER_INTEL_32));
+        FlagsRandom random(0x6666777788889999ull);
+        uint rows = 0;
+        uint runs = 0;
+        for (uint i = 0; i < sizeof(gFloatRows) / sizeof(gFloatRows[0]); i++)
+        {
+            const FlagsLiftedRow& row = gFloatRows[i];
+            SemanticBlock lifted(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+            if (!liftRow(row, lifted))
+            {
+                fail(row.m_text, "the row does not decode or lift");
+                continue;
+            }
+            SemanticLegalizer legalizer(architecture, architecture);
+            SemanticBlock sub(lifted);
+            legalizer.expandSubRegisters(sub);
+            SemanticBlock alone(sub);
+            legalizer.expandFlags(alone, false);
+            SemanticBlock fused(sub);
+            legalizer.expandFlags(fused, true);
+            if (hasFlagOperation(alone) || hasFlagOperation(fused))
+                fail(row.m_text, "an OP_SET_FLAGS or OP_TEST_FLAGS is left");
+            for (uint state = 0; state < 8; state++)
+            {
+                const FlagsLiftedState start = generateState(random);
+                const FlagsFloatState floats = generateFloatState(random);
+                if (!compareLifted(row.m_text, architecture, lifted, alone,
+                                   start, &floats) ||
+                    !compareLifted(row.m_text, architecture, lifted, fused,
+                                   start, &floats))
+                    break;
+                runs += 2;
+            }
+            rows++;
+        }
+        char summary[256];
+        snprintf(summary, sizeof(summary),
+                 "float compare rows: %u rows, %u runs, %u mismatches",
+                 (unsigned)rows, (unsigned)runs,
+                 (unsigned)(m_failures - failuresBefore));
+        cout << summary << endl;
+        TESTS_ASSERT(rows == sizeof(gFloatRows) / sizeof(gFloatRows[0]));
+        TESTS_ASSERT(m_failures == failuresBefore);
+    }
+
+    // Part 6, the hand-checked float rows. Run the expansion alone from the
+    // row's float state: the flags (ZF PF CF OF SF AF), IE in mxcsr (bit 0)
+    // and IE in fpu_status (bit 0) must be the SDM's
+    void testFloatHandRows()
+    {
+        const uint failuresBefore = m_failures;
+        ArchitectureDescriptionPtr architecture(
+                new IA32Architecture(OpcodeSubsystems::DISASSEMBLER_INTEL_32));
+        FlagsFloatState base;
+        memset(&base, 0, sizeof(base));
+        base.m_control = 0x037F;
+        base.m_mxcsr = 0x1F80;
+        base.m_tag = 0xFF;
+        // ST(0) = 1.0, ST(1) = 2.0 in physical 0 and 1, the rest 0
+        for (uint i = 0; i < 8; i++)
+            base.m_signExponent[i] = 0x3FFF;
+        base.m_signExponent[1] = 0x4000;
+        for (uint i = 0; i < 8; i++)
+            base.m_significand[i] = 0x8000000000000000ULL;
+        base.m_xmm[0] = 0x3FF0000000000000ULL;   // xmm0 = 1.0 (double)
+        base.m_xmm[1] = 0x4000000000000000ULL;   // xmm1 = 2.0 (double)
+        const uint64 qnan = 0x7FF8000000000000ULL;
+        const uint64 snan = 0x7FF4000000000001ULL;
+        const uint32 ZF = 0x40, PF = 0x4, CF = 0x1, IE = 0x1;
+        struct Hand {
+            const char* m_hex;
+            const char* m_text;
+            uint64 m_xmm1;
+            uint32 m_flags;
+            uint32 m_flagMask;
+            uint32 m_mxcsrIE;
+            uint32 m_statusIE;
+        } hands[] = {
+            // comisd: any NaN is invalid (IE in mxcsr); the unordered flags
+            { "660f2fc1", "comisd xmm0,xmm1", qnan, ZF | PF | CF, 0x8d5, 1, 0 },
+            { "660f2fc1", "comisd xmm0,xmm1 (less)", 0x4008000000000000ULL, CF, 0x8d5, 0, 0 },
+            // ucomisd: only an sNaN raises IE
+            { "660f2ec1", "ucomisd xmm0,xmm1 (qNaN)", qnan, ZF | PF | CF, 0x8d5, 0, 0 },
+            { "660f2ec1", "ucomisd xmm0,xmm1 (sNaN)", snan, ZF | PF | CF, 0x8d5, 1, 0 },
+            // comiss: the low 32 bits are the single operands
+            { "0f2fc1", "comiss xmm0,xmm1 (0.0 < 2.0)", 0x40000000ULL, CF, 0x8d5, 0, 0 },
+            // fcomi st1 is signaling, fucomi st1 quiet
+            { "dbf1", "fcomi st1 (qNaN)", qnan, ZF | PF | CF, 0x8d5, 0, 1 },
+            { "dbe9", "fucomi st1 (qNaN)", qnan, ZF | PF | CF, 0x8d5, 0, 0 },
+            { "dbe9", "fucomi st1 (sNaN)", snan, ZF | PF | CF, 0x8d5, 0, 1 },
+            { "dbf1", "fcomi st1 (1.0 < 2.0)", 0, CF, 0x8d5, 0, 0 },
+        };
+        for (uint h = 0; h < sizeof(hands) / sizeof(hands[0]); h++)
+        {
+            const Hand& hand = hands[h];
+            FlagsLiftedRow lifting = { hand.m_hex, NULL, hand.m_text };
+            SemanticBlock lifted(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+            if (!liftRow(lifting, lifted))
+            {
+                fail(hand.m_text, "the row does not decode or lift");
+                continue;
+            }
+            SemanticLegalizer legalizer(architecture, architecture);
+            legalizer.expandSubRegisters(lifted);
+            legalizer.expandFlags(lifted, false);
+            FlagsFloatState state = base;
+            state.m_xmm[1] = hand.m_xmm1;
+            if ((hand.m_hex[0] == 'd') && ((hand.m_xmm1 == qnan) ||
+                                           (hand.m_xmm1 == snan)))
+            {
+                // The x87 row with a NaN: it is ST(1) (physical 1)
+                state.m_significand[1] = (hand.m_xmm1 == qnan) ?
+                    0xC000000000000000ULL : 0xA000000000000001ULL;
+                state.m_signExponent[1] = 0x7FFF;
+            }
+            FlagsLiftedState general;
+            memset(&general, 0, sizeof(general));
+            general.m_registers[4] = 0x100000;
+            general.m_registers[6] = 0x200000;
+            general.m_registers[7] = 0x200000;
+            FlagsWindowMemory memory;
+            SemanticInterpreter interpreter(architecture, memory);
+            applyLiftedState(interpreter, architecture, general);
+            applyFloatState(interpreter, state);
+            interpreter.run(lifted);
+            const uint32 flags = eflagsOf(architecture, interpreter) &
+                                 hand.m_flagMask;
+            if (flags != (hand.m_flags & hand.m_flagMask))
+                fail(hand.m_text, "the flags differ from the SDM");
+            const uint32 mxcsr = (uint32)interpreter.getRegister(
+                                    IA32_REG_MXCSR).getWord(0);
+            if ((mxcsr & IE) != (hand.m_mxcsrIE ? IE : 0))
+                fail(hand.m_text, "mxcsr IE differs from the SDM");
+            const uint32 status = (uint32)interpreter.getRegister(
+                                    IA32_REG_FPU_STATUS).getWord(0);
+            if ((status & IE) != (hand.m_statusIE ? IE : 0))
+                fail(hand.m_text, "fpu_status IE differs from the SDM");
+        }
         TESTS_ASSERT(m_failures == failuresBefore);
     }
 
@@ -1369,6 +1632,8 @@ public:
         testLiftedRows();
         testHandRowsLifted();
         testConditionalRecipe();
+        testFloatRows();
+        testFloatHandRows();
         testRefusals();
         TESTS_ASSERT(m_failures == failuresBefore);
         cout << "SemanticLegalizer IA-32 flags tests passed" << endl;

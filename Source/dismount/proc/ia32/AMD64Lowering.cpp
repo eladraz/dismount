@@ -474,6 +474,7 @@ const char* BlockLowering::getSizeKeyword(uint bits)
 {
     switch (bits)
     {
+    case 80: return "tword";
     case 64: return "qword";
     case 32: return "dword";
     case 16: return "word";
@@ -1312,8 +1313,14 @@ void BlockLowering::lower()
         if (m_operation != SemanticOperation::OP_NOP)
             endsTheBlock = false;
 
-        // The wide values and the bit moves first: they own the 128 bit
-        // moves (AMD64LoweringWide.cpp), before the narrow cases below
+        // The 80 bit values of the x87 first (AMD64LoweringX87.cpp), then the
+        // wide values and the bit moves: they own the 128 bit moves
+        // (AMD64LoweringWide.cpp), before the narrow cases below
+        if (lowerX87(instruction))
+        {
+            flush();
+            continue;
+        }
         if (lowerWide(instruction))
         {
             flush();

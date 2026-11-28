@@ -126,6 +126,9 @@
     <ClCompile Include="Source\dismount\proc\ia32\AMD64LoweringFloat.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\proc\ia32\AMD64LoweringX87.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\ArmArchitecture.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

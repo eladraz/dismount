@@ -184,6 +184,7 @@
     <ClCompile Include="TestSemanticLegalizerIA32Flags.cpp" />
     <ClCompile Include="TestSemanticLegalizerWiden.cpp" />
     <ClCompile Include="TestSemanticLoweringFloat.cpp" />
+    <ClCompile Include="TestSemanticLoweringX87.cpp" />
     <ClCompile Include="TestSemanticLoweringWide.cpp" />
     <ClCompile Include="TestSemanticLoweringInteger.cpp" />
     <ClCompile Include="TestSemanticLoweringArm64.cpp" />

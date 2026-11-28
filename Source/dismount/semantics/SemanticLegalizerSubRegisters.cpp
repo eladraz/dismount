@@ -50,6 +50,16 @@ bool isRewritten(const ArchitectureDescription* guest,
     return reg.m_isZero || (reg.m_parent != ArchitectureRegister::NO_PARENT);
 }
 
+// Return true for the IA-32 guests (16 and 32 bits). Their x87 status fields
+// (fpu_top, 3 bits; fpu_c0..3, 1 bit) have odd widths: the rule accepts any
+// width for them. The other guests keep their widths
+bool isIA32(const ArchitectureDescription* guest)
+{
+    const OpcodeSubsystems::DisassemblerType type = guest->getType();
+    return (type == OpcodeSubsystems::DISASSEMBLER_INTEL_16) ||
+           (type == OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+}
+
 // Return true if the block has an operand the rule rewrites
 bool needsRewrite(const ArchitectureDescription* guest,
                   const SemanticBlock& block)
@@ -214,9 +224,15 @@ SemanticOperand SubRegisterRewrite::readSource(const SemanticOperand& operand)
     {
         // The narrow values are computed in place at 8, 16, 32 and 64 bits
         // (widenNarrowValues() widens nothing): a field of another width (frm,
-        // 3 bits) has no lowering, so such a read is refused as before
+        // 3 bits) has no lowering, so such a read is refused as before. On
+        // IA-32 an odd field (fpu_top, fpu_c0..3) is a shift and a TRUNCATE,
+        // and the TRUNCATE to an odd width is widened by the widening rule
         const uint bits = operand.getType().getTotalBits();
-        if ((bits < 8) || (bits > 64) || ((bits & (bits - 1)) != 0))
+        const bool isIA32Field = isIA32(m_guest) && (bits >= 1) &&
+                                 (bits <= 63) &&
+                                 (reg.m_bitOffset + bits <= parent.m_bits);
+        if (!isIA32Field && ((bits < 8) || (bits > 64) ||
+                             ((bits & (bits - 1)) != 0)))
             failNotImplemented(reg, "sub-register");
         const SemanticOperand shifted = m_block.newTemporary(parentType);
         m_block.append(SemanticInstruction(
@@ -237,16 +253,18 @@ SemanticOperand SubRegisterRewrite::readSource(const SemanticOperand& operand)
 void SubRegisterRewrite::insertIntoParent(const ArchitectureRegister& reg,
                                           const SemanticOperand& value)
 {
-    // The fields of a parent of at most 64 bits, of 8, 16 or 32 bits. The
-    // other fields (fflags, vxsat, frm, vxrm, fpu_top, fpu_c0..3, mm0..7)
-    // are refused, as is any flag
+    // The fields of a parent of at most 64 bits, of 8, 16 or 32 bits (of
+    // 1 to 63 bits on IA-32: fpu_top, fpu_c0..3). The other fields (fflags,
+    // vxsat, frm, vxrm, mm0..7) are refused, as is any flag
     const ArchitectureRegister& parent = m_guest->getRegister(reg.m_parent);
     const uint P = parent.m_bits;
     const uint B = reg.m_bits;
     const uint O = reg.m_bitOffset;
+    const bool isWidth = isIA32(m_guest) ? ((B >= 1) && (B <= 63)) :
+                         ((B == 8) || (B == 16) || (B == 32));
     const bool isSupported =
         (parent.m_file != ArchitectureRegister::FILE_FLAG) && (P <= 64) &&
-        ((B == 8) || (B == 16) || (B == 32)) && (B < P) && (O + B <= P);
+        isWidth && (B < P) && (O + B <= P);
     if (!isSupported)
         failNotImplemented(reg, "sub-register write which keeps its parent");
 

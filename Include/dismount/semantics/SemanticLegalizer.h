@@ -102,10 +102,11 @@ public:
      * ah, ax): a write of one is an insert, parent = (parent & ~(m << o)) |
      * (zext(value) << o), with m the field mask and o its bit offset. The
      * insert covers a field of 8, 16 or 32 bits in a parent of at most 64
-     * bits. The fields of other widths (RISC-V fflags, vxsat, frm, vxrm), the
-     * flags, and the x87 fields (IA-32 fpu_top, fpu_c0..3, mm0..7) are refused
-     * for writes; reads of a field of a width other than 8, 16, 32 or 64 are
-     * refused too.
+     * bits; on IA-32 it covers any field of 1 to 63 bits (the x87 fields
+     * fpu_top, 3 bits, and fpu_c0..3, 1 bit). The fields of other widths
+     * (RISC-V fflags, vxsat, frm, vxrm), the flags, and mm0..7 (a 64 bit
+     * field of an 80 bit parent) are refused for writes; reads of a field of
+     * a width other than 8, 16, 32 or 64 are refused too, except on IA-32.
      *
      * block - A block lifted from the guest processor
      *
@@ -134,7 +135,11 @@ public:
      * The emitted IR uses the integer compare, the boolean and integer logic,
      * the shifts, the moves and the truncations and extensions; a float compare
      * recipe emits OP_COMPARE on the float type with the COND_FLOAT conditions
-     * (the target must lower them, see SemanticOperation::Condition).
+     * (the target must lower them, see SemanticOperation::Condition). The
+     * float type may be f80 (x87). A compare which raises the exception flags
+     * (ATTRIBUTE_FLOAT_EXCEPTIONS: fcomi, comisd, ...) also emits one compare
+     * with the attribute, UNORDERED (quiet) or LESS (signaling), whose result
+     * is dead: it records the exceptions, and it is kept by removeDeadValues.
      *
      * The fusion (fuse = true, the default): a test of the flags which
      * follows an unconditional OP_SET_FLAGS of all of N Z C V (the A64 compare
