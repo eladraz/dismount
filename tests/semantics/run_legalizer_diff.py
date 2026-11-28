@@ -54,7 +54,7 @@ MODES = ('subregs', 'flags', 'fused', 'all')
 # The refusals each mode accepts (the rules which come later in the plan)
 X87_ALLOW = r'sub-register (write which keeps its parent )?(fpu_top|fpu_c[0-3]|mm[0-7])'
 FLOAT_COMPARE_ALLOW = r'float compare'
-LOWERING_ALLOW = (r'is not supported by the target', r'undefined guest instruction')
+LOWERING_ALLOW = (r'undefined guest instruction',)
 DEFAULT_ALLOW = {
     'subregs': [X87_ALLOW],
     'flags': [X87_ALLOW, FLOAT_COMPARE_ALLOW],

@@ -23,9 +23,11 @@
  *   Split    A value wider than the target is split into parts:
  *              64 bit OP_ADD on a 32 bit target -> OP_ADD + OP_ADD_CARRY
  *              512 bit vector on 128 bit NEON   -> 4 operations of 128 bit
- *   Widen    A value narrower than the target's operations is computed in
- *            a wider one and truncated:
- *              8 bit OP_ADD on ARM -> 32 bit OP_ADD + OP_TRUNCATE
+ *   Widen    An odd width (2 to 63 bits, but 8, 16 and 32) is computed in
+ *            its carrier, the narrowest of 8, 16, 32 and 64 bits which holds
+ *            it. The carrier holds the value zero-extended, see
+ *            widenNarrowValues():
+ *              9 bit OP_ADD -> 16 bit OP_ADD + OP_AND with 0x1ff
  *   Expand   An operation the target doesn't have becomes a sequence:
  *              OP_POPULATION_COUNT  -> shifts, masks and additions
  *              OP_ROTATE_LEFT       -> OP_ROTATE_RIGHT by (size - count)
@@ -144,14 +146,46 @@ public:
      */
     void expandFlags(SemanticBlock& block, bool fuse = true);
 
+    /*
+     * The widening rule alone, exposed for the differential tests of the rule
+     * (tests/TestSemanticLegalizerWiden.cpp). Rewrite a block in place: every
+     * value of an odd integer width N (2 to 63 bits, not 8, 16 or 32) is held
+     * in its carrier W, the narrowest of 8, 16, 32 and 64 bits which holds N,
+     * zero-extended (the bits N to W-1 are 0). The rewrites, at the carrier W
+     * and mask(N) = 2^N - 1:
+     *   MOVE, SELECT, AND, OR, XOR    the same operation at W
+     *   NOT                           XOR<W>(a, mask(N))
+     *   ADD, SUBTRACT, MULTIPLY,
+     *   NEGATE                        the operation at W, then AND<W>(t, mask(N))
+     *   SHIFT_LEFT                    SHIFT_LEFT<W>(a, b) masked, 0 when b >= N
+     *   SHIFT_RIGHT_LOGICAL           the same at W
+     *   SHIFT_RIGHT_ARITHMETIC        the sign extended value shifted, masked
+     *   ROTATE_LEFT, ROTATE_RIGHT     the count taken modulo N (REMAINDER_UNSIGNED<W>),
+     *                                 both halves at W, masked
+     *   ZERO_EXTEND, SIGN_EXTEND      at the carrier of the destination, masked when
+     *                                 the destination is odd
+     *   TRUNCATE                      at the carrier of the destination, masked when
+     *                                 the destination is odd
+     *   EXTRACT (immediate offset)    SHIFT_RIGHT_LOGICAL<W>, then TRUNCATE
+     *   CONCAT                        OR of the zero extended parts, the high one
+     *                                 shifted by the width of the low one
+     *   COMPARE                       the unsigned conditions at W, the signed ones
+     *                                 on the sign extended operands
+     * Every other operation on an odd width throws, and so does an odd width
+     * register; the block is unchanged then. A block without an odd value is
+     * unchanged, its numbering too.
+     *
+     * block - A block lifted from the guest processor (or after the sub-register
+     *         and flags rules)
+     */
+    void widenNarrowValues(SemanticBlock& block);
+
 private:
     // Remove OP_SET_FLAGS whose flags are not read before they are written
     // again, and the temporaries which are not read
     void removeDeadValues(SemanticBlock& block);
     // Split values which are wider than the target supports
     void splitWideValues(SemanticBlock& block);
-    // Widen values which are narrower than the target supports
-    void widenNarrowValues(SemanticBlock& block);
     // Expand the operations the target doesn't support
     void expandOperations(SemanticBlock& block);
     // Add the fences that the guest memory model needs on the target

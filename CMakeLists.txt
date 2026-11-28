@@ -69,6 +69,7 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/semantics/SemanticLifter.cpp
 	Source/dismount/semantics/SemanticLegalizer.cpp
 	Source/dismount/semantics/SemanticLegalizerFlags.cpp
+	Source/dismount/semantics/SemanticLegalizerWiden.cpp
 	Source/dismount/semantics/SemanticLegalizerSubRegisters.cpp
 	Source/dismount/semantics/SemanticPrinter.cpp
 	Source/dismount/semantics/SemanticLowering.cpp
@@ -271,6 +272,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestSemanticFloatArm.cpp
 		tests/TestArmAArch32Semantics.cpp
 		tests/TestSemanticLegalizerIA32Flags.cpp
+		tests/TestSemanticLegalizerWiden.cpp
 		$ENV{XSTL_PATH}/tests/tests.cpp)
 	target_link_libraries(test_dismount ${DISMOUNT_TEST_LIBS})
 endif()

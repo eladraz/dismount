@@ -498,6 +498,9 @@
     <ClCompile Include="Source\dismount\semantics\SemanticLegalizerFlags.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\semantics\SemanticLegalizerWiden.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\semantics\SemanticLegalizerSubRegisters.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

@@ -133,14 +133,6 @@ void SemanticLegalizer::splitWideValues(SemanticBlock& block)
     (void)block;
 }
 
-void SemanticLegalizer::widenNarrowValues(SemanticBlock& block)
-{
-    // The AMD64 target computes the 8, 16, 32 and 64 bit integers in place
-    // (see ArchitectureDescription::isSupported()), so no narrow value is
-    // widened: the instructions keep their sizes
-    (void)block;
-}
-
 void SemanticLegalizer::expandOperations(SemanticBlock& block)
 {
     // No expansion rule is implemented yet: every operation must be one the
