@@ -111,20 +111,6 @@ bool isFusionBarrier(const SemanticInstruction& instruction)
            SemanticOperation::hasSideEffects(operation);
 }
 
-// Return true if a flag write can't be removed across the instruction: the
-// flags may be read by the guest (a branch leaves the block, a load or a
-// store may fault), or by an effect
-bool isFlagBarrier(const SemanticInstruction& instruction)
-{
-    const SemanticOperation::Operation operation = instruction.getOperation();
-    return (operation == SemanticOperation::OP_LABEL) ||
-           SemanticOperation::isControlFlow(operation) ||
-           SemanticOperation::hasSideEffects(operation) ||
-           SemanticOperation::isMemoryAccess(operation) ||
-           ((instruction.getAttributes() &
-             SemanticInstruction::ATTRIBUTE_MAY_FAULT) != 0);
-}
-
 // Return true if the instruction ends the reach of a flag write for the
 // lookahead of the fusion: a join or a branch (the flags leave the block), a
 // call, a trap or an effect. A conditional branch counts: the flags are read
@@ -1308,21 +1294,37 @@ void FlagRewrite::rewrite(const SemanticInstruction& instruction)
     }
 }
 
-// Remove the flag writes which are overwritten before they are read: a write
-// of a flag register (an OP_MOVE) is dead when the next instruction which
-// touches the register writes it, with no read and no barrier between. The
-// block's last write of each flag is always kept (its successors may read it).
+// Return true when the branch (OP_BRANCH, OP_BRANCH_CONDITIONAL) goes to a label of the
+// instruction (inside the guest instruction), false when it leaves the block
+bool branchesToLabel(const SemanticInstruction& instruction)
+{
+    const uint index = (instruction.getOperation() == SemanticOperation::OP_BRANCH_CONDITIONAL)
+                           ? 1 : 0;
+    return instruction.getSource(index).getKind() == SemanticOperand::KIND_LABEL;
+}
+
+// Remove the flag writes which are dead: a write of a flag register (an OP_MOVE) is dead
+// when the next instruction which touches the register writes it, with no read and no barrier
+// between. A flag that is in liveOutFlags is kept at the exits of the block (a branch or a
+// call that leaves it, the end of the list). FLAG_DIRECTION is never removed. A memory access
+// or a fault is a barrier when preciseAtFaults is set; otherwise the scan goes on through it.
 // The dead writes are replaced by OP_NOP, so the numbering is kept
 void removeDeadFlagWrites(SemanticBlock& block,
-                          const ArchitectureDescription* guest)
+                          const ArchitectureDescription* guest,
+                          uint32 liveOutFlags, bool preciseAtFaults)
 {
+    // The flag bits and their registers (a flag the architecture has no register for is absent)
+    uint32 flags[8];
     uint ids[8];
     uint count = 0;
     for (uint32 flag = 1; flag <= SemanticFlags::FLAG_DIRECTION; flag <<= 1)
     {
         uint registerId;
         if (guest->getFlagRegister(flag, registerId))
+        {
+            flags[count] = flag;
             ids[count++] = registerId;
+        }
     }
 
     cList<SemanticInstruction>& instructions = block.getInstructions();
@@ -1333,21 +1335,79 @@ void removeDeadFlagWrites(SemanticBlock& block,
             ((*i).getDestination().getKind() != SemanticOperand::KIND_REGISTER))
             continue;
         const uint target = (*i).getDestination().getIndex();
-        bool isFlag = false;
+        uint32 flag = 0;
         for (uint f = 0; f < count; f++)
-            isFlag = isFlag || (ids[f] == target);
-        if (!isFlag)
+            if (ids[f] == target)
+                flag = flags[f];
+        if (flag == 0 || flag == SemanticFlags::FLAG_DIRECTION)
             continue;
+        const bool isLive = (flag & liveOutFlags) != 0;
 
-        bool isDead = false;
+        bool isDead = !isLive;
         cList<SemanticInstruction>::iterator next = i;
         for (next++; next != instructions.end(); next++)
         {
-            if (isFlagBarrier(*next) || readsRegister(*next, target))
+            const SemanticOperation::Operation operation = (*next).getOperation();
+            if (readsRegister(*next, target))
+            {
+                isDead = false;
                 break;
+            }
             if (writesRegister(*next, target))
             {
                 isDead = true;
+                break;
+            }
+            if ((operation == SemanticOperation::OP_LABEL) ||
+                (operation == SemanticOperation::OP_TRAP))
+            {
+                isDead = false;
+                break;
+            }
+            // A branch (its own side effect is the transfer): to a label of the instruction the
+            // write is read there; a branch that leaves the block reads the flag only when it is live
+            if (operation == SemanticOperation::OP_BRANCH ||
+                operation == SemanticOperation::OP_BRANCH_CONDITIONAL)
+            {
+                if (branchesToLabel(*next))
+                {
+                    isDead = false;
+                    break;
+                }
+                if (operation == SemanticOperation::OP_BRANCH)
+                {
+                    isDead = !isLive;
+                    break;
+                }
+                if (isLive)
+                {
+                    isDead = false;
+                    break;
+                }
+                continue;
+            }
+            if ((operation == SemanticOperation::OP_BRANCH_INDIRECT) ||
+                (operation == SemanticOperation::OP_CALL) ||
+                (operation == SemanticOperation::OP_RETURN))
+            {
+                isDead = !isLive;
+                break;
+            }
+            // A memory access or a fault: a barrier when the flags are precise at a fault
+            if (SemanticOperation::isMemoryAccess(operation) ||
+                (((*next).getAttributes() & SemanticInstruction::ATTRIBUTE_MAY_FAULT) != 0))
+            {
+                if (preciseAtFaults)
+                {
+                    isDead = false;
+                    break;
+                }
+                continue;
+            }
+            if (SemanticOperation::hasSideEffects(operation) ||
+                SemanticOperation::isControlFlow(operation))
+            {
+                isDead = false;
                 break;
             }
         }
@@ -1358,7 +1418,8 @@ void removeDeadFlagWrites(SemanticBlock& block,
 
 } // namespace
 
-void SemanticLegalizer::expandFlags(SemanticBlock& block, bool fuse)
+void SemanticLegalizer::expandFlags(SemanticBlock& block, bool fuse,
+                                    uint32 liveOutFlags)
 {
     // A block without flag operations keeps its numbering
     const cList<SemanticInstruction>& instructions = block.getInstructions();
@@ -1439,9 +1500,11 @@ void SemanticLegalizer::expandFlags(SemanticBlock& block, bool fuse)
         index++;
     }
 
-    // The dead flag writes are removed only when the block is fused: the
-    // expansion alone (fuse = false) is the reference of the tests
-    if (fuse)
-        removeDeadFlagWrites(result, m_guest.getPointer());
+    // The dead flag writes are removed when the block is fused, and when some flag is not
+    // live out (liveOutFlags): the expansion alone (fuse = false, ALL_FLAGS) is the
+    // reference of the tests
+    if (fuse || liveOutFlags != ALL_FLAGS)
+        removeDeadFlagWrites(result, m_guest.getPointer(), liveOutFlags,
+                             m_preciseFlagsAtFaults);
     block = result;
 }

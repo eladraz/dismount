@@ -27,6 +27,14 @@
  *           false flags), for 50 pairs and both values of ZF.
  *   Part 4  The refusals: FLAGS_PREDICATE_TEST and FLAGS_NONE throw, and
  *           leave the block unchanged.
+ *   Part 5  The live-out flags and the imprecise flags at faults.
+ *           add eax,ebx + jz with liveOut ZF (imprecise): one flag write; with
+ *           ALL_FLAGS: six. add eax,[esi] + jz with no live flag: one (the load is
+ *           not a barrier of the flags after it). add [esi],eax + jz with no live
+ *           flag: six with precise flags (the store keeps the writes before it),
+ *           one without. Each is run from 8 states against the expansion of all
+ *           flags: the exits, the registers, the memory window and the flags that
+ *           are live out or read by the block must be equal.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -1165,9 +1173,196 @@ public:
         TESTS_ASSERT(m_failures == failuresBefore);
     }
 
+    // The flags (SemanticFlags::Flag bits) a condition of OP_TEST_FLAGS reads (the SDM rows
+    // of SemanticOperation.h, COND_* over the flags of IA-32)
+    static uint32 flagsOfCondition(SemanticOperation::Condition condition)
+    {
+        switch (condition)
+        {
+        case SemanticOperation::COND_EQUAL:
+        case SemanticOperation::COND_NOT_EQUAL:
+            return SemanticFlags::FLAG_ZERO;
+        case SemanticOperation::COND_UNSIGNED_LESS:
+        case SemanticOperation::COND_UNSIGNED_GREATER_EQUAL:
+        case SemanticOperation::COND_CARRY:
+        case SemanticOperation::COND_NOT_CARRY:
+            return SemanticFlags::FLAG_CARRY;
+        case SemanticOperation::COND_UNSIGNED_LESS_EQUAL:
+        case SemanticOperation::COND_UNSIGNED_GREATER:
+            return SemanticFlags::FLAG_CARRY | SemanticFlags::FLAG_ZERO;
+        case SemanticOperation::COND_SIGNED_LESS:
+        case SemanticOperation::COND_SIGNED_GREATER_EQUAL:
+            return SemanticFlags::FLAG_SIGN | SemanticFlags::FLAG_OVERFLOW;
+        case SemanticOperation::COND_SIGNED_LESS_EQUAL:
+        case SemanticOperation::COND_SIGNED_GREATER:
+            return SemanticFlags::FLAG_ZERO | SemanticFlags::FLAG_SIGN | SemanticFlags::FLAG_OVERFLOW;
+        case SemanticOperation::COND_NEGATIVE:
+        case SemanticOperation::COND_NOT_NEGATIVE:
+            return SemanticFlags::FLAG_SIGN;
+        case SemanticOperation::COND_OVERFLOW:
+        case SemanticOperation::COND_NOT_OVERFLOW:
+            return SemanticFlags::FLAG_OVERFLOW;
+        case SemanticOperation::COND_PARITY_EVEN:
+        case SemanticOperation::COND_PARITY_ODD:
+            return SemanticFlags::FLAG_PARITY;
+        case SemanticOperation::COND_ALWAYS:
+        case SemanticOperation::COND_NEVER:
+        case SemanticOperation::COND_NONE:
+            return 0;
+        default:
+            return 0x7F;
+        }
+    }
+
+    // The flag bit of an IA-32 flag register, or 0
+    static uint32 flagBitOf(const ArchitectureDescriptionPtr& architecture, uint id)
+    {
+        for (uint i = 0; i < 7; i++)
+        {
+            uint registerId;
+            if (architecture->getFlagRegister(kFlags[i], registerId) && registerId == id)
+                return kFlags[i];
+        }
+        return 0;
+    }
+
+    // The flags that the block reads: its registers and the conditions of its OP_TEST_FLAGS
+    static uint32 flagsReadBy(const ArchitectureDescriptionPtr& architecture,
+                              const SemanticBlock& block)
+    {
+        uint32 read = 0;
+        const cList<SemanticInstruction>& ops = block.getInstructions();
+        for (auto it = ops.begin(); it != ops.end(); ++it)
+        {
+            const SemanticInstruction& op = *it;
+            if (op.getOperation() == SemanticOperation::OP_TEST_FLAGS)
+                read |= flagsOfCondition(op.getCondition());
+            for (uint s = 0; s < SemanticInstruction::MAX_SOURCES; s++)
+                if (op.getSource(s).getKind() == SemanticOperand::KIND_REGISTER)
+                    read |= flagBitOf(architecture, op.getSource(s).getIndex());
+        }
+        return read;
+    }
+
+    // The number of OP_MOVE writes of the flag registers in the block
+    static uint countFlagWrites(const ArchitectureDescriptionPtr& architecture,
+                                const SemanticBlock& block)
+    {
+        uint count = 0;
+        const cList<SemanticInstruction>& ops = block.getInstructions();
+        for (auto it = ops.begin(); it != ops.end(); ++it)
+        {
+            const SemanticInstruction& op = *it;
+            if (op.getOperation() == SemanticOperation::OP_MOVE &&
+                op.getDestination().getKind() == SemanticOperand::KIND_REGISTER &&
+                flagBitOf(architecture, op.getDestination().getIndex()) != 0)
+                count++;
+        }
+        return count;
+    }
+
+    // Run the lifted block and the rewrite from the same state. The exits, the memory window
+    // and every register must be equal, except the flags that are neither in 'relevant' nor
+    // dead. Return false on a mismatch
+    bool compareLive(const char* text, const ArchitectureDescriptionPtr& architecture,
+                     SemanticBlock& lifted, SemanticBlock& rewritten,
+                     const FlagsLiftedState& state, uint32 relevant)
+    {
+        FlagsWindowMemory memory;
+        FlagsWindowMemory copyMemory;
+        SemanticInterpreter interpreter(architecture, memory);
+        SemanticInterpreter copyInterpreter(architecture, copyMemory);
+        applyLiftedState(interpreter, architecture, state);
+        applyLiftedState(copyInterpreter, architecture, state);
+        const SemanticInterpreter::ExitReason reason = interpreter.run(lifted);
+        const SemanticInterpreter::ExitReason copyReason = copyInterpreter.run(rewritten);
+        if ((reason != copyReason) ||
+            (interpreter.getNextAddress() != copyInterpreter.getNextAddress()) ||
+            (interpreter.getTrapKind() != copyInterpreter.getTrapKind()))
+        {
+            fail(text, "the exit of the rewrite differs");
+            return false;
+        }
+        const uint registers = architecture->getRegistersCount();
+        for (uint id = 0; id < registers; id++)
+        {
+            const uint32 flag = flagBitOf(architecture, id);
+            if ((flag != 0) && ((relevant & flag) == 0))
+                continue;
+            if (interpreter.getRegister(id) != copyInterpreter.getRegister(id))
+            {
+                char message[128];
+                snprintf(message, sizeof(message), "register %s differs",
+                         architecture->getRegister(id).m_name);
+                fail(text, message);
+                return false;
+            }
+        }
+        if (memcmp(memory.getBytes(), copyMemory.getBytes(), kWindowSize) != 0)
+        {
+            fail(text, "the memory differs");
+            return false;
+        }
+        return true;
+    }
+
+    // Part 5: the live-out flags and the imprecise flags at a fault
+    void testLiveOutFlags()
+    {
+        const uint failuresBefore = m_failures;
+        ArchitectureDescriptionPtr architecture(
+                new IA32Architecture(OpcodeSubsystems::DISASSEMBLER_INTEL_32));
+        FlagsRandom random(0x5151515151515151ull);
+        struct LiveCase {
+            FlagsLiftedRow row;
+            uint32 liveOut;
+            bool precise;
+            uint expected;
+        };
+        static const LiveCase cases[] = {
+            { { "01d8", "7410", "add eax,ebx; jz" }, SemanticFlags::FLAG_ZERO, false, 1 },
+            { { "01d8", "7410", "add eax,ebx; jz" }, SemanticLegalizer::ALL_FLAGS, true, 6 },
+            { { "0306", "7410", "add eax,[esi]; jz" }, 0, true, 1 },
+            { { "0106", "7410", "add [esi],eax; jz" }, 0, true, 6 },
+            { { "0106", "7410", "add [esi],eax; jz" }, 0, false, 1 },
+        };
+        for (uint i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+        {
+            const LiveCase& test = cases[i];
+            SemanticBlock lifted(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+            if (!liftRow(test.row, lifted))
+            {
+                fail(test.row.m_text, "the row does not decode or lift");
+                continue;
+            }
+            SemanticLegalizer legalizer(architecture, architecture);
+            legalizer.setPreciseFlagsAtFaults(test.precise);
+            SemanticBlock sub(lifted);
+            legalizer.expandSubRegisters(sub);
+            SemanticBlock rewritten(sub);
+            legalizer.expandFlags(rewritten, false, test.liveOut);
+            if (countFlagWrites(architecture, rewritten) != test.expected)
+                fail(test.row.m_text, "the number of the flag writes is not the expected one");
+            if (hasFlagOperation(rewritten))
+                fail(test.row.m_text, "an OP_SET_FLAGS or OP_TEST_FLAGS is left");
+
+            // The flags that matter: the live out ones and the ones the block reads
+            const uint32 relevant = test.liveOut | flagsReadBy(architecture, lifted);
+            for (uint state = 0; state < 8; state++)
+            {
+                const FlagsLiftedState start = generateState(random);
+                if (!compareLive(test.row.m_text, architecture, lifted, rewritten, start,
+                                 relevant))
+                    break;
+            }
+        }
+        TESTS_ASSERT(m_failures == failuresBefore);
+    }
+
     virtual void test()
     {
         const uint failuresBefore = m_failures;
+        testLiveOutFlags();
         testRecipes();
         testMultiplies();
         testHandRows();
