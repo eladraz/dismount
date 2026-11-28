@@ -411,3 +411,32 @@ call with a 64 bit offset above the limit of a compatibility mode segment; the n
 Unicorn can't be compared when the instruction stores near the code it executes (the page of the code, or the page
 after it when the code is within 15 bytes of the end of its page): it doesn't retire the instruction. The states
 move rip so that rip relative operands are on another page; `oracle64.py` reports the others as ORACLE_ERR.
+
+## Legalizer differential (no oracle)
+
+`run_legalizer_diff.py` compares the lifted IA-32 block with the same block after one legalizer rule, from the same states.
+There is no reference CPU here: the reference is the block as lifted, interpreted by `SemanticInterpreter`, which is the property
+the legalizer must keep ("the expansion computes what the SemanticInterpreter computes", `SemanticLegalizer.h`).
+
+```
+python3 -I tests/semantics/run_legalizer_diff.py --mode subregs|flags|fused|all [--files a,b] [--states 8] [--grep RE]
+        [--cli out/bin/dismount_cli] [--allow RE ...] [--out out/legalizer_diff]
+```
+
+* The bytes come from `dismount_cli asm --bits 32` (a line it can't assemble is counted as `asm_err` and skipped). The states
+  are seeded from the line text (crc32) and drawn as in `TestSemanticLegalizerIA32SubRegisters`. For shift and rotate lines
+  `ecx` takes its low byte from the counts 0..33 and 0xff in half the states; for string and loop lines `ecx` is `& 0xf`.
+* `dismount_cli run --bits 32 --legalize MODE` runs the lifted block (`OK <A>`) and its legalized copy (`B`): `OK <A>` when they
+  are equal, `DIFF lifted=A legalized=B` otherwise. A rewrite that throws prints `REFUSED <reason>` (addresses replaced by `@`).
+  The modes are `subregs` (`expandSubRegisters`), `flags` (then `expandFlags(false)`), `fused` (`expandFlags(true)`) and `all`
+  (`legalize`). Plain `run` (no `--legalize`) prints exactly what it printed before.
+* Outputs: `OUT/inputs/<corpus>.txt` (the state lines that were run), `OUT/report.txt` (the DIFF and ERR lines, the REFUSED
+  reasons with counts and three examples each) and one summary line
+  `legalizer_diff mode=M lines=L asm_err=E states=S ok=O diff=D refused=R err=X` (`states` is the number of runs).
+* Exit status 1 when a run is a DIFF, or when a refusal matches none of the allow patterns. Default allow lists:
+  * `subregs`: `sub-register (write which keeps its parent )?(fpu_top|fpu_c[0-3]|mm[0-7])` (x87).
+  * `flags` and `fused`: the same, and `float compare` (fcomi, comis*).
+  * `all`: the same, and `is not supported by the target` and `undefined guest instruction` (lowering gaps).
+* `ERR` lines are reported, not failed: a decoder or state limit is not a legalizer defect.
+* Default corpus: `tests/semantics/corpus/baseline.asm`, `flags.asm`, and the `bits 32` files of `tests/ia32/corpus`
+  (`i386`, `pentium`, `p6`, `00_addressing32`, `02_prefixes`, `03_immediates`, `04_branches`).

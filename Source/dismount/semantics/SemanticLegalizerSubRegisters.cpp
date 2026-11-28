@@ -77,6 +77,7 @@ bool needsRewrite(const ArchitectureDescription* guest,
  *                                             (MOVE if p is b bits and o is 0)
  *   read zero register                        the immediate 0
  *   write sub-register r = v (zero extends)   t = op(...)  then  p = ZERO_EXTEND<p>(t)
+ *   write sub-register r = v (keeps parent)   t = op(...)  then  p = (p & ~(m << o)) | (zext(t) << o)
  *   write zero register                       t = op(...)  (t is never read)
  *
  * The temporaries and the labels are numbered again in order of first use,
@@ -111,6 +112,9 @@ private:
     // Write back a sub-register into its parent after the instruction
     void writeBack(const ArchitectureRegister& reg,
                    const SemanticOperand& value, bool isParentZeroed);
+    // Insert a sub-register into its parent, which keeps its other bits
+    void insertIntoParent(const ArchitectureRegister& reg,
+                          const SemanticOperand& value);
     // Refuse a sub-register whose parent is not a full register
     void checkParent(const ArchitectureRegister& reg);
     // Refuse a written sub-register which is not a plain part of a full register
@@ -155,9 +159,7 @@ void SubRegisterRewrite::checkParent(const ArchitectureRegister& reg)
 
 void SubRegisterRewrite::checkSubRegister(const ArchitectureRegister& reg)
 {
-    // A write starts at the bottom of the parent (no insert into the parent)
-    if (reg.m_bitOffset != 0)
-        failNotImplemented(reg, "sub-register");
+    // The offset is checked by writeBack(): a write at an offset is an insert
     checkParent(reg);
 }
 
@@ -232,15 +234,66 @@ SemanticOperand SubRegisterRewrite::readSource(const SemanticOperand& operand)
     return value;
 }
 
+void SubRegisterRewrite::insertIntoParent(const ArchitectureRegister& reg,
+                                          const SemanticOperand& value)
+{
+    // The fields of a parent of at most 64 bits, of 8, 16 or 32 bits. The
+    // other fields (fflags, vxsat, frm, vxrm, fpu_top, fpu_c0..3, mm0..7)
+    // are refused, as is any flag
+    const ArchitectureRegister& parent = m_guest->getRegister(reg.m_parent);
+    const uint P = parent.m_bits;
+    const uint B = reg.m_bits;
+    const uint O = reg.m_bitOffset;
+    const bool isSupported =
+        (parent.m_file != ArchitectureRegister::FILE_FLAG) && (P <= 64) &&
+        ((B == 8) || (B == 16) || (B == 32)) && (B < P) && (O + B <= P);
+    if (!isSupported)
+        failNotImplemented(reg, "sub-register write which keeps its parent");
+
+    const SemanticType parentType = SemanticType::integer(P);
+    const SemanticOperand parentOperand = SemanticOperand::registerOperand(
+                    reg.m_parent, parentType);
+    // The value at the width of the parent, moved up to the offset
+    const SemanticOperand wide = m_block.newTemporary(parentType);
+    m_block.append(SemanticInstruction(SemanticOperation::OP_ZERO_EXTEND,
+                                       parentType, wide, value));
+    SemanticOperand shifted = wide;
+    if (O != 0)
+    {
+        shifted = m_block.newTemporary(parentType);
+        m_block.append(SemanticInstruction(
+                SemanticOperation::OP_SHIFT_LEFT, parentType, shifted, wide,
+                SemanticOperand::immediate(O, parentType)));
+    }
+    // The parent without the field: the mask is computed in 64 bits (P = 64
+    // has no 1 << P)
+    const uint64 full = (P == 64) ? ~(uint64)0 : (((uint64)1 << P) - 1);
+    const uint64 field = (((uint64)1 << B) - 1) << O;
+    const SemanticOperand mask = SemanticOperand::immediate(
+                                        (int64)(~field & full), parentType);
+    const SemanticOperand kept = m_block.newTemporary(parentType);
+    m_block.append(SemanticInstruction(SemanticOperation::OP_AND, parentType,
+                                       kept, parentOperand, mask));
+    m_block.append(SemanticInstruction(SemanticOperation::OP_OR, parentType,
+                                       parentOperand, kept, shifted));
+}
+
 void SubRegisterRewrite::writeBack(const ArchitectureRegister& reg,
                                    const SemanticOperand& value,
                                    bool isParentZeroed)
 {
-    // A write which keeps the rest of the parent (IA-32 al) would need an
-    // insert; A64 has none, so it is refused
+    // A write which keeps the rest of the parent (IA-32 al, ah, ax) is an
+    // insert into the parent
     if (!reg.m_zeroExtendsParent && !isParentZeroed)
-        failNotImplemented(reg, "sub-register write which keeps its parent");
+    {
+        insertIntoParent(reg, value);
+        return;
+    }
 
+    // A zero extending write starts at the bottom of the parent: none has an
+    // offset
+    if (reg.m_bitOffset != 0)
+        failNotImplemented(reg, "sub-register");
     const ArchitectureRegister& parent = m_guest->getRegister(reg.m_parent);
     const SemanticOperand parentOperand = SemanticOperand::registerOperand(
                     reg.m_parent, SemanticType::integer(parent.m_bits));

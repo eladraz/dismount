@@ -94,6 +94,7 @@
 #include "dismount/proc/ia32/AMD64Architecture.h"
 #include "dismount/proc/ia32/IA32Semantics.h"
 #include "dismount/semantics/Semantics.h"
+#include "dismount/semantics/SemanticLegalizer.h"
 #include "dismount/assembler/FirstPassBinary.h"
 #include "dismount/assembler/StackInterface.h"
 #include "dismount/assembler/proc/ia32/IA32Assembler.h"
@@ -898,48 +899,28 @@ static cString registerHex(const SemanticInterpreter& interpreter,
 
 // Executes one instruction as the IR of the lifter from the state of the line
 // ("<hex bytes> ; <state>"), and returns the result record
-static cString runLine(char* line, OpcodeSubsystems::DisassemblerType type,
-                       const SemanticLifter& lifter)
+// The modes of --legalize: none, or the rule applied to a copy of the block
+// before the run (the record of the copy is compared with the lifted one)
+enum {
+    LEGALIZE_NONE,
+    LEGALIZE_SUBREGS,
+    LEGALIZE_FLAGS,
+    LEGALIZE_FUSED,
+    LEGALIZE_ALL
+};
+
+// Run a block from a state, in a fresh memory and interpreter. Return the
+// record of the run: the text after "OK " of a run without --legalize
+static cString executeRecord(const SemanticBlock& block, const RunState& state,
+                             const uint64* bases, const cBuffer& bytes,
+                             OpcodeSubsystems::DisassemblerType type,
+                             const SemanticLifter& lifter,
+                             const OpcodePtr& opcode)
 {
-    char* separator = strchr(line, ';');
-    if (separator == NULL)
-        XSTL_THROW(cException, XSTL_STRING("missing ';' before the state"), 0);
-    *separator = 0;
-    cBuffer bytes;
-    if (!parseHex(line, bytes))
-        XSTL_THROW(cException, XSTL_STRING("bad hex input"), 0);
     const bool is16 = (type == OpcodeSubsystems::DISASSEMBLER_INTEL_16);
     const bool is64 = (type == OpcodeSubsystems::DISASSEMBLER_AMD_64);
     // The digits of the addresses and of the registers
     const int addressDigits = is64 ? 16 : 8;
-    RunState state(is64);
-    if (!parseState(separator + 1, state))
-        XSTL_THROW(cException, XSTL_STRING("bad state"), 0);
-
-    // The bases of the segments. In 64 bit mode only fs and gs have a base
-    uint64 bases[6];
-    for (uint i = 0; i < gStateSegmentsCount; i++)
-        bases[i] = is64 ? 0 : getSegmentBase(is16, state.m_segments[i]);
-    if (is64)
-    {
-        bases[ia32dis::IA32_REG_FS - ia32dis::IA32_REG_ES] = state.m_fsBase;
-        bases[ia32dis::IA32_REG_GS - ia32dis::IA32_REG_ES] = state.m_gsBase;
-    }
-
-    // Decode the instruction at cs:ip
-    const ProcessorAddress address(is64 ? ProcessorAddress::PROCESSOR_64 :
-                                   is16 ? ProcessorAddress::PROCESSOR_20 :
-                                          ProcessorAddress::PROCESSOR_32,
-                                   state.m_ip);
-    cMemoryStream stream(bytes);
-    StreamDisassemblerPtr disassembler = StreamDisassemblerFactory::disassemble(
-            type, BasicInputPtr(&stream, SMARTPTR_DESTRUCT_NONE), true, address);
-    OpcodePtr opcode = disassembler->next();
-
-    // Lift it
-    SemanticBlock block(type);
-    lifter.lift(opcode, block);
-    block.setFallThroughAddress(address + opcode->getOpcodeSize());
 
     // The memory: the code is at cs_base + ip
     PatternMemory memory(bytes, bases[ia32dis::IA32_REG_CS - ia32dis::IA32_REG_ES] +
@@ -1042,7 +1023,7 @@ static cString runLine(char* line, OpcodeSubsystems::DisassemblerType type,
         if (interpreter.getRegister(gStateFlags[i].m_register).getBits(0, 1) != 0)
             eflags |= (uint32)1 << gStateFlags[i].m_bit;
 
-    cString result = cString("OK exit=") + exitText + cString(" undef=") +
+    cString result = cString("exit=") + exitText + cString(" undef=") +
                      PatternMemory::hexString(undefined, 8) +
                      cString(" fundef=") +
                      PatternMemory::hexString(getFpuStatusUndefined(classification), 4);
@@ -1102,16 +1083,145 @@ static cString runLine(char* line, OpcodeSubsystems::DisassemblerType type,
     return result;
 }
 
-static int runRun(OpcodeSubsystems::DisassemblerType type)
+// Apply the rule of --legalize to a block (the target is AMD64): the
+// sub-register rule, then the flags rule (fused or not), or legalize()
+static void legalizeBlock(SemanticBlock& block, const SemanticLifter& lifter,
+                          int mode)
 {
-    // Every segment has a base: the states select them
-    IA32SemanticLifter lifter(type, IA32SemanticLifter::SEGMENTS_FULL);
+    SemanticLegalizer legalizer(lifter.getArchitecture(),
+            ArchitectureDescriptionFactory::getArchitecture(
+                                    OpcodeSubsystems::DISASSEMBLER_AMD_64));
+    if (mode == LEGALIZE_ALL)
+    {
+        legalizer.legalize(block);
+        return;
+    }
+    legalizer.expandSubRegisters(block);
+    if (mode == LEGALIZE_FLAGS)
+        legalizer.expandFlags(block, false);
+    else if (mode == LEGALIZE_FUSED)
+        legalizer.expandFlags(block, true);
+}
+
+static bool isHexDigit(char c)
+{
+    return ((c >= '0') && (c <= '9')) || ((c >= 'a') && (c <= 'f')) ||
+           ((c >= 'A') && (c <= 'F'));
+}
+
+// The text of a refusal on one line: every address ("0x" and its hex digits)
+// is replaced by "@", so that the reasons of the runs can be counted
+static cString refusalText(const character* message)
+{
+    cSArray<char> ascii = sanitize(message).getASCIIstring();
+    const uint length = ascii.getSize() - 1;
+    cString out;
+    for (uint i = 0; i < length; i++)
+    {
+        if ((ascii[i] == '0') && (i + 2 < length) && (ascii[i + 1] == 'x') &&
+            isHexDigit(ascii[i + 2]))
+        {
+            out += cString('@');
+            i += 2;
+            while ((i + 1 < length) && isHexDigit(ascii[i + 1]))
+                i++;
+        } else
+        {
+            out += cString(ascii[i]);
+        }
+    }
+    return out;
+}
+
+static cString runLine(char* line, OpcodeSubsystems::DisassemblerType type,
+                       const SemanticLifter& lifter, int legalizeMode)
+{
+    char* separator = strchr(line, ';');
+    if (separator == NULL)
+        XSTL_THROW(cException, XSTL_STRING("missing ';' before the state"), 0);
+    *separator = 0;
+    cBuffer bytes;
+    if (!parseHex(line, bytes))
+        XSTL_THROW(cException, XSTL_STRING("bad hex input"), 0);
+    const bool is16 = (type == OpcodeSubsystems::DISASSEMBLER_INTEL_16);
+    const bool is64 = (type == OpcodeSubsystems::DISASSEMBLER_AMD_64);
+    RunState state(is64);
+    if (!parseState(separator + 1, state))
+        XSTL_THROW(cException, XSTL_STRING("bad state"), 0);
+
+    // The bases of the segments. In 64 bit mode only fs and gs have a base
+    uint64 bases[6];
+    for (uint i = 0; i < gStateSegmentsCount; i++)
+        bases[i] = is64 ? 0 : getSegmentBase(is16, state.m_segments[i]);
+    if (is64)
+    {
+        bases[ia32dis::IA32_REG_FS - ia32dis::IA32_REG_ES] = state.m_fsBase;
+        bases[ia32dis::IA32_REG_GS - ia32dis::IA32_REG_ES] = state.m_gsBase;
+    }
+
+    // Decode the instruction at cs:ip
+    const ProcessorAddress address(is64 ? ProcessorAddress::PROCESSOR_64 :
+                                   is16 ? ProcessorAddress::PROCESSOR_20 :
+                                          ProcessorAddress::PROCESSOR_32,
+                                   state.m_ip);
+    cMemoryStream stream(bytes);
+    StreamDisassemblerPtr disassembler = StreamDisassemblerFactory::disassemble(
+            type, BasicInputPtr(&stream, SMARTPTR_DESTRUCT_NONE), true, address);
+    OpcodePtr opcode = disassembler->next();
+
+    // Lift it
+    SemanticBlock block(type);
+    lifter.lift(opcode, block);
+    block.setFallThroughAddress(address + opcode->getOpcodeSize());
+
+    const cString lifted = executeRecord(block, state, bases, bytes, type,
+                                         lifter, opcode);
+    if (legalizeMode == LEGALIZE_NONE)
+        return cString("OK ") + lifted;
+
+    // The copy of the block, legalized, runs from the same state
+    SemanticBlock legalized(block);
+    try
+    {
+        legalizeBlock(legalized, lifter, legalizeMode);
+    } catch (cException& e)
+    {
+        return cString("REFUSED ") + refusalText(e.getMessage());
+    }
+    // The lifted block ran: an exception of the legalized run only is a
+    // difference (a legalizer defect), not an ERR line
+    cString rewritten;
+    XSTL_TRY
+    {
+        rewritten = executeRecord(legalized, state, bases, bytes, type,
+                                  lifter, opcode);
+    }
+    XSTL_CATCH(cException& e)
+    {
+        rewritten = cString("exception ") + sanitizeText(describeException(e));
+    }
+    XSTL_CATCH_ALL
+    {
+        rewritten = cString("exception unknown");
+    }
+    if (lifted == rewritten)
+        return cString("OK ") + lifted;
+    return cString("DIFF lifted=") + lifted + cString(" legalized=") + rewritten;
+}
+
+static int runRun(OpcodeSubsystems::DisassemblerType type, int legalizeMode)
+{
+    // Every segment has a base: the states select them. The legalized runs
+    // use the flat model of reforge (only fs and gs have a base)
+    IA32SemanticLifter lifter(type, (legalizeMode == LEGALIZE_NONE) ?
+                              IA32SemanticLifter::SEGMENTS_FULL :
+                              IA32SemanticLifter::SEGMENTS_FLAT);
     char line[MAX_LINE];
     while (fgets(line, sizeof(line), stdin))
     {
         XSTL_TRY
         {
-            writeLine(runLine(line, type, lifter));
+            writeLine(runLine(line, type, lifter, legalizeMode));
         }
         XSTL_CATCH(DisassemblerEndOfStreamException&)
         {
@@ -3002,6 +3112,7 @@ static void usage()
                     " [--mattr +feature,-feature] < input\n"
                     "       dismount_cli asm|dis|sweep|features|entries|set --arch rv32|rv64"
                     " [--mattr list] [--format no-aliases,numeric] [--no-rvc] < input\n"
+                    "       dismount_cli run --bits 32 --legalize subregs|flags|fused|all < input\n"
                     "       dismount_cli run --arch rv32|rv64 [--vlen 128|256|512] < input\n"
                     "       dismount_cli cpuinfo\n");
 }
@@ -3025,6 +3136,7 @@ int main(int argc, char* argv[])
     int riscvFormat = 0;
     bool riscvCompress = true;
     uint riscvVlen = 128;
+    int legalizeMode = LEGALIZE_NONE;
     for (int i = 2; i < argc; i++)
     {
         if (strcmp(argv[i], "--arch") == 0 && i + 1 < argc &&
@@ -3079,6 +3191,23 @@ int main(int argc, char* argv[])
             else if (!armFeatures.parse(argv[i]))
                 fprintf(stderr, "warning: unknown feature in --mattr %s\n", argv[i]);
         }
+        else if (strcmp(argv[i], "--legalize") == 0 && i + 1 < argc)
+        {
+            i++;
+            if (strcmp(argv[i], "subregs") == 0)
+                legalizeMode = LEGALIZE_SUBREGS;
+            else if (strcmp(argv[i], "flags") == 0)
+                legalizeMode = LEGALIZE_FLAGS;
+            else if (strcmp(argv[i], "fused") == 0)
+                legalizeMode = LEGALIZE_FUSED;
+            else if (strcmp(argv[i], "all") == 0)
+                legalizeMode = LEGALIZE_ALL;
+            else
+            {
+                usage();
+                return 2;
+            }
+        }
         else if (strcmp(argv[i], "--bits") == 0 && i + 1 < argc)
         {
             i++;
@@ -3108,6 +3237,15 @@ int main(int argc, char* argv[])
             usage();
             return 2;
         }
+    }
+
+    // --legalize is the IA-32 (--bits 32) run only
+    if ((legalizeMode != LEGALIZE_NONE) &&
+        ((strcmp(argv[1], "run") != 0) || isArm || isRiscv ||
+         (disType != OpcodeSubsystems::DISASSEMBLER_INTEL_32)))
+    {
+        usage();
+        return 2;
     }
 
     if (isRiscv)
@@ -3151,7 +3289,7 @@ int main(int argc, char* argv[])
     if (strcmp(argv[1], "dis") == 0)
         return runDis(disType);
     if (strcmp(argv[1], "run") == 0)
-        return runRun(disType);
+        return runRun(disType, legalizeMode);
     if (strcmp(argv[1], "cpuinfo") == 0)
         return runCpuinfo();
 
