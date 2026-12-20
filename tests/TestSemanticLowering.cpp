@@ -885,6 +885,17 @@ private:
 #endif
     }
 
+    // Assemble a text into the binary of the assembler
+    void assembleText(AssemblerInterfacePtr& assembler, const char* text)
+    {
+        cStringerStreamPtr stream = assembler->getAssembler();
+        *stream << cString(text);
+        IA32AssemblerStream* assembly =
+                    dynamic_cast<IA32AssemblerStream*>(stream.getPointer());
+        TESTS_ASSERT(assembly != NULL);
+        assembly->assemble();
+    }
+
     // Part 4: the assembler line memo. LINES distinct lines are
     // assembled twice: the second pass finds every line in the memo, and both
     // passes give the same bytes. The second pass must take less than a second
@@ -1919,17 +1930,6 @@ private:
                 return false;
         }
         return true;
-    }
-
-    // Assemble a text into the binary of the assembler
-    void assembleText(AssemblerInterfacePtr& assembler, const char* text)
-    {
-        cStringerStreamPtr stream = assembler->getAssembler();
-        *stream << cString(text);
-        IA32AssemblerStream* assembly =
-                    dynamic_cast<IA32AssemblerStream*>(stream.getPointer());
-        TESTS_ASSERT(assembly != NULL);
-        assembly->assemble();
     }
 
     // Run the block natively and in the interpreter on 'trials' random
