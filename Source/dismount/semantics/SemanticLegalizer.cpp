@@ -60,18 +60,24 @@ bool isPure(const SemanticInstruction& instruction)
 SemanticLegalizer::SemanticLegalizer(const ArchitectureDescriptionPtr& guest,
                                      const ArchitectureDescriptionPtr& target) :
     m_guest(guest),
-    m_target(target)
+    m_target(target),
+    m_preciseFlagsAtFaults(true)
 {
     CHECK((m_guest.getPointer() != NULL) && (m_target.getPointer() != NULL));
 }
 
-void SemanticLegalizer::legalize(SemanticBlock& block)
+void SemanticLegalizer::setPreciseFlagsAtFaults(bool precise)
+{
+    m_preciseFlagsAtFaults = precise;
+}
+
+void SemanticLegalizer::legalize(SemanticBlock& block, uint32 liveOutFlags)
 {
     if (block.getArchitecture() != m_guest->getType())
         legalizeFail("legalizer: the block was not lifted from the guest");
 
     expandSubRegisters(block);
-    expandFlags(block);
+    expandFlags(block, true, liveOutFlags);
     splitWideValues(block);
     widenNarrowValues(block);
     expandOperations(block);

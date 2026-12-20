@@ -111,20 +111,6 @@ bool isFusionBarrier(const SemanticInstruction& instruction)
            SemanticOperation::hasSideEffects(operation);
 }
 
-// Return true if a flag write can't be removed across the instruction: the
-// flags may be read by the guest (a branch leaves the block, a load or a
-// store may fault), or by an effect
-bool isFlagBarrier(const SemanticInstruction& instruction)
-{
-    const SemanticOperation::Operation operation = instruction.getOperation();
-    return (operation == SemanticOperation::OP_LABEL) ||
-           SemanticOperation::isControlFlow(operation) ||
-           SemanticOperation::hasSideEffects(operation) ||
-           SemanticOperation::isMemoryAccess(operation) ||
-           ((instruction.getAttributes() &
-             SemanticInstruction::ATTRIBUTE_MAY_FAULT) != 0);
-}
-
 // Return true if the instruction ends the reach of a flag write for the
 // lookahead of the fusion: a join or a branch (the flags leave the block), a
 // call, a trap or an effect. A conditional branch counts: the flags are read
@@ -288,7 +274,8 @@ public:
         m_block(block),
         m_address(0),
         m_fuse(fuse),
-        m_fused(FUSED_NONE)
+        m_fused(FUSED_NONE),
+        m_hasCarry(false)
     {
     }
 
@@ -352,6 +339,17 @@ private:
     SemanticOperand fusedCondition(SemanticOperation::Condition condition);
     // The condition evaluated on the flags (SemanticInterpreter::evaluateCondition)
     SemanticOperand condition(SemanticOperation::Condition condition);
+    // The carry and the overflow of the shift, rotate and multiply recipes.
+    // The carry is shared by the overflow: m_carry holds it once m_hasCarry
+    // is set (rewriteSetFlags clears it for each OP_SET_FLAGS)
+    SemanticOperand carryOf(SemanticOperation::FlagRecipe recipe,
+                               const SemanticOperand& a,
+                               const SemanticOperand& b,
+                               const SemanticOperand& r, uint bits);
+    SemanticOperand overflowOf(SemanticOperation::FlagRecipe recipe,
+                                  const SemanticOperand& a,
+                                  const SemanticOperand& b,
+                                  const SemanticOperand& r, uint bits);
     // The value of a flag written by the recipe of an OP_SET_FLAGS
     SemanticOperand recipeFlag(const SemanticInstruction& instruction,
                                uint32 flag);
@@ -395,6 +393,9 @@ private:
     SemanticOperand m_fusedA;
     SemanticOperand m_fusedB;
     SemanticOperand m_fusedR;
+    // The carry of the current OP_SET_FLAGS, once computed (see carryOf)
+    SemanticOperand m_carry;
+    bool m_hasCarry;
 };
 
 SemanticOperand FlagRewrite::bit(bool value)
@@ -797,6 +798,114 @@ SemanticOperand FlagRewrite::floatCompareFlag(
     return result;
 }
 
+// The carry of a shift, a rotate or a multiply (SemanticInterpreter::
+// evaluateFlags). The shift counts are the operand b, taken as an unsigned
+// value of 'bits' bits: a count of 0 gives the wrapped count (all ones), and a
+// count above 'bits' shifts by 'bits' or more, which the IR gives as 0 (or the
+// sign). For a multiply, a and b are the low and the high halves of the
+// product, and the carry is the high half which is not the sign of the low
+SemanticOperand FlagRewrite::carryOf(SemanticOperation::FlagRecipe recipe,
+                                        const SemanticOperand& a,
+                                        const SemanticOperand& b,
+                                        const SemanticOperand& r, uint bits)
+{
+    if (m_hasCarry)
+        return m_carry;
+    const SemanticType type = SemanticType::integer(bits);
+    const SemanticOperand one = SemanticOperand::immediate(1, type);
+    SemanticOperand carry;
+    switch (recipe)
+    {
+    case SemanticOperation::FLAGS_SHIFT_LEFT:
+        // The bit bits - count of a: 0 for a count of 0 (the shift is by
+        // bits) and for a count above bits (the shift wraps to bits or more)
+        carry = bitAt(emit(SemanticOperation::OP_SHIFT_RIGHT_LOGICAL, type, a,
+                           emit(SemanticOperation::OP_SUBTRACT, type,
+                                SemanticOperand::immediate(bits, type), b)),
+                      0, bits);
+        break;
+    case SemanticOperation::FLAGS_SHIFT_RIGHT_LOGICAL:
+        // The bit count - 1 of a: a count of 0 wraps to all ones (0)
+        carry = bitAt(emit(SemanticOperation::OP_SHIFT_RIGHT_LOGICAL, type, a,
+                           emit(SemanticOperation::OP_SUBTRACT, type, b, one)),
+                      0, bits);
+        break;
+    case SemanticOperation::FLAGS_SHIFT_RIGHT_ARITHMETIC:
+        // The bit min(count, bits) - 1 of a, which the arithmetic shift by
+        // count - 1 gives (the sign above bits); a count of 0 has no carry
+        carry = and1(not1(compare(SemanticOperation::COND_EQUAL, b,
+                                  SemanticOperand::immediate(0, type))),
+                     bitAt(emit(SemanticOperation::OP_SHIFT_RIGHT_ARITHMETIC,
+                                type, a,
+                                emit(SemanticOperation::OP_SUBTRACT, type, b,
+                                     one)),
+                           0, bits));
+        break;
+    case SemanticOperation::FLAGS_ROTATE_LEFT:
+        // The bit which went round to the bit 0
+        carry = bitAt(r, 0, bits);
+        break;
+    case SemanticOperation::FLAGS_ROTATE_RIGHT:
+        // The bit which went round to the top
+        carry = msb(r, bits);
+        break;
+    case SemanticOperation::FLAGS_MULTIPLY_UNSIGNED:
+        // The high half is not 0
+        carry = not1(compare(SemanticOperation::COND_EQUAL, b,
+                             SemanticOperand::immediate(0, type)));
+        break;
+    case SemanticOperation::FLAGS_MULTIPLY_SIGNED:
+        // The high half is not the sign extension of the low half (all ones
+        // of the sign of a, zero otherwise)
+        carry = not1(compare(SemanticOperation::COND_EQUAL, b,
+                             emit(SemanticOperation::OP_SHIFT_RIGHT_ARITHMETIC,
+                                  type, a,
+                                  SemanticOperand::immediate(bits - 1, type))));
+        break;
+    default:
+        failNotImplemented("flags recipe", recipe);
+        return bit(false);
+    }
+    m_carry = carry;
+    m_hasCarry = true;
+    return carry;
+}
+
+// The overflow of a shift, a rotate or a multiply (SemanticInterpreter::
+// evaluateFlags). The SDM leaves it undefined for a count other than 1; the
+// interpreter's formula is the one of the expansion, bit for bit. The
+// overflow of a multiply is its carry
+SemanticOperand FlagRewrite::overflowOf(SemanticOperation::FlagRecipe recipe,
+                                           const SemanticOperand& a,
+                                           const SemanticOperand& b,
+                                           const SemanticOperand& r, uint bits)
+{
+    switch (recipe)
+    {
+    case SemanticOperation::FLAGS_SHIFT_LEFT:
+    case SemanticOperation::FLAGS_ROTATE_LEFT:
+        // The most significant bit of the result xor the carry
+        return xor1(msb(r, bits), carryOf(recipe, a, b, r, bits));
+    case SemanticOperation::FLAGS_SHIFT_RIGHT_LOGICAL:
+        // The most significant bit of the operand
+        return msb(a, bits);
+    case SemanticOperation::FLAGS_SHIFT_RIGHT_ARITHMETIC:
+        return bit(false);
+    case SemanticOperation::FLAGS_ROTATE_RIGHT:
+        // The most significant bit xor the one below it (one bit: the MSB)
+        if (bits < 2)
+            return msb(r, bits);
+        return xor1(msb(r, bits), bitAt(r, bits - 2, bits));
+    case SemanticOperation::FLAGS_MULTIPLY_UNSIGNED:
+    case SemanticOperation::FLAGS_MULTIPLY_SIGNED:
+        // The overflow is the carry
+        return carryOf(recipe, a, b, r, bits);
+    default:
+        failNotImplemented("flags recipe", recipe);
+        return bit(false);
+    }
+}
+
 SemanticOperand FlagRewrite::recipeFlag(const SemanticInstruction& instruction,
                                         uint32 flag)
 {
@@ -814,23 +923,42 @@ SemanticOperand FlagRewrite::recipeFlag(const SemanticInstruction& instruction,
 
     const SemanticOperand a = instruction.getSource(0);
     const SemanticOperand b = instruction.getSource(1);
-    const SemanticOperand r = instruction.getSource(2);
     const SemanticType type = SemanticType::integer(bits);
+    // The result s2 is an operand of the recipes which have one (the
+    // multiplies write their result to the destination and the flags only)
+    const bool isShift = (recipe == SemanticOperation::FLAGS_SHIFT_LEFT) ||
+        (recipe == SemanticOperation::FLAGS_SHIFT_RIGHT_LOGICAL) ||
+        (recipe == SemanticOperation::FLAGS_SHIFT_RIGHT_ARITHMETIC);
+    const bool isRotate = (recipe == SemanticOperation::FLAGS_ROTATE_LEFT) ||
+        (recipe == SemanticOperation::FLAGS_ROTATE_RIGHT);
+    const bool isMultiply = (recipe == SemanticOperation::FLAGS_MULTIPLY_UNSIGNED) ||
+        (recipe == SemanticOperation::FLAGS_MULTIPLY_SIGNED);
+    // ZF, SF and PF are those of the result for these recipes only
+    const bool hasResultFlags = (recipe == SemanticOperation::FLAGS_ADD) ||
+        (recipe == SemanticOperation::FLAGS_SUBTRACT) ||
+        (recipe == SemanticOperation::FLAGS_LOGIC) || isShift;
+    const bool hasResult = hasResultFlags || isRotate;
+    const SemanticOperand r = hasResult ? instruction.getSource(2) :
+                                          SemanticOperand();
     if ((a.getType().getTotalBits() != bits) ||
         (b.getType().getTotalBits() != bits) ||
-        (r.getType().getTotalBits() != bits))
+        (hasResult && (r.getType().getTotalBits() != bits)))
     {
         failNotImplemented("flags operand of another width", bits);
     }
 
     // The flags of the result: the same for the arithmetic and the logic
     if (flag == SemanticFlags::FLAG_ZERO)
+    {
+        if (!hasResultFlags)
+            return bit(false);
         return compare(SemanticOperation::COND_EQUAL, r,
                        SemanticOperand::immediate(0, type));
+    }
     if (flag == SemanticFlags::FLAG_SIGN)
-        return msb(r, bits);
+        return hasResultFlags ? msb(r, bits) : bit(false);
     if (flag == SemanticFlags::FLAG_PARITY)
-        return isEvenParity(r, bits);
+        return hasResultFlags ? isEvenParity(r, bits) : bit(false);
 
     if (recipe == SemanticOperation::FLAGS_LOGIC)
     {
@@ -839,6 +967,10 @@ SemanticOperand FlagRewrite::recipeFlag(const SemanticInstruction& instruction,
     }
     if (flag == SemanticFlags::FLAG_ADJUST)
     {
+        // The adjust is defined by the add and the subtract only (0 otherwise)
+        if ((recipe != SemanticOperation::FLAGS_ADD) &&
+            (recipe != SemanticOperation::FLAGS_SUBTRACT))
+            return bit(false);
         // The carry out of bit 3 (bit 4 of the operands and the result)
         SemanticOperand sum = emit(SemanticOperation::OP_XOR, type,
                 emit(SemanticOperation::OP_XOR, type, a, b), r);
@@ -882,6 +1014,12 @@ SemanticOperand FlagRewrite::recipeFlag(const SemanticInstruction& instruction,
                 emit(SemanticOperation::OP_XOR, type, a, b),
                 emit(SemanticOperation::OP_XOR, type, a, r)), bits);
         }
+    } else if (isShift || isRotate || isMultiply)
+    {
+        if (flag == SemanticFlags::FLAG_CARRY)
+            return carryOf(recipe, a, b, r, bits);
+        if (flag == SemanticFlags::FLAG_OVERFLOW)
+            return overflowOf(recipe, a, b, r, bits);
     }
     // The flags which the recipe doesn't define are 0 (the direction flag)
     return bit(false);
@@ -1047,11 +1185,20 @@ void FlagRewrite::rewriteSetFlags(const SemanticInstruction& instruction)
     if ((recipe != SemanticOperation::FLAGS_ADD) &&
         (recipe != SemanticOperation::FLAGS_SUBTRACT) &&
         (recipe != SemanticOperation::FLAGS_LOGIC) &&
+        (recipe != SemanticOperation::FLAGS_SHIFT_LEFT) &&
+        (recipe != SemanticOperation::FLAGS_SHIFT_RIGHT_LOGICAL) &&
+        (recipe != SemanticOperation::FLAGS_SHIFT_RIGHT_ARITHMETIC) &&
+        (recipe != SemanticOperation::FLAGS_ROTATE_LEFT) &&
+        (recipe != SemanticOperation::FLAGS_ROTATE_RIGHT) &&
+        (recipe != SemanticOperation::FLAGS_MULTIPLY_UNSIGNED) &&
+        (recipe != SemanticOperation::FLAGS_MULTIPLY_SIGNED) &&
         (recipe != SemanticOperation::FLAGS_EXPLICIT) &&
         (recipe != SemanticOperation::FLAGS_FLOAT_COMPARE))
     {
         failNotImplemented("flags recipe", recipe);
     }
+    // The carry is computed for this instruction only (see carryOf)
+    m_hasCarry = false;
 
     // The condition of a conditional compare (ccmp) is on the flags before
     // the instruction. The flags it doesn't select are the false flags
@@ -1147,21 +1294,37 @@ void FlagRewrite::rewrite(const SemanticInstruction& instruction)
     }
 }
 
-// Remove the flag writes which are overwritten before they are read: a write
-// of a flag register (an OP_MOVE) is dead when the next instruction which
-// touches the register writes it, with no read and no barrier between. The
-// block's last write of each flag is always kept (its successors may read it).
+// Return true when the branch (OP_BRANCH, OP_BRANCH_CONDITIONAL) goes to a label of the
+// instruction (inside the guest instruction), false when it leaves the block
+bool branchesToLabel(const SemanticInstruction& instruction)
+{
+    const uint index = (instruction.getOperation() == SemanticOperation::OP_BRANCH_CONDITIONAL)
+                           ? 1 : 0;
+    return instruction.getSource(index).getKind() == SemanticOperand::KIND_LABEL;
+}
+
+// Remove the flag writes which are dead: a write of a flag register (an OP_MOVE) is dead
+// when the next instruction which touches the register writes it, with no read and no barrier
+// between. A flag that is in liveOutFlags is kept at the exits of the block (a branch or a
+// call that leaves it, the end of the list). FLAG_DIRECTION is never removed. A memory access
+// or a fault is a barrier when preciseAtFaults is set; otherwise the scan goes on through it.
 // The dead writes are replaced by OP_NOP, so the numbering is kept
 void removeDeadFlagWrites(SemanticBlock& block,
-                          const ArchitectureDescription* guest)
+                          const ArchitectureDescription* guest,
+                          uint32 liveOutFlags, bool preciseAtFaults)
 {
+    // The flag bits and their registers (a flag the architecture has no register for is absent)
+    uint32 flags[8];
     uint ids[8];
     uint count = 0;
     for (uint32 flag = 1; flag <= SemanticFlags::FLAG_DIRECTION; flag <<= 1)
     {
         uint registerId;
         if (guest->getFlagRegister(flag, registerId))
+        {
+            flags[count] = flag;
             ids[count++] = registerId;
+        }
     }
 
     cList<SemanticInstruction>& instructions = block.getInstructions();
@@ -1172,21 +1335,79 @@ void removeDeadFlagWrites(SemanticBlock& block,
             ((*i).getDestination().getKind() != SemanticOperand::KIND_REGISTER))
             continue;
         const uint target = (*i).getDestination().getIndex();
-        bool isFlag = false;
+        uint32 flag = 0;
         for (uint f = 0; f < count; f++)
-            isFlag = isFlag || (ids[f] == target);
-        if (!isFlag)
+            if (ids[f] == target)
+                flag = flags[f];
+        if (flag == 0 || flag == SemanticFlags::FLAG_DIRECTION)
             continue;
+        const bool isLive = (flag & liveOutFlags) != 0;
 
-        bool isDead = false;
+        bool isDead = !isLive;
         cList<SemanticInstruction>::iterator next = i;
         for (next++; next != instructions.end(); next++)
         {
-            if (isFlagBarrier(*next) || readsRegister(*next, target))
+            const SemanticOperation::Operation operation = (*next).getOperation();
+            if (readsRegister(*next, target))
+            {
+                isDead = false;
                 break;
+            }
             if (writesRegister(*next, target))
             {
                 isDead = true;
+                break;
+            }
+            if ((operation == SemanticOperation::OP_LABEL) ||
+                (operation == SemanticOperation::OP_TRAP))
+            {
+                isDead = false;
+                break;
+            }
+            // A branch (its own side effect is the transfer): to a label of the instruction the
+            // write is read there; a branch that leaves the block reads the flag only when it is live
+            if (operation == SemanticOperation::OP_BRANCH ||
+                operation == SemanticOperation::OP_BRANCH_CONDITIONAL)
+            {
+                if (branchesToLabel(*next))
+                {
+                    isDead = false;
+                    break;
+                }
+                if (operation == SemanticOperation::OP_BRANCH)
+                {
+                    isDead = !isLive;
+                    break;
+                }
+                if (isLive)
+                {
+                    isDead = false;
+                    break;
+                }
+                continue;
+            }
+            if ((operation == SemanticOperation::OP_BRANCH_INDIRECT) ||
+                (operation == SemanticOperation::OP_CALL) ||
+                (operation == SemanticOperation::OP_RETURN))
+            {
+                isDead = !isLive;
+                break;
+            }
+            // A memory access or a fault: a barrier when the flags are precise at a fault
+            if (SemanticOperation::isMemoryAccess(operation) ||
+                (((*next).getAttributes() & SemanticInstruction::ATTRIBUTE_MAY_FAULT) != 0))
+            {
+                if (preciseAtFaults)
+                {
+                    isDead = false;
+                    break;
+                }
+                continue;
+            }
+            if (SemanticOperation::hasSideEffects(operation) ||
+                SemanticOperation::isControlFlow(operation))
+            {
+                isDead = false;
                 break;
             }
         }
@@ -1197,7 +1418,8 @@ void removeDeadFlagWrites(SemanticBlock& block,
 
 } // namespace
 
-void SemanticLegalizer::expandFlags(SemanticBlock& block, bool fuse)
+void SemanticLegalizer::expandFlags(SemanticBlock& block, bool fuse,
+                                    uint32 liveOutFlags)
 {
     // A block without flag operations keeps its numbering
     const cList<SemanticInstruction>& instructions = block.getInstructions();
@@ -1278,9 +1500,11 @@ void SemanticLegalizer::expandFlags(SemanticBlock& block, bool fuse)
         index++;
     }
 
-    // The dead flag writes are removed only when the block is fused: the
-    // expansion alone (fuse = false) is the reference of the tests
-    if (fuse)
-        removeDeadFlagWrites(result, m_guest.getPointer());
+    // The dead flag writes are removed when the block is fused, and when some flag is not
+    // live out (liveOutFlags): the expansion alone (fuse = false, ALL_FLAGS) is the
+    // reference of the tests
+    if (fuse || liveOutFlags != ALL_FLAGS)
+        removeDeadFlagWrites(result, m_guest.getPointer(), liveOutFlags,
+                             m_preciseFlagsAtFaults);
     block = result;
 }

@@ -51,6 +51,13 @@
 class SemanticLegalizer {
 public:
     /*
+     * The flags (SemanticFlags::Flag bits) that the successors of a block may read: every
+     * flag. A flag write which no later instruction of the block reads, and which is not live
+     * out, is removed by the flags rule (see liveOutFlags below).
+     */
+    static const uint32 ALL_FLAGS = 0x7F;
+
+    /*
      * Constructor
      *
      * guest  - The processor the block was lifted from
@@ -63,12 +70,14 @@ public:
      * Rewrite a block in place for the target. The registers of the block
      * are still the guest's: mapping them is the lowering's job.
      *
-     * block - A block lifted from the guest processor
+     * block        - A block lifted from the guest processor
+     * liveOutFlags - The flags that the successors of the block may read (ALL_FLAGS keeps
+     *                every flag write of the block; see expandFlags)
      *
      * Throw exception if an operation can't be legalized for the target
      * (that's a bug in the target's isSupported() or in an expansion rule)
      */
-    void legalize(SemanticBlock& block);
+    void legalize(SemanticBlock& block, uint32 liveOutFlags = ALL_FLAGS);
 
     /*
      * The sub-register rule alone, exposed for the differential tests of the
@@ -115,6 +124,11 @@ public:
      * temporaries and labels, are kept. A block without flag operations is
      * unchanged.
      *
+     * The recipes expanded are ADD, SUBTRACT, LOGIC, SHIFT_LEFT,
+     * SHIFT_RIGHT_LOGICAL, SHIFT_RIGHT_ARITHMETIC, ROTATE_LEFT, ROTATE_RIGHT,
+     * MULTIPLY_UNSIGNED, MULTIPLY_SIGNED, EXPLICIT and FLOAT_COMPARE;
+     * FLAGS_PREDICATE_TEST is refused.
+     *
      * The emitted IR uses the integer compare, the boolean and integer logic,
      * the shifts, the moves and the truncations and extensions; a float compare
      * recipe emits OP_COMPARE on the float type with the COND_FLOAT conditions
@@ -130,14 +144,30 @@ public:
      * later write overwrites before any read is removed. fuse = false gives
      * the expansion alone, which the tests compare the fused block with.
      *
-     * block - A block lifted from the guest processor
-     * fuse  - The fusion described above
+     * The dead flag writes (an OP_MOVE of a flag register that no later instruction reads
+     * before it writes it again) are removed when the block is fused, and always when
+     * liveOutFlags is not ALL_FLAGS. A flag write which is not read in the block and not in
+     * liveOutFlags is removed too, up to the end of the block or a branch that leaves it. A
+     * flag write of DF is never removed. With a memory access (or a fault) in between, the
+     * write is kept while setPreciseFlagsAtFaults is true, which is the default.
+     *
+     * block        - A block lifted from the guest processor
+     * fuse         - The fusion described above
+     * liveOutFlags - The flags that the successors may read (ALL_FLAGS: all of them)
      *
      * Throw exception for a recipe or a condition the rule doesn't expand
      * yet, and for a flag operation at a width the rule doesn't handle. The
      * block is unchanged then.
      */
-    void expandFlags(SemanticBlock& block, bool fuse = true);
+    void expandFlags(SemanticBlock& block, bool fuse = true,
+                     uint32 liveOutFlags = ALL_FLAGS);
+
+    /*
+     * False: a memory access (or an instruction that may fault) is not a barrier of the dead
+     * flag removal, so the guest flags need not be exact at a fault. Used for IA-32 guests,
+     * where a hardware fault is fatal (phase six). Default true: exact flags at a fault.
+     */
+    void setPreciseFlagsAtFaults(bool precise);
 
 private:
     // Remove OP_SET_FLAGS whose flags are not read before they are written
@@ -156,6 +186,8 @@ private:
     ArchitectureDescriptionPtr m_guest;
     // The processor the block will run on
     ArchitectureDescriptionPtr m_target;
+    // The flags are exact at a memory access or a fault (see setPreciseFlagsAtFaults)
+    bool m_preciseFlagsAtFaults;
 };
 
 #endif // __TBA_DISMOUNT_SEMANTICS_SEMANTICLEGALIZER_H

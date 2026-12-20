@@ -76,6 +76,7 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestSemanticLegalizerIA32SubRegisters.cpp">
+    <ClCompile Include="TestSemanticLegalizerIA32Flags.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestSemanticLoweringFloat.cpp">
