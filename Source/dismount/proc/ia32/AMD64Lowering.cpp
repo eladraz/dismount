@@ -53,7 +53,7 @@
  *   OP_ADD                             DONE   WP8b
  *   OP_ADD_CARRY                       DONE   d = s0 + s1 + (s2 & 1), 8-64 (AMD64LoweringInteger.cpp)
  *   OP_SUBTRACT                        DONE   WP8b
- *   OP_SUBTRACT_BORROW                 TODO   WP8b
+ *   OP_SUBTRACT_BORROW                 DONE   d = s0 - s1 - (s2 & 1), 8-64 (AMD64LoweringInteger.cpp)
  *   OP_NEGATE                          DONE   WP8b
  *   OP_MULTIPLY                        DONE   WP8b low half, 8/16/32/64
  *   OP_MULTIPLY_HIGH_SIGNED            DONE   WP8b 16/32/64
@@ -156,7 +156,8 @@
  *   OP_WRITE_SYSTEM_REGISTER           TODO   later
  *   OP_READ_REGISTER_INDEXED           TODO   later
  *   OP_WRITE_REGISTER_INDEXED          TODO   later
- *   OP_HELPER                          TODO   later (runtime helper exit)
+ *   OP_HELPER                          DONE   exit EXIT_HELPER (no operands, the guest instruction ends);
+ *                                             in/out: trap #GP (TRAP_FAULT 13); others refused
  *   OP_UNDEFINED                       TODO   never: refused by the legalizer
  *
  * Not covered inside the DONE rows: a guest register which lives in a target
@@ -184,6 +185,7 @@
 #include "dismount/assembler/proc/ia32/IA32Assembler.h"
 #include "dismount/proc/ia32/AMD64Architecture.h"
 #include "dismount/proc/ia32/AMD64Lowering.h"
+#include "dismount/proc/ia32/IA32Semantics.h"
 #include "AMD64BlockLowering.h"
 
 // The enums and the class BlockLowering are in AMD64BlockLowering.h
@@ -1171,6 +1173,92 @@ void BlockLowering::lowerTrap(const SemanticInstruction& instruction)
     line(jump);
 }
 
+// OP_HELPER. A helper without operands (cpuid, rdtsc, rdtscp, the x87
+// transcendental functions) works on the guest state itself: the block is
+// left with EXIT_HELPER, and the runtime does the helper and resumes at the
+// next guest instruction. The helper must therefore end its guest instruction.
+// in and out (helpers 2 and 3) are not helper exits: in user mode they are a
+// #GP fault of the instruction, a trap exit at the instruction.
+void BlockLowering::lowerHelper(const SemanticInstruction& instruction)
+{
+    const SemanticOperand& number = instruction.getSource(0);
+    if (!isConstant(number))
+        fail("the helper number is not a constant");
+    const uint64 helper = (uint64)number.getValue();
+
+    char text[120];
+    if ((helper == ia32dis::IA32_HELPER_IN) || (helper == ia32dis::IA32_HELPER_OUT))
+    {
+        // The program counter of a trap is the trapping instruction
+        snprintf(text, sizeof(text), "mov rax, 0x%llx",
+                 (unsigned long long)getGuestAddress(m_index));
+        line(text);
+        snprintf(text, sizeof(text), "mov qword [%s+0x%x], rax",
+                 m_state.getASCIIstring().getBuffer(), m_map.getProgramCounterOffset());
+        line(text);
+        const uint64 reason = (uint64)AMD64Lowering::EXIT_TRAP |
+            ((uint64)SemanticOperation::TRAP_FAULT << AMD64Lowering::EXIT_TRAP_KIND_SHIFT) |
+            ((uint64)13 << AMD64Lowering::EXIT_TRAP_NUMBER_SHIFT);
+        line(getExitReasonStore(reason));
+        cString jump("jmp ");
+        jump += AMD64Lowering::getExitLabel();
+        line(jump);
+        return;
+    }
+
+    if ((instruction.getDestination().getKind() != SemanticOperand::KIND_NONE) ||
+        (instruction.getSource(1).getKind() != SemanticOperand::KIND_NONE) ||
+        (instruction.getSource(2).getKind() != SemanticOperand::KIND_NONE))
+    {
+        fail("a helper with operands is not implemented");
+    }
+
+    // The guest instruction of this helper: the last entry which starts at or
+    // before it, and the next one (or the end of the block) as its end
+    const cList<SemanticBlock::GuestInstruction>& guests = m_block.getGuestInstructions();
+    const SemanticBlock::GuestInstruction* current = NULL;
+    uint end = m_block.getInstructions().length();
+    for (cList<SemanticBlock::GuestInstruction>::iterator g = guests.begin();
+         g != guests.end(); g++)
+    {
+        if ((*g).m_firstInstruction <= m_index)
+            current = &(*g);
+        else if ((*g).m_firstInstruction < end)
+            end = (*g).m_firstInstruction;
+    }
+    if (current == NULL)
+        fail("the helper is not inside a guest instruction");
+
+    // Nothing but labels and nops may follow it in its guest instruction
+    const cList<SemanticInstruction>& ops = m_block.getInstructions();
+    uint position = 0;
+    for (cList<SemanticInstruction>::iterator it = ops.begin(); it != ops.end();
+         it++, position++)
+    {
+        if ((position <= m_index) || (position >= end))
+            continue;
+        const SemanticOperation::Operation operation = (*it).getOperation();
+        if ((operation != SemanticOperation::OP_NOP) &&
+            (operation != SemanticOperation::OP_LABEL))
+        {
+            fail("a helper must end its guest instruction");
+        }
+    }
+
+    const uint64 resume = current->m_address.getAddress() + current->m_size;
+    snprintf(text, sizeof(text), "mov rax, 0x%llx", (unsigned long long)resume);
+    line(text);
+    snprintf(text, sizeof(text), "mov qword [%s+0x%x], rax",
+             m_state.getASCIIstring().getBuffer(), m_map.getProgramCounterOffset());
+    line(text);
+    const uint64 reason = (uint64)AMD64Lowering::EXIT_HELPER |
+        (helper << AMD64Lowering::EXIT_HELPER_NUMBER_SHIFT);
+    line(getExitReasonStore(reason));
+    cString jump("jmp ");
+    jump += AMD64Lowering::getExitLabel();
+    line(jump);
+}
+
 uint BlockLowering::getOffset() const
 {
     return (uint)m_assembler.getFirstPass()->getCurrentBlockData().getSize();
@@ -1290,6 +1378,10 @@ void BlockLowering::lower()
             break;
         case SemanticOperation::OP_TRAP:
             lowerTrap(instruction);
+            endsTheBlock = true;
+            break;
+        case SemanticOperation::OP_HELPER:
+            lowerHelper(instruction);
             endsTheBlock = true;
             break;
         case SemanticOperation::OP_LABEL:

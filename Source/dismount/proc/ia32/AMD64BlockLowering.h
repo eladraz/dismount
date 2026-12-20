@@ -184,6 +184,7 @@ private:
     void lowerBranch(const SemanticInstruction& instruction);
     void lowerBranchConditional(const SemanticInstruction& instruction);
     void lowerTrap(const SemanticInstruction& instruction);
+    void lowerHelper(const SemanticInstruction& instruction);
     void lowerLabel(const SemanticInstruction& instruction);
 
     // The offset in the code of the next instruction written
@@ -338,7 +339,8 @@ private:
     void lowerByteSwap(const SemanticInstruction& instruction);
     void lowerBitReverse(const SemanticInstruction& instruction);
     void lowerHighSignedUnsigned(const SemanticInstruction& instruction);
-    void lowerAddCarry(const SemanticInstruction& instruction);
+    // The carry chain, OP_ADD_CARRY (isSubtract false) and OP_SUBTRACT_BORROW
+    void lowerCarryChain(const SemanticInstruction& instruction, bool isSubtract);
     // The minimum and maximum of the integers of 8 to 64 bits (cmp, cmov)
     void lowerMinMax(const SemanticInstruction& instruction);
     // The saturating add and subtract (signed and unsigned) of 64 bits
