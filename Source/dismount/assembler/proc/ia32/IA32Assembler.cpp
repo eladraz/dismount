@@ -271,12 +271,18 @@ void IA32AssemblerStream::assemble()
         return;
 
     // The syntax is case insensitive, so the text is lowercased before parsing.
-    // The labels keep their case, the original text is kept at the same offsets
-    cString text = getData();
-    cSArray<char> source = text.getASCIIstring();
-    text.makeLower();
-    cSArray<char> ascii = text.getASCIIstring();
+    // The labels keep their case, the original text is kept at the same offsets.
+    // The narrow copy is lowercased in one pass (cString::makeLower() takes
+    // the length of the string per character, quadratic on a long text)
+    cSArray<char> source = getData().getASCIIstring();
+    cSArray<char> ascii = getData().getASCIIstring();
     const uint length = ascii.getSize() - 1; // Reduce the null terminate character!
+    char* lower = ascii.getBuffer();
+    for (uint i = 0; i < length; i++)
+    {
+        if ((lower[i] >= 'A') && (lower[i] <= 'Z'))
+            lower[i] = (char)(lower[i] - 'A' + 'a');
+    }
     Parser parser(ascii.getBuffer(),
                   ascii.getBuffer(),
                   length,
