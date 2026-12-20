@@ -393,6 +393,7 @@ public:
         testRv64iLowering();
         testLoweredBytes();
         testNotLowered();
+        testHelperExit();
         testDifferentialRows();
         testLowerBlockApi();
         testEmptyBlock();
@@ -748,6 +749,141 @@ private:
         TESTS_EXCEPTION(lowerBlock(labels));
     }
 
+
+    // Lowering of a block which must be refused: the message names the reason
+    void expectRefusal(const SemanticBlock& block, const char* reason)
+    {
+        bool isRefused = false;
+        try
+        {
+            lowerBlock(block);
+        } catch (cException& e)
+        {
+            isRefused = true;
+            cSArray<char> message = cString(e.getMessage()).getASCIIstring();
+            cout << "refused: " << message.getBuffer() << endl;
+            TESTS_ASSERT(strstr(message.getBuffer(), reason) != NULL);
+        }
+        TESTS_ASSERT(isRefused);
+    }
+
+#ifdef LOWERING_TEST_NATIVE
+    // Run a lowered block of helpers natively: the program counter slot and the
+    // exit reason slot after the exit
+    void runHelperExit(SemanticBlock& block, uint64 pc, uint64 reason)
+    {
+        cBuffer code;
+        TESTS_ASSERT(buildNative(block, code));
+        void* memory = mmap(NULL, 0x10000, PROT_READ | PROT_WRITE | PROT_EXEC,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (memory == MAP_FAILED)
+        {
+            // (a host which doesn't allow executable memory: nothing to run)
+            m_nativeSkipped++;
+            return;
+        }
+        for (uint i = 0; i < code.getSize(); i++)
+            ((uint8*)memory)[i] = code[i];
+        NativeFunction function = reinterpret_cast<NativeFunction>(memory);
+        uint64 state[0x800];
+        memset(state, 0, sizeof(state));
+        function(state, NULL);
+        munmap(memory, 0x10000);
+        m_nativeChecks++;
+        TESTS_ASSERT_EQUAL(state[0x100 / 8], pc);
+        TESTS_ASSERT_EQUAL(state[0x110 / 8], reason);
+        // Nothing else of the state was written: the code after the exit
+        // (the next guest instruction of the block) did not run
+        for (uint i = 0; i < 0x800; i++)
+        {
+            if ((i != 0x100 / 8) && (i != 0x110 / 8))
+                TESTS_ASSERT_EQUAL(state[i], (uint64)0);
+        }
+    }
+#endif
+
+    // An OP_HELPER without operands leaves the block with EXIT_HELPER (the
+    // program counter slot is the guest instruction after the helper, bits 16-63
+    // the helper number); in and out leave with the #GP trap at the instruction
+    void testHelperExit()
+    {
+        const SemanticType type = SemanticType::integer(32);
+        const SemanticOperand r1 = SemanticOperand::registerOperand(RISCV_REG_X0 + 1, type);
+        const SemanticType none = SemanticType();
+
+        // cpuid (helper 0) and rdtsc (helper 1), each a guest instruction of 2 bytes
+        SemanticBlock cpuid(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        cpuid.beginGuestInstruction(ProcessorAddress(
+                ProcessorAddress::PROCESSOR_64, 0x1000), 2);
+        cpuid.append(SemanticInstruction(SemanticOperation::OP_HELPER, none,
+                     SemanticOperand(), SemanticOperand::immediate(0, type)));
+        lowerBlock(cpuid);
+
+        SemanticBlock rdtsc(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        rdtsc.beginGuestInstruction(ProcessorAddress(
+                ProcessorAddress::PROCESSOR_64, 0x1000), 2);
+        rdtsc.append(SemanticInstruction(SemanticOperation::OP_HELPER, none,
+                     SemanticOperand(), SemanticOperand::immediate(1, type)));
+        lowerBlock(rdtsc);
+
+        // The next guest instruction may hold more IR: it is a block of its own
+        SemanticBlock next(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        next.beginGuestInstruction(ProcessorAddress(
+                ProcessorAddress::PROCESSOR_64, 0x1000), 2);
+        next.append(SemanticInstruction(SemanticOperation::OP_HELPER, none,
+                    SemanticOperand(), SemanticOperand::immediate(0, type)));
+        next.beginGuestInstruction(ProcessorAddress(
+                ProcessorAddress::PROCESSOR_64, 0x1002), 2);
+        next.append(SemanticInstruction(SemanticOperation::OP_MOVE, type, r1,
+                    SemanticOperand::immediate(7, type)));
+        lowerBlock(next);
+
+        // in (helper 2) with a destination and operands: #GP trap, not a helper
+        SemanticBlock in(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        in.beginGuestInstruction(ProcessorAddress(
+                ProcessorAddress::PROCESSOR_64, 0x2000), 2);
+        in.append(SemanticInstruction(SemanticOperation::OP_HELPER, type, r1,
+                  SemanticOperand::immediate(2, type),
+                  SemanticOperand::immediate(0x60, type),
+                  SemanticOperand::immediate(1, type)));
+        lowerBlock(in);
+
+        // Refusals: the helper number is an operand, a helper with operands
+        // (estimate helper 13 with a destination), a helper which is not the
+        // last instruction of its guest instruction
+        SemanticBlock register0(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        register0.beginGuestInstruction(ProcessorAddress(
+                ProcessorAddress::PROCESSOR_64, 0x1000), 2);
+        register0.append(SemanticInstruction(SemanticOperation::OP_HELPER, none,
+                         SemanticOperand(), r1));
+        expectRefusal(register0, "the helper number is not a constant");
+
+        SemanticBlock operands(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        operands.beginGuestInstruction(ProcessorAddress(
+                ProcessorAddress::PROCESSOR_64, 0x1000), 2);
+        operands.append(SemanticInstruction(SemanticOperation::OP_HELPER, type, r1,
+                        SemanticOperand::immediate(13, type), r1));
+        expectRefusal(operands, "a helper with operands is not implemented");
+
+        SemanticBlock middle(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        middle.beginGuestInstruction(ProcessorAddress(
+                ProcessorAddress::PROCESSOR_64, 0x1000), 4);
+        middle.append(SemanticInstruction(SemanticOperation::OP_HELPER, none,
+                      SemanticOperand(), SemanticOperand::immediate(0, type)));
+        middle.append(SemanticInstruction(SemanticOperation::OP_MOVE, type, r1, r1));
+        expectRefusal(middle, "a helper must end its guest instruction");
+
+#ifdef LOWERING_TEST_NATIVE
+        // The exits, run natively: cpuid resumes at 0x1002 with reason 5,
+        // rdtsc with reason 5 | 1 << 16, in traps at 0x2000 (#GP, kind TRAP_FAULT)
+        // (literals, independent of the enums: EXIT_HELPER 5, helper number at
+        // bit 16; EXIT_TRAP 4, TRAP_FAULT is 0 in bits 8-15, #GP 13 at bit 16)
+        runHelperExit(cpuid, 0x1002, 0x5);
+        runHelperExit(rdtsc, 0x1002, 0x10005);
+        runHelperExit(next, 0x1002, 0x5);
+        runHelperExit(in, 0x2000, 0xD0004);
+#endif
+    }
 
     // Part 4: the assembler line memo. LINES distinct lines are
     // assembled twice: the second pass finds every line in the memo, and both

@@ -16,8 +16,13 @@
  * A divide error on the host would kill the test: the lowering guards every
  * division.
  *
- * OP_ADD_CARRY (the adc and sbc of the A64 lifter) is run the same way, with
- * the carry in a register and as a constant, 0 and 1, in every width. The
+ * OP_ADD_CARRY (the adc and sbc of the A64 lifter) and OP_SUBTRACT_BORROW (the
+ * sbb of the IA-32 lifter) are run the same way, with the carry in a
+ * register and as a constant, 0 and 1, in every width. The IA-32 part
+ * lifts the adc and sbb rows of 8, 16 and 32 bits (register and immediate
+ * sources), legalizes them with the IA-32 guest and the AMD64 target, lowers
+ * and runs them natively, and compares every IA-32 register of its own (the
+ * flags included) with the SemanticInterpreter on the lifted block. The
  * A64 part lifts the adc, adcs, sbc, sbcs, ngc and ngcs words of 32 and 64
  * bits, legalizes them with the AArch64 guest and the AMD64 target, lowers
  * and runs them natively, and compares the 31 X registers and N, Z, C, V
@@ -67,6 +72,10 @@
 #include "dismount/proc/arm/ArmStreamDisassembler.h"
 #include "dismount/proc/arm/Arm64Architecture.h"
 #include "dismount/proc/arm/ArmSemantics.h"
+#include "dismount/StreamDisassembler.h"
+#include "dismount/StreamDisassemblerFactory.h"
+#include "dismount/proc/ia32/IA32Architecture.h"
+#include "dismount/proc/ia32/IA32Semantics.h"
 
 // The helpers and the test object are local to this file
 namespace {
@@ -335,7 +344,9 @@ public:
         testMinMax();
         testSaturate();
         testAddCarry();
+        testSubtractBorrow();
         testArm64AddCarry();
+        testIa32CarryRows();
 #endif
         cout << "integer: " << m_cases << " cases native==interpreter";
         if (m_skipped != 0)
@@ -671,7 +682,8 @@ private:
     // register CARRY (a boolean) when constantCarry is negative, else the
     // constant 0 or 1
     static void buildCarryBlock(SemanticBlock& block, uint bits,
-                                int constantCarry)
+                                int constantCarry,
+                                SemanticOperation::Operation operation)
     {
         const SemanticType type = SemanticType::integer(bits);
         const SemanticType boolean = SemanticType::integer(1);
@@ -683,8 +695,7 @@ private:
             SemanticOperand::immediate(constantCarry, boolean);
         block.beginGuestInstruction(ProcessorAddress(
                 ProcessorAddress::PROCESSOR_64, ROW_ADDRESS), 4);
-        block.append(SemanticInstruction(SemanticOperation::OP_ADD_CARRY,
-                                         type, x3, x1, x2, carry));
+        block.append(SemanticInstruction(operation, type, x3, x1, x2, carry));
         block.setFallThroughAddress(ProcessorAddress(
                 ProcessorAddress::PROCESSOR_64, ROW_ADDRESS + 4));
     }
@@ -692,15 +703,24 @@ private:
     // Lower and link the OP_ADD_CARRY of 'bits' bits, and run it on every pair
     // of the edge values with carry 0 and 1 (or the constant), plus random
     // values. A register carry is swept; a constant one is the constant
-    void runAddCarry(uint bits, int constantCarry)
+    // OP_SUBTRACT_BORROW (the sbb of the IA-32 lifter) takes the same
+    // carry operand, and it is the difference DEST = SRC0 - SRC1 - borrow
+    void runCarryChain(SemanticOperation::Operation operation, uint bits,
+                       int constantCarry)
     {
-        const char* name = (constantCarry < 0) ? "add_carry" :
-                           (constantCarry == 0) ? "add_carry_constant_0" :
-                                                  "add_carry_constant_1";
+        const bool isSubtract =
+                    (operation == SemanticOperation::OP_SUBTRACT_BORROW);
+        const char* name = isSubtract ?
+            ((constantCarry < 0) ? "subtract_borrow" :
+             (constantCarry == 0) ? "subtract_borrow_constant_0" :
+                                    "subtract_borrow_constant_1") :
+            ((constantCarry < 0) ? "add_carry" :
+             (constantCarry == 0) ? "add_carry_constant_0" :
+                                    "add_carry_constant_1");
         SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_AMD_64);
-        buildCarryBlock(block, bits, constantCarry);
+        buildCarryBlock(block, bits, constantCarry, operation);
         SemanticBlock legalized(OpcodeSubsystems::DISASSEMBLER_AMD_64);
-        buildCarryBlock(legalized, bits, constantCarry);
+        buildCarryBlock(legalized, bits, constantCarry, operation);
         SemanticLegalizer legalizer(getGuest(), getTarget());
         legalizer.legalize(legalized);
         IntegerTestRegisterMap registerMap;
@@ -744,10 +764,257 @@ private:
         static const uint widths[] = { 8, 16, 32, 64 };
         for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
         {
-            runAddCarry(widths[w], -1);
-            runAddCarry(widths[w], 0);
-            runAddCarry(widths[w], 1);
+            runCarryChain(SemanticOperation::OP_ADD_CARRY, widths[w], -1);
+            runCarryChain(SemanticOperation::OP_ADD_CARRY, widths[w], 0);
+            runCarryChain(SemanticOperation::OP_ADD_CARRY, widths[w], 1);
         }
+    }
+
+    // OP_SUBTRACT_BORROW (sbb) in every width, the borrow in a register
+    // and as the constants 0 and 1
+    void testSubtractBorrow()
+    {
+        static const uint widths[] = { 8, 16, 32, 64 };
+        for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
+        {
+            runCarryChain(SemanticOperation::OP_SUBTRACT_BORROW, widths[w], -1);
+            runCarryChain(SemanticOperation::OP_SUBTRACT_BORROW, widths[w], 0);
+            runCarryChain(SemanticOperation::OP_SUBTRACT_BORROW, widths[w], 1);
+        }
+    }
+
+    // The IA-32 rows of adc and sbb (8, 16 and 32 bits, with an immediate
+    // operand and a register one), lifted, legalized for AMD64 (the IA-32 guest
+    // gives the sub-registers and the flags), lowered and run natively. The
+    // interpreter runs the lifted block: every register of the IA-32
+    // description (the flags included) must be equal, masked to its width
+    struct Ia32CarryRow {
+        const char* m_hex;
+        const char* m_text;
+    };
+
+    static const Ia32CarryRow* getIa32CarryRows(uint& count)
+    {
+        static const Ia32CarryRow rows[] = {
+            { "11d8", "adc eax,ebx" },
+            { "19d8", "sbb eax,ebx" },
+            { "10d8", "adc al,bl" },
+            { "6619d8", "sbb ax,bx" },
+            { "83d001", "adc eax,1" },
+            { "83da00", "sbb edx,0" }
+        };
+        count = sizeof(rows) / sizeof(rows[0]);
+        return rows;
+    }
+
+    // The hex digit of a character, or -1
+    static int carryHexDigit(char c)
+    {
+        if ((c >= '0') && (c <= '9')) return c - '0';
+        if ((c >= 'a') && (c <= 'f')) return c - 'a' + 10;
+        if ((c >= 'A') && (c <= 'F')) return c - 'A' + 10;
+        return -1;
+    }
+
+    // The bytes of a row (two hex digits each), 0 when there are none or too many
+    static uint parseCarryHex(const char* text, uint8* out, uint max)
+    {
+        uint count = 0;
+        int high = -1;
+        for (const char* p = text; *p; p++)
+        {
+            const int v = carryHexDigit(*p);
+            if (v < 0)
+                continue;
+            if (high < 0)
+            {
+                high = v;
+                continue;
+            }
+            if (count >= max)
+                return 0;
+            out[count++] = (uint8)((high << 4) | v);
+            high = -1;
+        }
+        return (high < 0) ? count : 0;
+    }
+
+    // Lift the one instruction of a row at the block address (IA-32, flat)
+    static bool liftIa32Row(const Ia32CarryRow& row, SemanticBlock& block)
+    {
+        uint8 bytes[8];
+        const uint size = parseCarryHex(row.m_hex, bytes, sizeof(bytes));
+        if (size == 0)
+            return false;
+        cBuffer buffer(bytes, size);
+        cMemoryStream stream(buffer);
+        StreamDisassemblerPtr disassembler =
+            StreamDisassemblerFactory::disassemble(
+                    OpcodeSubsystems::DISASSEMBLER_INTEL_32,
+                    BasicInputPtr(&stream, SMARTPTR_DESTRUCT_NONE), true,
+                    ProcessorAddress(ProcessorAddress::PROCESSOR_32, ROW_ADDRESS));
+        OpcodePtr opcode = disassembler->next();
+        if ((opcode.getPointer() == NULL) || (opcode->getOpcodeSize() != size))
+            return false;
+        IA32SemanticLifter lifter(
+                OpcodeSubsystems::DISASSEMBLER_INTEL_32,
+                IA32SemanticLifter::SEGMENTS_FLAT);
+        if (!lifter.lift(opcode, block))
+            return false;
+        block.setFallThroughAddress(ProcessorAddress(
+                ProcessorAddress::PROCESSOR_32, ROW_ADDRESS + size));
+        return true;
+    }
+
+    // The register value of a state: the bits above the register width are
+    // random (the lowering must read only the width), the flags are one bit
+    static uint64 ia32RandomRegister(uint bits)
+    {
+        const uint64 value = nextRandom();
+        return (bits >= 64) ? value : (bits == 1) ? (value & 1) : value;
+    }
+
+    // Lift, legalize, lower and run one row natively, against the interpreter
+    // on the lifted block. 'pairs' sets the eax and ebx edge values; the other
+    // registers and the random runs are random
+    void runIa32CarryRow(const Ia32CarryRow& row)
+    {
+        ArchitectureDescriptionPtr guest(new IA32Architecture(
+                                    OpcodeSubsystems::DISASSEMBLER_INTEL_32));
+        SemanticBlock lifted(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+        if (!liftIa32Row(row, lifted))
+        {
+            reportIa32(row, "the row does not decode or lift");
+            return;
+        }
+        SemanticBlock legalized(lifted);
+        NativeFunction function = NULL;
+        void* memory = NULL;
+        uint memorySize = 0;
+        try
+        {
+            SemanticLegalizer legalizer(guest, getTarget());
+            legalizer.legalize(legalized);
+            IntegerTestRegisterMap registerMap;
+            function = buildNative(legalized, registerMap, memory, memorySize);
+        } catch (cException&)
+        {
+            reportIa32(row, "the legalizer or the lowering refuses the row");
+            return;
+        }
+        if (function == NULL)
+        {
+            m_skipped++;
+            return;
+        }
+        const uint registers = guest->getRegistersCount();
+        if (registers > 0x300)
+        {
+            reportIa32(row, "the register file is too large for the state");
+            munmap(memory, memorySize);
+            return;
+        }
+        uint64 edges[32];
+        uint edgeCount = 0;
+        getEdges(32, edges, edgeCount);
+        const uint runs = 2 * edgeCount * edgeCount + 64;
+        for (uint run = 0; run < runs; run++)
+        {
+            // The first runs are the edge pairs of eax and ebx with the carry
+            // 0 and 1; then random registers
+            uint64 values[0x300];
+            for (uint id = 0; id < registers; id++)
+                values[id] = ia32RandomRegister(guest->getRegister(id).m_bits);
+            if (run < 2 * edgeCount * edgeCount)
+            {
+                const uint pair = run / 2;
+                values[ia32dis::IA32_REG_EAX] = edges[pair / edgeCount];
+                values[ia32dis::IA32_REG_EBX] = edges[pair % edgeCount];
+                values[ia32dis::IA32_REG_CF] = run & 1;
+            }
+            if (!compareIa32Run(row, guest, lifted, function, registers, values))
+                break;
+        }
+        munmap(memory, memorySize);
+    }
+
+    // The registers the row's state holds: the registers of their own (not the
+    // aliases, which are bits of a parent, and not the program counter, which
+    // the lowered code writes to the exit state)
+    static bool isIa32StateRegister(const ArchitectureDescription& guest, uint id)
+    {
+        const ArchitectureRegister& reg = guest.getRegister(id);
+        return (reg.m_parent == ArchitectureRegister::NO_PARENT) &&
+               (reg.m_file != ArchitectureRegister::FILE_PROGRAM_COUNTER);
+    }
+
+    // One run natively and in the interpreter from the same register values.
+    // Return false on a mismatch
+    bool compareIa32Run(const Ia32CarryRow& row,
+                        const ArchitectureDescriptionPtr& guest,
+                        SemanticBlock& lifted, NativeFunction function,
+                        uint registers, const uint64* values)
+    {
+        IntegerNoMemory memory;
+        SemanticInterpreter interpreter(guest, memory);
+        uint64 state[0x400];
+        memset(state, 0, sizeof(state));
+        // The registers with a parent (ax, al, ah...) are bits of their
+        // parent: only the registers of their own are set
+        for (uint id = 0; id < registers; id++)
+        {
+            if (!isIa32StateRegister(*guest, id))
+                continue;
+            interpreter.setRegister(id, SemanticValue(values[id]));
+            state[(0x400 + id * 8) / 8] = values[id];
+        }
+        const SemanticInterpreter::ExitReason reason = interpreter.run(lifted);
+        function(state, NULL);
+        m_cases++;
+
+        const uint64 pc = state[0x100 / 8];
+        const uint64 exitReason = state[0x110 / 8];
+        if ((reason != SemanticInterpreter::EXIT_FALL_THROUGH) ||
+            ((exitReason & 0xFF) == AMD64Lowering::EXIT_TRAP) ||
+            (pc != interpreter.getNextAddress()))
+        {
+            reportIa32(row, "the exit differs from the interpreter");
+            return false;
+        }
+        for (uint id = 0; id < registers; id++)
+        {
+            if (!isIa32StateRegister(*guest, id))
+                continue;
+            const uint bits = guest->getRegister(id).m_bits;
+            const uint64 mask = (bits >= 64) ? ~(uint64)0 :
+                                (((uint64)1 << bits) - 1);
+            const uint64 expected = interpreter.getRegister(id).getWord(0) & mask;
+            const uint64 actual = state[(0x400 + id * 8) / 8] & mask;
+            if (expected != actual)
+            {
+                fprintf(stderr, "  %s register %s native 0x%llx interpreter 0x%llx\n",
+                        row.m_text, guest->getRegister(id).m_name,
+                        (unsigned long long)actual, (unsigned long long)expected);
+                reportIa32(row, "a register differs from the interpreter");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void reportIa32(const Ia32CarryRow& row, const char* message)
+    {
+        fprintf(stderr, "TestSemanticLoweringInteger: %s [%s]: %s\n",
+                row.m_text, __FILE__, message);
+        m_failures++;
+    }
+
+    void testIa32CarryRows()
+    {
+        uint count = 0;
+        const Ia32CarryRow* rows = getIa32CarryRows(count);
+        for (uint r = 0; r < count; r++)
+            runIa32CarryRow(rows[r]);
     }
 
     // The A64 words of adc, adcs, sbc, sbcs, ngc and ngcs, 32 and 64 bit

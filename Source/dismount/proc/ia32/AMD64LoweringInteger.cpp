@@ -24,6 +24,8 @@
  *   OP_ADD_CARRY, 8 to 64 bits (adc and the flags of adds with carry, A64)
  *       d = s0 + s1 + (s2 & 1), the carry is a boolean (bit 0 only, as the
  *       interpreter reads it).
+ *   OP_SUBTRACT_BORROW, 8 to 64 bits (sbb, and sbc of the A64 flags)
+ *       d = s0 - s1 - (s2 & 1), the same carry chain as OP_ADD_CARRY.
  *   OP_MINIMUM_SIGNED/UNSIGNED, OP_MAXIMUM_SIGNED/UNSIGNED, 8 to 64 bits
  *       The operands are extended to 64 bits (sign or zero, as the signedness),
  *       compared, and the conditional move takes the other one.
@@ -101,7 +103,10 @@ bool BlockLowering::lowerIntegerExtra(const SemanticInstruction& instruction)
         lowerHighSignedUnsigned(instruction);
         return true;
     case SemanticOperation::OP_ADD_CARRY:
-        lowerAddCarry(instruction);
+        lowerCarryChain(instruction, false);
+        return true;
+    case SemanticOperation::OP_SUBTRACT_BORROW:
+        lowerCarryChain(instruction, true);
         return true;
     case SemanticOperation::OP_MINIMUM_SIGNED:
     case SemanticOperation::OP_MINIMUM_UNSIGNED:
@@ -386,7 +391,8 @@ void BlockLowering::lowerHighSignedUnsigned(const SemanticInstruction& instructi
     store(destination, SCRATCH_D);
 }
 
-void BlockLowering::lowerAddCarry(const SemanticInstruction& instruction)
+void BlockLowering::lowerCarryChain(const SemanticInstruction& instruction,
+                                    bool isSubtract)
 {
     const SemanticOperand& destination = instruction.getDestination();
     const uint bits = getWidth(destination.getType(), WIDTH_INTEGERS);
@@ -395,16 +401,21 @@ void BlockLowering::lowerAddCarry(const SemanticInstruction& instruction)
     {
         fail("the operands have another width than the result");
     }
-    // The carry is a boolean (a byte holding 0 or 1, or a constant). Only its
-    // bit 0 counts, as in the interpreter. The sum is written in full 64 bit
-    // registers: the store takes the low bits of the destination
+    // The carry (the borrow for the subtraction) is a boolean (a byte holding
+    // 0 or 1, or a constant). Only its bit 0 counts, as in the interpreter:
+    // d = s0 + s1 + c, or d = s0 - s1 - b. The result is written in full 64 bit
+    // registers: the store takes the low bits of the destination, and the low
+    // bits of a sum or a difference do not depend on the bits above them, so
+    // the 64 bit operations are exact at every width. The carry-out and the
+    // borrow-out are not part of the IR result: the flags are separate
+    // OP_SET_FLAGS steps (the recipes of the legalizer)
     getWidth(instruction.getSource(2).getType(), WIDTH_1);
     load(SCRATCH_A, instruction.getSource(0), EXTEND_ZERO);
     load(SCRATCH_C, instruction.getSource(1), EXTEND_ZERO);
     load(SCRATCH_D, instruction.getSource(2), EXTEND_ZERO);
     line("and rdx, 1");
-    line("add rax, rcx");
-    line("add rax, rdx");
+    line(isSubtract ? "sub rax, rcx" : "add rax, rcx");
+    line(isSubtract ? "sub rax, rdx" : "add rax, rdx");
     store(destination, SCRATCH_A);
 }
 
