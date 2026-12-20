@@ -1469,20 +1469,45 @@ const X87ValueRow gValueRows[] = {
       VALUE_MF, 0, 0, 0, 0, 0, 0 },
 };
 
-// The lines of a corpus, read from the directory of this file (tests/)
-bool readCorpusLines(const char* relative, cList<cString>& lines)
+// Open a corpus file of tests/. The directory of this file comes first: CMake
+// compiles with absolute paths. Autotools compiles in tests/ with a bare file
+// name, so the corpus is then looked up from the working directory: the root
+// of the repository ("tests/"), then tests/ itself.
+FILE* openCorpusFile(const char* relative)
 {
     char path[512];
     const char* file = __FILE__;
     const char* slash = strrchr(file, '/');
-    if (slash == NULL)
-        return false;
-    const size_t directory = (size_t)(slash - file) + 1;
-    if (directory + strlen(relative) + 1 > sizeof(path))
-        return false;
-    memcpy(path, file, directory);
-    strcpy(path + directory, relative);
-    FILE* f = fopen(path, "r");
+    if (slash != NULL)
+    {
+        const size_t directory = (size_t)(slash - file) + 1;
+        if (directory + strlen(relative) + 1 <= sizeof(path))
+        {
+            memcpy(path, file, directory);
+            strcpy(path + directory, relative);
+            FILE* f = fopen(path, "r");
+            if (f != NULL)
+                return f;
+        }
+    }
+    static const char* const prefixes[] = { "tests/", "" };
+    for (uint i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
+    {
+        if (strlen(prefixes[i]) + strlen(relative) + 1 > sizeof(path))
+            continue;
+        strcpy(path, prefixes[i]);
+        strcat(path, relative);
+        FILE* f = fopen(path, "r");
+        if (f != NULL)
+            return f;
+    }
+    return NULL;
+}
+
+// The lines of a corpus file of tests/
+bool readCorpusLines(const char* relative, cList<cString>& lines)
+{
+    FILE* f = openCorpusFile(relative);
     if (f == NULL)
         return false;
     char buffer[1024];
