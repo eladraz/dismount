@@ -153,6 +153,9 @@ RiscvArchitecture::RiscvArchitecture(
     addRegister(m_registers, "ssp", FILE_CONTROL, xlen);
     addRegister(m_registers, "elp", FILE_CONTROL, 1);
 
+    // The value loaded by the lr of the reservation
+    addRegister(m_registers, "reservation_value", FILE_CONTROL, xlen);
+
     ASSERT(m_registers.getSize() == RISCV_REGISTERS_COUNT);
 }
 

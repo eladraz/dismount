@@ -328,9 +328,13 @@ extern const RiscvSemanticEntry gRiscvPrivilegedSemanticTable[];
  *     the behaviors which differ from the IA-32 and ARM ones are flags of
  *     FloatEnvironment (ArchitectureDescription.h), as the ARM lifter added
  *     its own.
- *   - lr / sc use the reservation registers of RiscvArchitecture (an sc
- *     writes 0 on success and 1 on a failure); the amos are OP_ATOMIC_RMW /
- *     OP_ATOMIC_COMPARE_EXCHANGE with the ordering of aq / rl.
+ *   - lr records the address, the size and the loaded value in the
+ *     reservation registers of RiscvArchitecture. sc is an
+ *     OP_ATOMIC_COMPARE_EXCHANGE against the recorded value, taken only when
+ *     the address and the size match the lr: it stores when memory still holds
+ *     the loaded value (ABA is not seen), writes 0 on success and 1 on a
+ *     failure, and ends the reservation either way. The amos are
+ *     OP_ATOMIC_RMW / OP_ATOMIC_COMPARE_EXCHANGE with the ordering of aq / rl.
  *   - jal / jalr: a call when rd is ra or t0, a return for jalr x0 of ra /
  *     t0 (the hints of the specification). The target of jalr has bit 0
  *     cleared. A misaligned target (bit 1 without a compressed feature) is

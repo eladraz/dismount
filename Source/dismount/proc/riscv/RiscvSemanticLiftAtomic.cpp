@@ -6,8 +6,9 @@
  * The lifters of the atomic instructions: Zalrsc (lr, sc), Zaamo (the amos),
  * Zabha (the byte and halfword amos) and Zacas (amocas), see
  * RiscvSemanticInternal.h. The reservation is modeled by the registers
- * RISCV_REG_RESERVATION_ADDRESS and RISCV_REG_RESERVATION_SIZE (the size is 0
- * when there is none), as the exclusive monitor of ARM.
+ * RISCV_REG_RESERVATION_ADDRESS, RISCV_REG_RESERVATION_SIZE (0 when there is
+ * none) and RISCV_REG_RESERVATION_VALUE (the value the lr loaded). An sc is a
+ * compare and swap of the loaded value, so it fails when memory changed.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -97,10 +98,13 @@ void liftLoadReserved(RiscvLiftContext& context)
     checkAlignment(context, address, bits / 8);
     SemanticOperand value = makeLoad(context, address, type,
                                      getAtomicOrder(context));
-    // The reservation
+    // The reservation: the address, the size and the loaded value. A later
+    // sc stores only when memory still holds this value
     context.move(context.getRegister(RISCV_REG_RESERVATION_ADDRESS), address);
     context.move(context.getRegister(RISCV_REG_RESERVATION_SIZE),
                  makeConstant(context, bits / 8, context.getNativeType()));
+    context.move(context.getRegister(RISCV_REG_RESERVATION_VALUE),
+                 makeZeroExtend(context, value, context.getXlen()));
     context.writeSignExtended(0, value);
 }
 
@@ -115,18 +119,32 @@ void liftStoreConditional(RiscvLiftContext& context)
     // The access is checked whether the sc succeeds or not
     makeLoad(context, address, type, Op::ORDER_RELAXED);
 
-    SemanticOperand isReserved = makeCompare(context, Op::COND_EQUAL, native,
-            context.getRegister(RISCV_REG_RESERVATION_SIZE),
-            makeConstant(context, bits / 8, native));
-    SemanticOperand isSame = makeCompare(context, Op::COND_EQUAL, native,
-            context.getRegister(RISCV_REG_RESERVATION_ADDRESS), address);
-    SemanticOperand isPassed = context.emit(Op::OP_AND, integerType(1),
-                                            isReserved, isSame);
+    // The reservation must cover this access: the address and the size of
+    // the lr (an sc of the other size fails, as the specification allows)
+    SemanticOperand isReserved = context.emit(Op::OP_AND, integerType(1),
+            makeCompare(context, Op::COND_EQUAL, native,
+                        context.getRegister(RISCV_REG_RESERVATION_SIZE),
+                        makeConstant(context, bits / 8, native)),
+            makeCompare(context, Op::COND_EQUAL, native,
+                        context.getRegister(RISCV_REG_RESERVATION_ADDRESS),
+                        address));
     SemanticOperand failLabel = context.newLabel();
     SemanticOperand endLabel = context.newLabel();
-    context.branchIf(context.emit(Op::OP_XOR, integerType(1), isPassed,
+    context.branchIf(context.emit(Op::OP_XOR, integerType(1), isReserved,
                         makeConstant(context, 1, integerType(1))), failLabel);
-    makeStore(context, address, value, getAtomicOrder(context));
+
+    // The store is a compare and swap: it takes place only when memory still
+    // holds the loaded value (the ABA problem is accepted, as in QEMU)
+    SemanticOperand expected = makeTruncate(context,
+            context.getRegister(RISCV_REG_RESERVATION_VALUE), bits);
+    SemanticOperand previous = context.newTemporary(type);
+    SemanticInstruction exchange(Op::OP_ATOMIC_COMPARE_EXCHANGE, type,
+                                 previous, address, expected, value);
+    exchange.setAttributes(SemanticInstruction::ATTRIBUTE_MAY_FAULT);
+    exchange.setMemoryOrder(getAtomicOrder(context));
+    context.emit(exchange);
+    context.branchIf(makeCompare(context, Op::COND_NOT_EQUAL, type,
+                                 previous, expected), failLabel);
     context.write(0, makeConstant(context, 0, native));
     context.branch(endLabel);
     context.placeLabel(failLabel);

@@ -221,6 +221,8 @@ public:
               RISCV_REG_RESERVATION_ADDRESS);
         check("reservation_size", find(arch, "reservation_size"),
               RISCV_REG_RESERVATION_SIZE);
+        check("reservation_value", find(arch, "reservation_value"),
+              RISCV_REG_RESERVATION_VALUE);
 
         // Supported operations
         RISCV_ASSERT(arch.isSupported(SemanticOperation::OP_ADD,

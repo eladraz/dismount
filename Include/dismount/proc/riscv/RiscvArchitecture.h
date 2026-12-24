@@ -76,6 +76,10 @@ enum {
     // The control flow integrity state
     RISCV_REG_SSP,
     RISCV_REG_ELP,
+    // The value that the lr loaded (zero extended to XLEN): the sc is a
+    // compare and swap against it. Appended, so the other slots keep their
+    // place in the guest state
+    RISCV_REG_RESERVATION_VALUE,
     // The number of registers. Must be last
     RISCV_REGISTERS_COUNT
 };

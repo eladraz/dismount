@@ -58,13 +58,13 @@
 [qemu,rv_dir_atomic,rv64_dir_atomic,rv32_dir_atomic] ^amo\w+\.h|^amocas # QEMU: a misaligned amo*.h or amocas inside a 16 byte region faults (Spike completes it, as Zama16b says)
 
 # lr / sc: what invalidates a reservation is the implementation's choice beyond the aligned address of the
-# pair. dismount keeps the reservation until an sc (of the size of the lr and the address of the lr) or a
-# new lr; QEMU makes the sc fail when a store of the same hart changed the value in between (it implements
-# sc as a compare and swap with the value the lr loaded), Spike makes an sc of the other size (lr.w; sc.d
-# or lr.d; sc.w) at the same address succeed. The specification allows both. Evidence: run_semantics.py
-# --cross qemu,spike --file rv64_dir_atomic: lr.w a0, (a1) ; sc.d a3, a2, (a1): x13 = 1 on QEMU, 0 on
-# Spike; lr.d a0, (a1) ; sw a2, 0(a1) ; sc.d a3, a2, (a1): the same.
-[qemu,rv_dir_atomic,rv64_dir_atomic] ^lr\.[wd] .*; (sw|amo\w+\.[wd]) .*; sc # QEMU: an sc fails after a store or an AMO of the same hart changed the loaded value (dismount, like Spike, keeps the reservation)
+# pair. dismount's sc is a compare and swap with the value the lr loaded (RISCV_REG_RESERVATION_VALUE): it
+# fails when memory no longer holds that value, as QEMU does (an ABA change succeeds), and it fails for an
+# sc of the other size. Spike keeps the reservation through a store of the same hart and makes an sc of the
+# other size (lr.w; sc.d or lr.d; sc.w) at the same address succeed. The specification allows both.
+# Evidence: run_semantics.py --cross qemu,spike --file rv64_dir_atomic: lr.w a0, (a1) ; sc.d a3, a2, (a1):
+# x13 = 1 on QEMU, 0 on Spike; lr.d a0, (a1) ; sw a2, 0(a1) ; sc.d a3, a2, (a1): 1 on QEMU and dismount, 0 on Spike.
+[spike,rv_dir_atomic,rv64_dir_atomic] ^lr\.[wd] .*; (sw|amo\w+\.[wd]) .*; sc # Spike: an sc succeeds after a store or an AMO of the same hart changed the loaded value (dismount, like QEMU, fails it)
 [qemu,spike,rv_dir_atomic,rv64_dir_atomic] ^lr\.w .*; sc\.d|^lr\.d .*; sc\.w # QEMU and Spike: an sc of the other size than the lr is decided by the value (QEMU: the compare and swap of the sc against the loaded value) or succeeds (Spike); dismount makes it fail
 
 # vsetvli / vsetvl with rd = rs1 = x0 keeps vl: when the new vtype changes VLMAX the behavior is "reserved" in
