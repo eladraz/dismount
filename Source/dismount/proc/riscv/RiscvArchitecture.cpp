@@ -111,7 +111,8 @@ RiscvArchitecture::RiscvArchitecture(
                     bool isControlFlowIntegrity) :
     m_type(type),
     m_vectorBits(vectorBits),
-    m_isControlFlowIntegrity(isControlFlowIntegrity)
+    m_isControlFlowIntegrity(isControlFlowIntegrity),
+    m_isModuleRelative(false)
 {
     // VLEN is a power of 2, between 128 and the widest value of the
     // interpreter
@@ -177,6 +178,16 @@ uint RiscvArchitecture::getVectorBits() const
 bool RiscvArchitecture::isControlFlowIntegrity() const
 {
     return m_isControlFlowIntegrity;
+}
+
+void RiscvArchitecture::setModuleRelative(bool isModuleRelative)
+{
+    m_isModuleRelative = isModuleRelative;
+}
+
+bool RiscvArchitecture::isModuleRelative() const
+{
+    return m_isModuleRelative;
 }
 
 OpcodeSubsystems::DisassemblerType RiscvArchitecture::getType() const

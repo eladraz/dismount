@@ -152,8 +152,12 @@ cString formatOperand(const SemanticOperand& operand,
     case SemanticOperand::KIND_TEMPORARY:
         return cString("t") + cString((int64)operand.getIndex());
     case SemanticOperand::KIND_IMMEDIATE:
+        if (operand.isModuleRelative())
+            return cString((int64)operand.getValue()) + cString("@rel");
         return cString((int64)operand.getValue());
     case SemanticOperand::KIND_GUEST_ADDRESS:
+        if (operand.isModuleRelative())
+            return formatHex((uint64)operand.getValue()) + cString("@rel");
         return formatHex((uint64)operand.getValue());
     case SemanticOperand::KIND_LABEL:
         return cString("L") + cString((int64)operand.getIndex());

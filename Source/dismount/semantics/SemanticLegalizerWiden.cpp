@@ -195,7 +195,8 @@ SemanticOperand WidenBlock::carried(const SemanticOperand& operand) const
     case SemanticOperand::KIND_IMMEDIATE:
         return SemanticOperand::immediate(
                 (int64)((uint64)operand.getValue() &
-                        maskOf(operand.getType().getTotalBits())), type);
+                        maskOf(operand.getType().getTotalBits())), type,
+                operand.getFlags());
     default:
         refuseRegister(operand);
     }

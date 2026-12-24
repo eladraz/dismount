@@ -172,9 +172,16 @@ void liftJalr(RiscvLiftContext& context)
         target = context.emit(Op::OP_ADD, type, context.read(1, type),
                               context.read(2, type));
     }
-    // The target has bit 0 cleared, and is computed before rd is written
-    target = context.emit(Op::OP_AND, type, target,
-                          makeConstant(context, -2, type));
+    // The target has bit 0 cleared, and is computed before rd is written.
+    // A MODULE_RELATIVE target is cleared here: the base of a module is even
+    // (it is page aligned), so bit 0 of the offset is bit 0 of the address
+    if (target.isModuleRelative())
+        target = SemanticOperand::immediate(
+                    target.getValue() & ~(int64)1, type,
+                    SemanticOperand::MODULE_RELATIVE);
+    else
+        target = context.emit(Op::OP_AND, type, target,
+                              makeConstant(context, -2, type));
     if (rd != RISCV_REG_X0)
         context.write(0, context.getNextAddress());
     const bool isReturn = (rd == RISCV_REG_X0) && isLinkRegister(base) &&

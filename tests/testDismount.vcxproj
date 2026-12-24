@@ -176,6 +176,7 @@
     <ClCompile Include="TestArmArchitecture.cpp" />
     <ClCompile Include="TestRiscvArchitecture.cpp" />
     <ClCompile Include="TestRiscvSemantics.cpp" />
+    <ClCompile Include="TestRiscvModuleRelative.cpp" />
     <ClCompile Include="TestRiscvSemanticsVector.cpp" />
     <ClCompile Include="TestSemanticPrinter.cpp" />
     <ClCompile Include="TestSemanticLowering.cpp" />

@@ -255,6 +255,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestArmArchitecture.cpp
 		tests/TestRiscvArchitecture.cpp
 		tests/TestRiscvSemantics.cpp
+		tests/TestRiscvModuleRelative.cpp
 		tests/TestRiscvSemanticsVector.cpp
 		tests/TestSemanticPrinter.cpp
 		tests/TestSemanticLowering.cpp

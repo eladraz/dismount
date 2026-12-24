@@ -134,6 +134,19 @@ bool RiscvLiftContext::isControlFlowIntegrity() const
     return architecture->isControlFlowIntegrity();
 }
 
+bool RiscvLiftContext::isModuleRelative() const
+{
+    const RiscvArchitecture* architecture =
+            static_cast<const RiscvArchitecture*>(m_architecture.getPointer());
+    return architecture->isModuleRelative();
+}
+
+uint8 RiscvLiftContext::getAddressFlags() const
+{
+    return isModuleRelative() ? SemanticOperand::MODULE_RELATIVE :
+                                SemanticOperand::NO_FLAGS;
+}
+
 uint RiscvLiftContext::getOperandsCount() const
 {
     return m_resolved->getOperandsCount();
@@ -166,7 +179,7 @@ SemanticOperand RiscvLiftContext::getCurrentAddress() const
 {
     return SemanticOperand::guestAddress(
                     m_instruction.getAddress() & lowMask(getXlen()),
-                    getNativeType());
+                    getNativeType(), getAddressFlags());
 }
 
 SemanticOperand RiscvLiftContext::getNextAddress() const
@@ -174,7 +187,33 @@ SemanticOperand RiscvLiftContext::getNextAddress() const
     return SemanticOperand::guestAddress(
                     (m_instruction.getAddress() + getSize()) &
                         lowMask(getXlen()),
-                    getNativeType());
+                    getNativeType(), getAddressFlags());
+}
+
+SemanticOperand RiscvLiftContext::readRegister(uint registerId) const
+{
+    SemanticOperand known = getRegister(registerId);
+    if (!isModuleRelative())
+        return known;
+    // The last write of the register in this block. The block is straight
+    // line code up to its branch (see SemanticLifter)
+    const cList<SemanticInstruction>& instructions =
+                                            m_block.getInstructions();
+    for (cList<SemanticInstruction>::iterator i = instructions.begin();
+         i != instructions.end(); i++)
+    {
+        const SemanticOperand& destination = (*i).getDestination();
+        if ((destination.getKind() != SemanticOperand::KIND_REGISTER) ||
+            (destination.getIndex() != registerId))
+            continue;
+        // A write which is not a move of a MODULE_RELATIVE constant forgets
+        // the value
+        known = getRegister(registerId);
+        if (((*i).getOperation() == Op::OP_MOVE) &&
+            (*i).getSource(0).isModuleRelative())
+            known = (*i).getSource(0);
+    }
+    return known;
 }
 
 uint RiscvLiftContext::getRoundingMode(uint index) const
@@ -262,6 +301,15 @@ SemanticOperand RiscvLiftContext::emit(SemanticOperation::Operation operation,
                                        const SemanticOperand& source1,
                                        const SemanticOperand& source2)
 {
+    // A MODULE_RELATIVE constant folds with a constant (see
+    // SemanticOperand::foldConstants). Absolute constants are not folded here
+    if (!source2.isValid())
+    {
+        SemanticOperand folded;
+        if (SemanticOperand::foldConstants(operation, type, source0, source1,
+                                           folded))
+            return folded;
+    }
     SemanticOperand result = m_block.newTemporary(type);
     m_block.append(SemanticInstruction(operation, type, result,
                                        source0, source1, source2));
@@ -362,7 +410,7 @@ SemanticOperand RiscvLiftContext::read(uint index, const SemanticType& type)
         if (operand.m_register == RISCV_REG_X0)
             value = getImmediate(0, getNativeType());
         else
-            value = getRegister(operand.m_register);
+            value = readRegister(operand.m_register);
         // The integer registers are read as the size of the type
         const uint bits = type.getTotalBits();
         const uint registerBits = value.getType().getTotalBits();
@@ -392,7 +440,8 @@ SemanticOperand RiscvLiftContext::read(uint index, const SemanticType& type)
     }
     case RiscvDecodedOperand::KIND_BRANCH_TARGET:
         return SemanticOperand::guestAddress(
-                    (uint64)operand.m_immediate & lowMask(getXlen()), type);
+                    (uint64)operand.m_immediate & lowMask(getXlen()), type,
+                    getAddressFlags());
     case RiscvDecodedOperand::KIND_MEMORY:
         return load(getAddress(index), type);
     case RiscvDecodedOperand::KIND_CSR:
@@ -417,7 +466,7 @@ SemanticOperand RiscvLiftContext::read(uint index)
     {
         if (operand.m_register == RISCV_REG_X0)
             return getImmediate(0, getNativeType());
-        return getRegister(operand.m_register);
+        return readRegister(operand.m_register);
     }
     return read(index, getNativeType());
 }
@@ -538,7 +587,7 @@ SemanticOperand RiscvLiftContext::getAddress(uint index)
         address = getImmediate(operand.m_hasOffset ? operand.m_offset : 0, type);
     } else
     {
-        address = getRegister(operand.m_base);
+        address = readRegister(operand.m_base);
         if (operand.m_hasOffset && (operand.m_offset != 0))
             address = emit(Op::OP_ADD, type, address,
                            getImmediate(operand.m_offset, type));

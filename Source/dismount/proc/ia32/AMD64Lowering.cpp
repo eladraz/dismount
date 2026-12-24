@@ -1312,6 +1312,15 @@ void BlockLowering::lower()
         m_typeBits = instruction.getType().getTotalBits();
         if (m_operation != SemanticOperation::OP_NOP)
             endsTheBlock = false;
+        // A position independent constant (SemanticOperand::MODULE_RELATIVE)
+        // is not lowered yet: its base is only known at run time. Refuse it
+        // rather than use the offset as an absolute address
+        for (uint source = 0; source < SemanticInstruction::MAX_SOURCES; source++)
+        {
+            if (instruction.getSource(source).isModuleRelative())
+                failText("MODULE_RELATIVE constant operand: the AMD64 lowering "
+                         "has no position independent form yet");
+        }
 
         // The 80 bit values of the x87 first (AMD64LoweringX87.cpp), then the
         // wide values and the bit moves: they own the 128 bit moves

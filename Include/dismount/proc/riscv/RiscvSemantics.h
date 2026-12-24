@@ -120,6 +120,11 @@ public:
     // Return true if the description models Zicfilp and Zicfiss as enabled
     // (RiscvArchitecture::isControlFlowIntegrity())
     bool isControlFlowIntegrity() const;
+    // Return true if the code is position independent: the code addresses
+    // are SemanticOperand::MODULE_RELATIVE (RiscvArchitecture::setModuleRelative)
+    bool isModuleRelative() const;
+    // Return the flags of a code address: MODULE_RELATIVE or NO_FLAGS
+    uint8 getAddressFlags() const;
 
     /*
      * The semantic entry the instruction is lifted by (set by the lifter
@@ -167,6 +172,17 @@ public:
 
     // Return a register operand (its type is the register's size)
     SemanticOperand getRegister(uint registerId) const;
+    /*
+     * Return the value of an integer register for a read. Without
+     * isModuleRelative() it is getRegister(). Otherwise, when the last
+     * instruction of the block that writes the register wrote a
+     * MODULE_RELATIVE constant (auipc, a link, a folded lla), that constant
+     * is returned, so the folds of the IR see it (auipc + addi, auipc + ld,
+     * auipc + jalr). The register is still written by the IR, so the
+     * semantics are the same. Absolute constants are not propagated: the IR
+     * of absolute code doesn't change
+     */
+    SemanticOperand readRegister(uint registerId) const;
     // Return an immediate
     SemanticOperand getImmediate(int64 value, const SemanticType& type) const;
     // Return the address of the instruction / of the next instruction

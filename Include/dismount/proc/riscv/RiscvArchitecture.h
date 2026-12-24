@@ -146,6 +146,19 @@ public:
     // Return true if Zicfilp and Zicfiss are enabled, see the constructor
     bool isControlFlowIntegrity() const;
 
+    /*
+     * The position independent mode (an ET_DYN module). When
+     * it is on, the lifter marks the code addresses of the module as
+     * SemanticOperand::MODULE_RELATIVE: the constants of auipc and of the
+     * links of jal and jalr, the branch targets and the pcs at the exits,
+     * and the values folded from them (see RiscvLiftContext). The values are
+     * offsets in the link address space of the module. The default is off:
+     * the absolute addresses of an ET_EXEC or a PE guest, and the IR of
+     * every non position independent lifting, are unchanged.
+     */
+    void setModuleRelative(bool isModuleRelative);
+    bool isModuleRelative() const;
+
     // See ArchitectureDescription
     virtual OpcodeSubsystems::DisassemblerType getType() const;
     virtual uint getAddressBits() const;
@@ -175,6 +188,8 @@ private:
     uint m_vectorBits;
     // See the constructor
     bool m_isControlFlowIntegrity;
+    // See setModuleRelative()
+    bool m_isModuleRelative;
     // The registers, indexed by the riscvdis::RISCV_REG_* ids. Built by the
     // constructor, since the sizes of x and v depend on XLEN and VLEN. The
     // names are static strings
