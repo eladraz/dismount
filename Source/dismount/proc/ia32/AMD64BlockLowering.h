@@ -59,7 +59,9 @@ public:
                   const SemanticBlock& block,
                   const SemanticRegisterMap& registerMap,
                   AssemblerInterface& assembler,
-                  bool allowLocalLabels);
+                  bool allowLocalLabels,
+                  const cString& moduleBaseSymbol,
+                  bool isModuleRelative);
 
     // Lower the block
     void lower();
@@ -105,7 +107,20 @@ private:
     // Return the text of a constant read as the signed value of 'bits'
     cString getImmediate(const SemanticOperand& operand, uint bits) const;
     // Return true if the constant can be the immediate of a 'bits' operation
+    // (a MODULE_RELATIVE constant never is: its value is an offset)
     bool isImmediate(const SemanticOperand& operand, uint bits) const;
+    // Write the value of a MODULE_RELATIVE constant (64 bits) into the 64 bit
+    // scratch register: 'mov reg, offset' then 'add reg, qword [rip + base]'
+    void loadModuleRelative(Scratch scratch, const SemanticOperand& operand);
+    // Extend the low 'bits' of the 64 bit register of 'scratch' in place (the
+    // extension of a narrow MODULE_RELATIVE value, as a load of that width)
+    void extendLowBits(Scratch scratch, uint bits, Extension extension);
+    // Write 'mnemonic reg, qword [rip + base]' and its dependency on the base
+    // symbol (the disp32 is the last four bytes of the instruction)
+    void lineModuleBase(const char* mnemonic, const char* reg);
+    // Write 'mov rax, <guest address>' for a program counter: the address, or
+    // the module base plus the address in a position independent block
+    void loadProgramCounter(uint64 address);
 
     // The wide values (AMD64LoweringWide.cpp). A wide value is a slot of its
     // size: 8 to 64 bits, or 128 bits (a vector or a 128 bit integer), the
@@ -216,6 +231,10 @@ private:
     cString m_base;
     // Local labels are allowed (lowerBlock())
     bool m_allowLocalLabels;
+    // The symbol of the module base slot (AMD64Lowering::setModuleBaseSymbol)
+    cString m_moduleBaseSymbol;
+    // The block is position independent (AMD64Lowering::setModuleRelative)
+    bool m_isModuleRelative;
     // The labels defined by the code
     cList<AMD64Lowering::LabelDefinition> m_guestLabels;
     cList<AMD64Lowering::LabelDefinition> m_localLabels;

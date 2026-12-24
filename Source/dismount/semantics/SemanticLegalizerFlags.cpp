@@ -17,6 +17,15 @@
 
 namespace {
 
+// Return true if the operand is an immediate whose value is the value it
+// stands for. A MODULE_RELATIVE constant is an offset (its base is unknown),
+// so the folds of this file, which read its value, don't apply to it
+bool isPlainImmediate(const SemanticOperand& operand)
+{
+    return (operand.getKind() == SemanticOperand::KIND_IMMEDIATE) &&
+           !operand.isModuleRelative();
+}
+
 // Throw the error of an illegal block: 'text' names the operation and the
 // guest address which can't be legalized
 void legalizeFail(const char* text)
@@ -47,8 +56,8 @@ bool sameLocation(const SemanticOperand& x, const SemanticOperand& y)
 // the same immediate, of the same width
 bool sameOperand(const SemanticOperand& x, const SemanticOperand& y)
 {
-    if ((x.getKind() == SemanticOperand::KIND_IMMEDIATE) &&
-        (y.getKind() == SemanticOperand::KIND_IMMEDIATE))
+    if ((isPlainImmediate(x)) &&
+        (isPlainImmediate(y)))
     {
         return (x.getValue() == y.getValue()) &&
                (x.getType().getTotalBits() == y.getType().getTotalBits());
@@ -218,14 +227,14 @@ bool sameValueRead(const RecentInstructions& recent,
                    const SemanticOperand& s, uint ds)
 {
     // Constants and temporaries are values: the same one is the same value
-    if ((u.getKind() == SemanticOperand::KIND_IMMEDIATE) ||
-        (s.getKind() == SemanticOperand::KIND_IMMEDIATE) ||
+    if ((isPlainImmediate(u)) ||
+        (isPlainImmediate(s)) ||
         (u.getKind() == SemanticOperand::KIND_TEMPORARY))
     {
         if (sameOperand(u, s))
             return true;
-        if ((u.getKind() == SemanticOperand::KIND_IMMEDIATE) ||
-            (s.getKind() == SemanticOperand::KIND_IMMEDIATE))
+        if ((isPlainImmediate(u)) ||
+            (isPlainImmediate(s)))
             return false;
     }
     SemanticOperand registerU;
@@ -409,7 +418,7 @@ SemanticOperand FlagRewrite::bit(bool value)
 
 SemanticOperand FlagRewrite::not1(const SemanticOperand& x)
 {
-    if (x.getKind() == SemanticOperand::KIND_IMMEDIATE)
+    if (isPlainImmediate(x))
         return bit(x.getValue() == 0);
     return emit(SemanticOperation::OP_NOT, SemanticType::integer(1), x);
 }
@@ -417,9 +426,9 @@ SemanticOperand FlagRewrite::not1(const SemanticOperand& x)
 SemanticOperand FlagRewrite::and1(const SemanticOperand& x,
                                   const SemanticOperand& y)
 {
-    if (x.getKind() == SemanticOperand::KIND_IMMEDIATE)
+    if (isPlainImmediate(x))
         return (x.getValue() != 0) ? y : bit(false);
-    if (y.getKind() == SemanticOperand::KIND_IMMEDIATE)
+    if (isPlainImmediate(y))
         return (y.getValue() != 0) ? x : bit(false);
     return emit(SemanticOperation::OP_AND, SemanticType::integer(1), x, y);
 }
@@ -427,9 +436,9 @@ SemanticOperand FlagRewrite::and1(const SemanticOperand& x,
 SemanticOperand FlagRewrite::or1(const SemanticOperand& x,
                                  const SemanticOperand& y)
 {
-    if (x.getKind() == SemanticOperand::KIND_IMMEDIATE)
+    if (isPlainImmediate(x))
         return (x.getValue() != 0) ? bit(true) : y;
-    if (y.getKind() == SemanticOperand::KIND_IMMEDIATE)
+    if (isPlainImmediate(y))
         return (y.getValue() != 0) ? bit(true) : x;
     return emit(SemanticOperation::OP_OR, SemanticType::integer(1), x, y);
 }
@@ -437,9 +446,9 @@ SemanticOperand FlagRewrite::or1(const SemanticOperand& x,
 SemanticOperand FlagRewrite::xor1(const SemanticOperand& x,
                                   const SemanticOperand& y)
 {
-    if (x.getKind() == SemanticOperand::KIND_IMMEDIATE)
+    if (isPlainImmediate(x))
         return (x.getValue() != 0) ? not1(y) : y;
-    if (y.getKind() == SemanticOperand::KIND_IMMEDIATE)
+    if (isPlainImmediate(y))
         return (y.getValue() != 0) ? not1(x) : x;
     return emit(SemanticOperation::OP_XOR, SemanticType::integer(1), x, y);
 }
@@ -551,7 +560,7 @@ bool FlagRewrite::isFusionValue(const SemanticOperand& operand,
 {
     if (operand.getType().getTotalBits() != bits)
         return false;
-    if (operand.getKind() == SemanticOperand::KIND_IMMEDIATE)
+    if (isPlainImmediate(operand))
         return true;
     if (operand.getKind() == SemanticOperand::KIND_TEMPORARY)
         return true;
@@ -1070,14 +1079,14 @@ void FlagRewrite::detectSubtraction(const SemanticOperand& a,
         return;
     const SemanticOperand x = subtract->getSource(0);
     const SemanticOperand y = subtract->getSource(1);
-    if ((x.getKind() == SemanticOperand::KIND_IMMEDIATE) ||
+    if ((isPlainImmediate(x)) ||
         !isFusionValue(y, bits) || !sameValueRead(recent, x, subtractAt, a, 0))
         return;
 
-    if (b.getKind() == SemanticOperand::KIND_IMMEDIATE)
+    if (isPlainImmediate(b))
     {
         // An inverted constant: b is ~y on 'bits' bits
-        if (y.getKind() != SemanticOperand::KIND_IMMEDIATE)
+        if (!isPlainImmediate(y))
             return;
         const uint64 mask = (bits >= 64) ? ~0ull : ((1ull << bits) - 1);
         if ((((uint64)b.getValue() ^ (uint64)y.getValue()) & mask) != mask)
@@ -1132,7 +1141,7 @@ void FlagRewrite::detectFusion(const SemanticInstruction& instruction,
     const SemanticOperand b = instruction.getSource(1);
     const SemanticOperand r = instruction.getSource(2);
     if ((bits < 1) || (bits > 64) || !isFusionValue(a, bits) ||
-        !isFusionValue(r, bits) || (r.getKind() == SemanticOperand::KIND_IMMEDIATE))
+        !isFusionValue(r, bits) || (isPlainImmediate(r)))
         return;
 
     if (recipe == SemanticOperation::FLAGS_LOGIC)
@@ -1251,7 +1260,7 @@ void FlagRewrite::rewriteSetFlags(const SemanticInstruction& instruction)
         {
             // value when the condition holds, the false flag otherwise
             const bool falseBit = (falseFlags & flag) != 0;
-            if (isTrue.getKind() == SemanticOperand::KIND_IMMEDIATE)
+            if (isPlainImmediate(isTrue))
             {
                 if (isTrue.getValue() == 0)
                     value = bit(falseBit);

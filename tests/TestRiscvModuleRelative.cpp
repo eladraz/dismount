@@ -6,8 +6,9 @@
  * the flag of auipc, of the links of jal and jalr and of the branch targets;
  * the folds of auipc + addi (lla), of
  * auipc + ld and of auipc + jalr (call); the rules of
- * SemanticOperand::foldConstants; the refusal of a flagged constant by the
- * AMD64 lowering; and the unchanged IR of the absolute mode.
+ * SemanticOperand::foldConstants; the value form of a flagged constant in the
+ * AMD64 lowering (the base slot), the refusal of an operation without that
+ * form; and the unchanged IR of the absolute mode.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -45,6 +46,8 @@ const uint32 ADDI_A0_A0_16 = 0x01050513;  // addi a0, a0, 16
 const uint32 ADDI_A0_A0_2 = 0x00250513;   // addi a0, a0, 2
 const uint32 LUI_A0_1 = 0x00001537;       // lui a0, 0x1
 const uint32 LD_A1_8_A0 = 0x00853583;     // ld a1, 8(a0)
+const uint32 ANDI_A0_A0_M16 = 0xFF057513; // andi a0, a0, -16
+const uint32 MUL_A1_A0_A2 = 0x02c505b3;    // mul a1, a0, a2
 const uint32 AUIPC_RA_1 = 0x00001097;     // auipc ra, 0x1
 const uint32 JALR_RA_32_RA = 0x020080e7;  // jalr ra, 32(ra)
 const uint32 JAL_RA_16 = 0x010000ef;      // jal ra, 16
@@ -393,9 +396,11 @@ public:
         TESTS_ASSERT(!SemanticOperand::temporary(0, t64).isModuleRelative());
     }
 
-    // The AMD64 lowering refuses a flagged constant, and lowers the absolute
-    // form of the same code
-    void testLoweringRefuses()
+    // The AMD64 lowering of a flagged constant: the lla value is lowered in the
+    // value form, which reads the module base through one rip relative
+    // dependency on the base slot; an AND of a flagged constant has no such
+    // form and is refused by name; the absolute form lowers as before
+    void testLoweringForms()
     {
         const uint32 words[] = { AUIPC_A0_2, ADDI_A0_A0_16 };
         ArchitectureDescriptionPtr host(
@@ -408,13 +413,78 @@ public:
         TESTS_ASSERT(liftWords(words, 2, true, pic, picArchitecture));
         SemanticLegalizer picLegalizer(picArchitecture, host);
         picLegalizer.expandSubRegisters(pic);
+        AMD64Lowering lowering;
+        TESTS_ASSERT(lowering.getModuleBaseSymbol() == cString("dismount_module_base"));
+        AMD64Lowering::LoweredBlock lowered;
+        lowering.lowerBlock(pic, map, lowered);
+        TESTS_ASSERT(lowered.m_code.getSize() > 0);
+        uint slots = 0;
+        for (cList<AMD64Lowering::LabelDependency>::iterator d =
+                lowered.m_dependencies.begin(); d != lowered.m_dependencies.end(); d++)
+        {
+            if ((*d).m_name != cString("dismount_module_base"))
+                continue;
+            slots++;
+            TESTS_ASSERT((*d).m_size == 4);
+            TESTS_ASSERT((*d).m_kind == BinaryDependencies::DEP_RELATIVE);
+            TESTS_ASSERT((*d).m_offset + 4 <= lowered.m_code.getSize());
+        }
+        // The auipc writes its value, then the addi writes the folded value:
+        // each flagged move reads the base slot once
+        TESTS_ASSERT(slots >= 1);
+
+        // The absolute form of the same words has no base slot
+        SemanticBlock absolute(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        ArchitectureDescriptionPtr absArchitecture;
+        TESTS_ASSERT(liftWords(words, 2, false, absolute, absArchitecture));
+        SemanticLegalizer absLegalizer(absArchitecture, host);
+        absLegalizer.expandSubRegisters(absolute);
+        AMD64Lowering absoluteLowering;
+        AMD64Lowering::LoweredBlock absoluteLowered;
+        absoluteLowering.lowerBlock(absolute, map, absoluteLowered);
+        TESTS_ASSERT(absoluteLowered.m_code.getSize() > 0);
+        // (its only dependency is the fall-through label, no base slot)
+        for (cList<AMD64Lowering::LabelDependency>::iterator d =
+                absoluteLowered.m_dependencies.begin();
+             d != absoluteLowered.m_dependencies.end(); d++)
+            TESTS_ASSERT((*d).m_name != cString("dismount_module_base"));
+
+        // An AND of a flagged constant is lowered in the value form: the base
+        // is read into the scratch register before the operation
+        const uint32 andWords[] = { AUIPC_A0_2, ANDI_A0_A0_M16 };
+        SemanticBlock anded(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        ArchitectureDescriptionPtr andedArchitecture;
+        TESTS_ASSERT(liftWords(andWords, 2, true, anded, andedArchitecture));
+        SemanticLegalizer andedLegalizer(andedArchitecture, host);
+        andedLegalizer.expandSubRegisters(anded);
+        AMD64Lowering andedLowering;
+        AMD64Lowering::LoweredBlock andedLowered;
+        andedLowering.lowerBlock(anded, map, andedLowered);
+        TESTS_ASSERT(andedLowered.m_code.getSize() > 0);
+        uint andedSlots = 0;
+        for (cList<AMD64Lowering::LabelDependency>::iterator d =
+                andedLowered.m_dependencies.begin(); d != andedLowered.m_dependencies.end(); d++)
+        {
+            if ((*d).m_name == cString("dismount_module_base"))
+                andedSlots++;
+        }
+        TESTS_ASSERT(andedSlots >= 1);
+
+        // A MUL of a flagged constant has no position independent form: it is
+        // refused, and the refusal names it
+        const uint32 mulWords[] = { AUIPC_A0_2, MUL_A1_A0_A2 };
+        SemanticBlock masked(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        ArchitectureDescriptionPtr maskedArchitecture;
+        TESTS_ASSERT(liftWords(mulWords, 2, true, masked, maskedArchitecture));
+        SemanticLegalizer maskedLegalizer(maskedArchitecture, host);
+        maskedLegalizer.expandSubRegisters(masked);
         bool refused = false;
         bool named = false;
         try
         {
-            AMD64Lowering lowering;
-            AMD64Lowering::LoweredBlock lowered;
-            lowering.lowerBlock(pic, map, lowered);
+            AMD64Lowering maskedLowering;
+            AMD64Lowering::LoweredBlock maskedLowered;
+            maskedLowering.lowerBlock(masked, map, maskedLowered);
         } catch (cException& exception)
         {
             refused = true;
@@ -423,16 +493,6 @@ public:
         }
         TESTS_ASSERT(refused);
         TESTS_ASSERT(named);
-
-        SemanticBlock absolute(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-        ArchitectureDescriptionPtr absArchitecture;
-        TESTS_ASSERT(liftWords(words, 2, false, absolute, absArchitecture));
-        SemanticLegalizer absLegalizer(absArchitecture, host);
-        absLegalizer.expandSubRegisters(absolute);
-        AMD64Lowering lowering;
-        AMD64Lowering::LoweredBlock lowered;
-        lowering.lowerBlock(absolute, map, lowered);
-        TESTS_ASSERT(lowered.m_code.getSize() > 0);
     }
 
     virtual void test()
@@ -445,7 +505,7 @@ public:
         testWriteForgets();
         testAbsoluteUnchanged();
         testFoldRules();
-        testLoweringRefuses();
+        testLoweringForms();
         printf("RISC-V module-relative tests passed\n");
     }
 

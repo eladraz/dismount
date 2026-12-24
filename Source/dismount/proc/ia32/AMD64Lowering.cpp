@@ -298,11 +298,89 @@ SemanticOperand retype(const SemanticOperand& operand, const SemanticType& type)
     case SemanticOperand::KIND_TEMPORARY:
         return SemanticOperand::temporary(operand.getIndex(), type);
     case SemanticOperand::KIND_IMMEDIATE:
-        return SemanticOperand::immediate(operand.getValue(), type);
+        return SemanticOperand::immediate(operand.getValue(), type,
+                                          operand.getFlags());
     case SemanticOperand::KIND_GUEST_ADDRESS:
-        return SemanticOperand::guestAddress((uint64)operand.getValue(), type);
+        return SemanticOperand::guestAddress((uint64)operand.getValue(), type,
+                                             operand.getFlags());
     default:
         return operand;
+    }
+}
+
+// Return true if every operand of the instruction which is an integer of at
+// most 64 bits (the destination and the sources that exist)
+bool isIntegerUpTo64(const SemanticInstruction& instruction)
+{
+    const SemanticOperand& destination = instruction.getDestination();
+    if ((destination.getKind() != SemanticOperand::KIND_NONE) &&
+        ((destination.getType().getKind() != SemanticType::KIND_INTEGER) ||
+         (destination.getType().getTotalBits() > 64)))
+        return false;
+    for (uint source = 0; source < SemanticInstruction::MAX_SOURCES; source++)
+    {
+        const SemanticOperand& operand = instruction.getSource(source);
+        if ((operand.getKind() != SemanticOperand::KIND_NONE) &&
+            ((operand.getType().getKind() != SemanticType::KIND_INTEGER) ||
+             (operand.getType().getTotalBits() > 64)))
+            return false;
+    }
+    return true;
+}
+
+// Return true if the operation of the instruction has a position independent
+// form for its MODULE_RELATIVE constant operands. The value form (see
+// BlockLowering::loadModuleRelative) is the module base plus the offset, a
+// 64 bit runtime value, which is computed into a scratch register before the
+// operation. So an operation has the form when it reads its operands through
+// load() or expand(), and never folds them at translation time: the moves,
+// the additions and subtractions, the memory accesses, the branches, the
+// integer compares and selects, the integer extensions and truncations, the
+// logic operations and the shifts and rotations of integers up to 64 bits.
+// Any other operation refuses the constant (its result would depend on the
+// base of the module)
+bool hasModuleRelativeForm(const SemanticInstruction& instruction)
+{
+    switch (instruction.getOperation())
+    {
+    case SemanticOperation::OP_MOVE:
+    case SemanticOperation::OP_ADD:
+    case SemanticOperation::OP_SUBTRACT:
+    case SemanticOperation::OP_LOAD:
+    case SemanticOperation::OP_STORE:
+    case SemanticOperation::OP_BRANCH:
+    case SemanticOperation::OP_BRANCH_CONDITIONAL:
+    case SemanticOperation::OP_BRANCH_INDIRECT:
+    case SemanticOperation::OP_CALL:
+    case SemanticOperation::OP_RETURN:
+        return true;
+    case SemanticOperation::OP_COMPARE:
+    case SemanticOperation::OP_SELECT:
+        // The integer forms only (a float compare or select is AMD64LoweringFloat.cpp)
+        for (uint source = 0; source < SemanticInstruction::MAX_SOURCES; source++)
+        {
+            const SemanticOperand& operand = instruction.getSource(source);
+            if ((operand.getKind() != SemanticOperand::KIND_NONE) &&
+                (operand.getType().getKind() != SemanticType::KIND_INTEGER))
+                return false;
+        }
+        return true;
+    case SemanticOperation::OP_TRUNCATE:
+    case SemanticOperation::OP_ZERO_EXTEND:
+    case SemanticOperation::OP_SIGN_EXTEND:
+    case SemanticOperation::OP_AND:
+    case SemanticOperation::OP_OR:
+    case SemanticOperation::OP_XOR:
+    case SemanticOperation::OP_NOT:
+    case SemanticOperation::OP_AND_NOT:
+    case SemanticOperation::OP_SHIFT_LEFT:
+    case SemanticOperation::OP_SHIFT_RIGHT_LOGICAL:
+    case SemanticOperation::OP_SHIFT_RIGHT_ARITHMETIC:
+    case SemanticOperation::OP_ROTATE_LEFT:
+    case SemanticOperation::OP_ROTATE_RIGHT:
+        return isIntegerUpTo64(instruction);
+    default:
+        return false;
     }
 }
 
@@ -329,12 +407,16 @@ BlockLowering::BlockLowering(const ArchitectureDescriptionPtr& target,
                              const SemanticBlock& block,
                              const SemanticRegisterMap& registerMap,
                              AssemblerInterface& assembler,
-                  bool allowLocalLabels) :
+                             bool allowLocalLabels,
+                             const cString& moduleBaseSymbol,
+                             bool isModuleRelative) :
     m_target(target),
     m_block(block),
     m_map(registerMap),
     m_assembler(assembler),
     m_allowLocalLabels(allowLocalLabels),
+    m_moduleBaseSymbol(moduleBaseSymbol),
+    m_isModuleRelative(isModuleRelative),
     m_index(0),
     m_operation(SemanticOperation::OP_NOP),
     m_typeBits(0)
@@ -541,7 +623,51 @@ cString BlockLowering::getImmediate(const SemanticOperand& operand,
 bool BlockLowering::isImmediate(const SemanticOperand& operand,
                                 uint bits) const
 {
+    if (operand.isModuleRelative())
+        return false;
     return (bits < 64) || fitsImmediate32((int64)getConstant(operand, bits));
+}
+
+void BlockLowering::lineModuleBase(const char* mnemonic, const char* reg)
+{
+    // The instruction has no immediate, so its disp32 ends it: the dependency
+    // is the last four bytes of the code of this instruction
+    flush();
+    char text[120];
+    snprintf(text, sizeof(text), "%s %s, qword [rip+0]", mnemonic, reg);
+    line(text);
+    flush();
+    m_assembler.getFirstPass()->getCurrentDependecies().addDependency(
+                m_moduleBaseSymbol, getOffset() - 4, BinaryDependencies::DEP_32BIT,
+                BinaryDependencies::DEP_RELATIVE);
+}
+
+void BlockLowering::loadModuleRelative(Scratch scratch,
+                                       const SemanticOperand& operand)
+{
+    // The offset is a 64 bit value (the lifter's pc, or the address of a
+    // narrower use: its low bits are the bits of the runtime value)
+    const char* reg = getRegister(scratch, 64);
+    char text[120];
+    snprintf(text, sizeof(text), "mov %s, %s", reg,
+             formatNumber((int64)getConstant(operand, 64)).getASCIIstring().getBuffer());
+    line(text);
+    lineModuleBase("add", reg);
+}
+
+void BlockLowering::loadProgramCounter(uint64 address)
+{
+    if (!m_isModuleRelative)
+    {
+        char text[60];
+        snprintf(text, sizeof(text), "mov rax, 0x%llx", (unsigned long long)address);
+        line(text);
+        return;
+    }
+    loadModuleRelative(SCRATCH_A,
+                       SemanticOperand::immediate((int64)address,
+                                                  SemanticType::integer(64),
+                                                  SemanticOperand::MODULE_RELATIVE));
 }
 
 void BlockLowering::line(const cString& text)
@@ -584,6 +710,39 @@ void BlockLowering::flush()
     }
 }
 
+// Extend the low 'bits' of the 64 bit register of 'scratch' in place, like a
+// load of that width does (the upper bits of a runtime value are not its bits)
+void BlockLowering::extendLowBits(Scratch scratch, uint bits, Extension extension)
+{
+    char text[60];
+    const char* reg64 = getRegister(scratch, 64);
+    const char* reg32 = getRegister(scratch, 32);
+    if (bits == 1)
+    {
+        snprintf(text, sizeof(text), "and %s, 1", reg32);
+        line(text);
+        if (extension == EXTEND_SIGN)
+        {
+            snprintf(text, sizeof(text), "neg %s", reg64);
+            line(text);
+        }
+    } else if (bits == 8 || bits == 16)
+    {
+        const char* low = getRegister(scratch, bits);
+        snprintf(text, sizeof(text), "%s %s, %s",
+                 (extension == EXTEND_SIGN) ? "movsx" : "movzx",
+                 (extension == EXTEND_SIGN) ? reg64 : reg32, low);
+        line(text);
+    } else if (bits == 32)
+    {
+        if (extension == EXTEND_SIGN)
+            snprintf(text, sizeof(text), "movsxd %s, %s", reg64, reg32);
+        else
+            snprintf(text, sizeof(text), "mov %s, %s", reg32, reg32);
+        line(text);
+    }
+}
+
 void BlockLowering::load(Scratch scratch, const SemanticOperand& operand,
                          Extension extension)
 {
@@ -592,6 +751,13 @@ void BlockLowering::load(Scratch scratch, const SemanticOperand& operand,
     const char* reg64 = getRegister(scratch, 64);
     const char* reg32 = getRegister(scratch, 32);
 
+    if (operand.isModuleRelative())
+    {
+        loadModuleRelative(scratch, operand);
+        if (bits < 64)
+            extendLowBits(scratch, bits, extension);
+        return;
+    }
     if (isConstant(operand))
     {
         uint64 value = getConstant(operand, bits);
@@ -716,6 +882,12 @@ void BlockLowering::expand(const char* text, uint bits,
                 if (!isConstant(narrow))
                 {
                     current += getMemory(narrow, registerBits);
+                } else if (narrow.isModuleRelative())
+                {
+                    const Scratch preload = (preloads++ == 0) ? SCRATCH_C :
+                                                                SCRATCH_D;
+                    loadModuleRelative(preload, narrow);
+                    current += cString(getRegister(preload, registerBits));
                 } else if (isImmediate(narrow, bits) || isMove)
                 {
                     current += (bits == 64) ?
@@ -910,7 +1082,7 @@ void BlockLowering::lowerShift(const SemanticInstruction& instruction)
     char text[100];
 
     load(SCRATCH_A, value, EXTEND_ZERO);
-    if (isConstant(count))
+    if (isConstant(count) && !count.isModuleRelative())
     {
         const uint64 amount = getConstant(count,
                                 getWidth(count.getType(), WIDTH_ALL));
@@ -967,7 +1139,7 @@ void BlockLowering::lowerRotate(const SemanticInstruction& instruction)
 
     load(SCRATCH_A, retype(instruction.getSource(0), destination.getType()),
          EXTEND_ZERO);
-    if (isConstant(count))
+    if (isConstant(count) && !count.isModuleRelative())
     {
         const uint amount = (uint)(getConstant(count,
                             getWidth(count.getType(), WIDTH_ALL)) % bits);
@@ -1159,9 +1331,7 @@ void BlockLowering::lowerTrap(const SemanticInstruction& instruction)
         fail("the trap number is not a constant");
     // The program counter of a trap is the trapping instruction
     char text[120];
-    snprintf(text, sizeof(text), "mov rax, 0x%llx",
-             (unsigned long long)getGuestAddress(m_index));
-    line(text);
+    loadProgramCounter(getGuestAddress(m_index));
     snprintf(text, sizeof(text), "mov qword [%s+0x%x], rax",
              m_state.getASCIIstring().getBuffer(), m_map.getProgramCounterOffset());
     line(text);
@@ -1191,9 +1361,7 @@ void BlockLowering::lowerHelper(const SemanticInstruction& instruction)
     if ((helper == ia32dis::IA32_HELPER_IN) || (helper == ia32dis::IA32_HELPER_OUT))
     {
         // The program counter of a trap is the trapping instruction
-        snprintf(text, sizeof(text), "mov rax, 0x%llx",
-                 (unsigned long long)getGuestAddress(m_index));
-        line(text);
+        loadProgramCounter(getGuestAddress(m_index));
         snprintf(text, sizeof(text), "mov qword [%s+0x%x], rax",
                  m_state.getASCIIstring().getBuffer(), m_map.getProgramCounterOffset());
         line(text);
@@ -1247,8 +1415,7 @@ void BlockLowering::lowerHelper(const SemanticInstruction& instruction)
     }
 
     const uint64 resume = current->m_address.getAddress() + current->m_size;
-    snprintf(text, sizeof(text), "mov rax, 0x%llx", (unsigned long long)resume);
-    line(text);
+    loadProgramCounter(resume);
     snprintf(text, sizeof(text), "mov qword [%s+0x%x], rax",
              m_state.getASCIIstring().getBuffer(), m_map.getProgramCounterOffset());
     line(text);
@@ -1313,13 +1480,18 @@ void BlockLowering::lower()
         if (m_operation != SemanticOperation::OP_NOP)
             endsTheBlock = false;
         // A position independent constant (SemanticOperand::MODULE_RELATIVE)
-        // is not lowered yet: its base is only known at run time. Refuse it
-        // rather than use the offset as an absolute address
-        for (uint source = 0; source < SemanticInstruction::MAX_SOURCES; source++)
+        // is an offset: its value is the module base plus the offset, which
+        // the code reads from the base slot (loadModuleRelative). The
+        // operations without that form refuse it, rather than use the offset
+        // as an absolute value
+        if (!hasModuleRelativeForm(instruction))
         {
-            if (instruction.getSource(source).isModuleRelative())
-                failText("MODULE_RELATIVE constant operand: the AMD64 lowering "
-                         "has no position independent form yet");
+            for (uint source = 0; source < SemanticInstruction::MAX_SOURCES; source++)
+            {
+                if (instruction.getSource(source).isModuleRelative())
+                    failText("MODULE_RELATIVE constant operand: this operation has "
+                             "no position independent form");
+            }
         }
 
         // The 80 bit values of the x87 first (AMD64LoweringX87.cpp), then the
@@ -1451,8 +1623,30 @@ void BlockLowering::lower()
 
 AMD64Lowering::AMD64Lowering() :
     m_target(ArchitectureDescriptionFactory::getArchitecture(
-                                    OpcodeSubsystems::DISASSEMBLER_AMD_64))
+                                    OpcodeSubsystems::DISASSEMBLER_AMD_64)),
+    m_moduleBaseSymbol("dismount_module_base"),
+    m_isModuleRelative(false)
 {
+}
+
+void AMD64Lowering::setModuleBaseSymbol(const cString& symbol)
+{
+    m_moduleBaseSymbol = symbol;
+}
+
+const cString& AMD64Lowering::getModuleBaseSymbol() const
+{
+    return m_moduleBaseSymbol;
+}
+
+void AMD64Lowering::setModuleRelative(bool isModuleRelative)
+{
+    m_isModuleRelative = isModuleRelative;
+}
+
+bool AMD64Lowering::isModuleRelative() const
+{
+    return m_isModuleRelative;
 }
 
 ArchitectureDescriptionPtr AMD64Lowering::getTarget() const
@@ -1464,7 +1658,8 @@ void AMD64Lowering::lower(const SemanticBlock& block,
                           const SemanticRegisterMap& registerMap,
                           AssemblerInterface& assembler)
 {
-    BlockLowering lowering(m_target, block, registerMap, assembler, false);
+    BlockLowering lowering(m_target, block, registerMap, assembler, false,
+                           m_moduleBaseSymbol, m_isModuleRelative);
     lowering.lower();
 }
 
@@ -1480,7 +1675,8 @@ void AMD64Lowering::lowerBlock(const SemanticBlock& block,
     AssemblerInterfacePtr assembler = AssemblingFactory::generateAssembler(
                             binary, OpcodeSubsystems::DISASSEMBLER_AMD_64);
 
-    BlockLowering lowering(m_target, block, registerMap, *assembler, true);
+    BlockLowering lowering(m_target, block, registerMap, *assembler, true,
+                           m_moduleBaseSymbol, m_isModuleRelative);
     lowering.lower();
 
     const cBuffer& data = binary->getCurrentBlockData();

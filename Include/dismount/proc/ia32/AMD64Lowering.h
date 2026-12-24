@@ -201,6 +201,36 @@ public:
     AMD64Lowering();
 
     /*
+     * The position independent form of the MODULE_RELATIVE constants
+     * (see SemanticOperand). A constant of this kind is an
+     * offset in the image of a module, and its run time value is the module
+     * base plus the offset. The base is read from an 8 byte slot that the
+     * client defines, at the symbol set here (default "dismount_module_base"):
+     * the lowered code refers to it as a rip relative disp32, a dependency
+     * (DEP_RELATIVE, 4 bytes) listed in LoweredBlock::m_dependencies. The
+     * value is written as
+     *     mov reg, offset
+     *     add reg, qword [rip + <symbol>]
+     * and the memory accesses use that register as their guest address. The
+     * flagged constants are lowered whatever the mode, and the operations
+     * without a position independent form (see BlockLowering) refuse them.
+     * The symbol is a dependency name like the block labels: it must not
+     * start with "B_" or "L_", and must not be the exit label (getExitLabel()).
+     */
+    void setModuleBaseSymbol(const cString& symbol);
+    const cString& getModuleBaseSymbol() const;
+    /*
+     * The mode of a position independent block. When it is on, the exits that
+     * store the program counter of the block (the trap and the helper exits)
+     * store the module base plus the guest offset, instead of the offset.
+     * The branches and the calls to a constant are labels of the block as
+     * before, because the code of a module is laid out by its link offsets.
+     * The default is off (the absolute addresses of ET_EXEC and PE guests)
+     */
+    void setModuleRelative(bool isModuleRelative);
+    bool isModuleRelative() const;
+
+    /*
      * Lower a legalized block into AMD64 bytes. See "How Reforge calls the
      * lowering" above
      *
@@ -243,6 +273,10 @@ public:
 private:
     // The description of the target
     ArchitectureDescriptionPtr m_target;
+    // See setModuleBaseSymbol()
+    cString m_moduleBaseSymbol;
+    // See setModuleRelative()
+    bool m_isModuleRelative;
 };
 
 #endif // __TBA_DISMOUNT_PROC_IA32_AMD64LOWERING_H
