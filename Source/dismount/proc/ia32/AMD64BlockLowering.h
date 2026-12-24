@@ -279,7 +279,7 @@ private:
     // float to integer conversions doesn't do (round to odd)
     void checkFloatRounding(const SemanticInstruction& instruction) const;
     // Throw for a rounding mode the integer to float conversions don't do
-    // (nearest away: no directed form in MXCSR)
+    // (round to odd only: the others are MXCSR forms or a sequence)
     void checkIntegerToFloatRounding(const SemanticInstruction& instruction) const;
     // Emit the integer to float conversion 'convert' (cvtsi2sd/ss) in 'mode'.
     // A directed mode sets the rounding control of MXCSR for that conversion
@@ -328,6 +328,22 @@ private:
     // the scalar and the lane forms). Clobbers rcx, rdx, xmm1 and the flags
     void lineIntegerToFloat(bool isSigned, uint sourceBits, uint bits,
                             uint fraction, SemanticOperation::RoundingMode mode);
+    // The nearest away (ties away from zero) integer to float conversion of
+    // the integer in rax (extended to 64 bits, as lineIntegerToFloat takes
+    // it, no fixed point count): the magnitude, then the sign. Clobbers rax,
+    // rcx, rdx, xmm0..xmm2 and the MXCSR rounding control (restored); uses 16
+    // bytes below rsp
+    void lineIntegerToFloatNearestAway(bool isSigned, uint bits);
+    // The nearest away rounding of an unsigned value rdx below 2^63 to xmm0
+    // (of 'bits' 32 or 64): the nearest even result, and the rounding up
+    // when the value is a tie between the two brackets of the directed
+    // conversions. Clobbers rax, rcx, rdx and xmm0..xmm2
+    void lineNearestAwayMagnitude(bool isDouble);
+    // The nearest away rounding of a double in xmm0 to a float in xmm0 (a
+    // tie is the midpoint of the two floats that bracket the double, the
+    // result is the one farther from zero). Clobbers rax, rcx, rdx and
+    // xmm0..xmm3; uses 8 bytes below rsp
+    void lineFloatNarrowNearestAway();
     void lowerFloatToInteger(const SemanticInstruction& instruction);
     void lowerFloatConvert(const SemanticInstruction& instruction);
     // OP_FLOAT_CLASSIFY of a scalar f32/f64: the fclass mask (section 5 of

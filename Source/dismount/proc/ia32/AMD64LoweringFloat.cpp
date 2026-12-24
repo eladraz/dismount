@@ -21,7 +21,10 @@
  *              is nearest even (the MXCSR default), dynamic, or a directed
  *              mode (toward -inf, +inf, zero: the rounding control of MXCSR
  *              is set around the one conversion; the sticky bit keeps the
- *              directed rounding exact too). Nearest away throws.
+ *              directed rounding exact too). Nearest away (ties away from
+ *              zero, the RISC-V rmm) is lineIntegerToFloatNearestAway: the
+ *              nearest even result, replaced by the rounding up on a tie.
+ *              With a fixed point count it throws.
  *              OP_FLOAT_TO_SIGNED / OP_FLOAT_TO_UNSIGNED from f32 / f64 to 32
  *              and 64 bit integers, toward zero (cvtt), with the three
  *              out-of-range behaviors: the integer indefinite (IA-32, the
@@ -40,8 +43,7 @@
  *              round is exact at the fixed point scale too (the product with
  *              2^fbits is exact), so it matches the interpreter.
  *              Not lowered: the conversions to 8 and 16 bit integers, and the
- *              rounding of the integer to float conversion nearest away
- *              throws.
+ *              round to odd of the integer to float conversion.
  *
  *   Section 5  classify: OP_FLOAT_CLASSIFY of f32/f64 into the 10 bit mask of
  *              the RISC-V fclass instruction, bit for bit as
@@ -149,10 +151,11 @@
  *     not kept (see above).
  *   - Rounding: nearest even, the default of MXCSR. ROUND_DYNAMIC is taken as
  *     nearest even too, as the SemanticInterpreter does. A static directed
- *     rounding mode is refused by the arithmetic and the float conversions
- *     between formats; OP_FLOAT_ROUND, the float to integer conversions and
- *     the integer to float conversions take the directed modes (sections 4
- *     and 6).
+ *     rounding mode is refused by the arithmetic; OP_FLOAT_ROUND, the float
+ *     to integer conversions, the integer to float conversions and the float
+ *     conversions between formats take every mode but round to odd (the
+ *     directed modes through MXCSR, nearest away by a tie sequence: sections
+ *     4 and 6).
  *   - Denormals: gradual underflow (MXCSR without FTZ and DAZ), the same as
  *     the default environment of the SemanticInterpreter.
  *
@@ -246,12 +249,13 @@ void BlockLowering::checkIntegerToFloatRounding(const SemanticInstruction& instr
     {
     case SemanticOperation::ROUND_DYNAMIC:
     case SemanticOperation::ROUND_NEAREST_EVEN:
+    case SemanticOperation::ROUND_NEAREST_AWAY:
     case SemanticOperation::ROUND_TOWARD_NEGATIVE:
     case SemanticOperation::ROUND_TOWARD_POSITIVE:
     case SemanticOperation::ROUND_TOWARD_ZERO:
         return;
     default:
-        fail("the nearest away rounding of the integer to float conversion is not implemented");
+        fail("the rounding to odd of the integer to float conversion is not implemented");
     }
 }
 
@@ -721,6 +725,133 @@ void BlockLowering::loadScaledXmm(const SemanticOperand& source, uint sourceBits
         roundXmm0(mode, sourceBits);
 }
 
+void BlockLowering::lineIntegerToFloatNearestAway(bool isSigned, uint bits)
+{
+    // The integer is the sign times the magnitude M (|n|, or the unsigned
+    // value). M of 2^63 or more is halved with its low bit or'ed back (a
+    // sticky bit), and the result is doubled again: the factor is the
+    // pattern of 1 or 2 with the sign, kept in [rsp+8] and [rsp] (the sign
+    // pattern of a signed negative integer, else zero)
+    const bool isDouble = (bits == 64);
+    const uint64 signBit = isDouble ? 0x8000000000000000ULL : 0x80000000ULL;
+    const uint shift = isDouble ? 52 : 23;
+    char text[120];
+    line("sub rsp, 16");
+    if (isSigned)
+    {
+        // rdx: the sign mask (0 or -1), rcx: the sign pattern, rax: |n|
+        line("mov rdx, rax");
+        line("sar rdx, 63");
+        snprintf(text, sizeof(text), "mov rcx, 0x%llx", (unsigned long long)signBit);
+        line(text);
+        line("and rcx, rdx");
+        line("xor rax, rdx");
+        line("sub rax, rdx");
+    } else
+    {
+        line("xor ecx, ecx");
+    }
+    line("mov qword ptr [rsp], rcx");
+    // The factor 2 (the delta of the pattern, 2^shift) when M has bit 63
+    line("mov rdx, rax");
+    line("shr rdx, 63");
+    snprintf(text, sizeof(text), "shl rdx, %u", (unsigned int)shift);
+    line(text);
+    line("mov qword ptr [rsp+8], rdx");
+    // The value below 2^63 in rdx: M, or its halving with the sticky bit
+    line("mov rdx, rax");
+    line("shr rdx, 1");
+    line("mov rcx, rax");
+    line("and rcx, 1");
+    line("or rdx, rcx");
+    line("test rax, rax");
+    line("cmovns rdx, rax");
+    lineNearestAwayMagnitude(isDouble);
+    // The factor: the pattern of 1 plus the delta, or'ed with the sign
+    snprintf(text, sizeof(text), "mov rcx, 0x%llx", (unsigned long long)floatPattern(1.0, bits));
+    line(text);
+    line("mov rdx, qword ptr [rsp+8]");
+    line("add rcx, rdx");
+    line("mov rdx, qword ptr [rsp]");
+    line("or rcx, rdx");
+    line("add rsp, 16");
+    line(isDouble ? "movq xmm1, rcx" : "movd xmm1, ecx");
+    line(isDouble ? "mulsd xmm0, xmm1" : "mulss xmm0, xmm1");
+}
+
+void BlockLowering::lineNearestAwayMagnitude(bool isDouble)
+{
+    // The brackets of v: the truncation (rax, the value rounded toward zero)
+    // and the rounding up (rcx). The nearest even result is in xmm0 and the
+    // rounding up in xmm2. v is a tie when its distances to the brackets are
+    // equal (v - down == up - v, the integers exact modulo 2^64): the result
+    // is then the rounding up, else the nearest even result (the nearest
+    // result is the one of the two brackets, and a tie goes away from zero)
+    char text[120];
+    line(isDouble ? "cvtsi2sd xmm0, rdx" : "cvtsi2ss xmm0, rdx");
+    lineRoundingBegin(SemanticOperation::ROUND_TOWARD_ZERO);
+    line(isDouble ? "cvtsi2sd xmm1, rdx" : "cvtsi2ss xmm1, rdx");
+    lineRoundingEnd(SemanticOperation::ROUND_TOWARD_ZERO);
+    line(isDouble ? "cvttsd2si rax, xmm1" : "cvttss2si rax, xmm1");
+    lineRoundingBegin(SemanticOperation::ROUND_TOWARD_POSITIVE);
+    line(isDouble ? "cvtsi2sd xmm2, rdx" : "cvtsi2ss xmm2, rdx");
+    lineRoundingEnd(SemanticOperation::ROUND_TOWARD_POSITIVE);
+    line(isDouble ? "cvttsd2si rcx, xmm2" : "cvttss2si rcx, xmm2");
+    line("sub rcx, rdx");                       // up - v
+    line("sub rdx, rax");                       // v - down
+    line("cmp rdx, rcx");                       // the tie: the distances are equal
+    snprintf(text, sizeof(text), "%s %s, xmm0", isDouble ? "movq" : "movd",
+             isDouble ? "rax" : "eax");
+    line(text);
+    snprintf(text, sizeof(text), "%s %s, xmm2", isDouble ? "movq" : "movd",
+             isDouble ? "rdx" : "edx");
+    line(text);
+    line("cmove rax, rdx");
+    snprintf(text, sizeof(text), "%s xmm0, %s", isDouble ? "movq" : "movd",
+             isDouble ? "rax" : "eax");
+    line(text);
+}
+
+void BlockLowering::lineFloatNarrowNearestAway()
+{
+    // The magnitude m of x (xmm2), its nearest even float (xmm3), the float
+    // rounded toward zero (a, xmm0) and the float rounded away from zero
+    // (u, xmm0 after). x is a tie exactly when a + u == 2m (the sum of two
+    // adjacent floats is exact in a double, and so is 2m): the result is then
+    // u, else the nearest even float. A NaN is unordered (not a tie). The sign
+    // of x is or'ed in at the end ([rsp])
+    line("sub rsp, 8");
+    line("movq rax, xmm0");
+    line("shr rax, 32");
+    line("and eax, 0x80000000");
+    line("mov qword ptr [rsp], rax");
+    line("movq rcx, xmm0");
+    line("mov rdx, 0x7FFFFFFFFFFFFFFF");
+    line("and rcx, rdx");
+    line("movq xmm2, rcx");
+    line("cvtsd2ss xmm3, xmm2");
+    lineRoundingBegin(SemanticOperation::ROUND_TOWARD_ZERO);
+    line("cvtsd2ss xmm0, xmm2");
+    lineRoundingEnd(SemanticOperation::ROUND_TOWARD_ZERO);
+    line("cvtss2sd xmm1, xmm0");
+    lineRoundingBegin(SemanticOperation::ROUND_TOWARD_POSITIVE);
+    line("cvtsd2ss xmm0, xmm2");
+    lineRoundingEnd(SemanticOperation::ROUND_TOWARD_POSITIVE);
+    line("cvtss2sd xmm0, xmm0");
+    line("addsd xmm1, xmm0");
+    line("addsd xmm2, xmm2");
+    line("ucomisd xmm1, xmm2");
+    line("cvtsd2ss xmm0, xmm0");
+    line("movd eax, xmm0");
+    line("movd edx, xmm3");
+    line("cmovne eax, edx");
+    line("cmovp eax, edx");
+    line("mov rdx, qword ptr [rsp]");
+    line("or rax, rdx");
+    line("add rsp, 8");
+    line("movd xmm0, eax");
+}
+
 // The integer in rax (extended to 64 bits: signed, zero extended, or the
 // unsigned 64 bit value) to xmm0 (shared by the scalar and the lane
 // forms of the conversion)
@@ -728,6 +859,13 @@ void BlockLowering::lineIntegerToFloat(bool isSigned, uint sourceBits, uint bits
                                        uint fraction,
                                        SemanticOperation::RoundingMode mode)
 {
+    if (mode == SemanticOperation::ROUND_NEAREST_AWAY)
+    {
+        if (fraction != 0)
+            fail("the nearest away rounding of a fixed point conversion is not implemented");
+        lineIntegerToFloatNearestAway(isSigned, bits);
+        return;
+    }
     // The fixed point count: the result is the integer times 2^-fraction.
     // The scaling by a power of two is exact (no subnormal result: the count
     // is at most 64), so rounding then scaling is the one rounding of the
@@ -934,9 +1072,21 @@ void BlockLowering::lowerFloatConvert(const SemanticInstruction& instruction)
     const uint sourceBits = getFloatWidth(source.getType());
     if (bits == sourceBits)
         fail("a float conversion between formats of the same width");
-    checkFloatInstruction(instruction);
+    checkFloatBehavior(instruction);
+    checkFloatRounding(instruction);
+    const SemanticOperation::RoundingMode mode = instruction.getRoundingMode();
     loadXmm(0, source, sourceBits);
-    line((bits == 64) ? "cvtss2sd xmm0, xmm0" : "cvtsd2ss xmm0, xmm0");
+    if (bits == 64)
+    {
+        // The widening is exact: the rounding mode does not change it
+        line("cvtss2sd xmm0, xmm0");
+    } else if (mode == SemanticOperation::ROUND_NEAREST_AWAY)
+    {
+        lineFloatNarrowNearestAway();
+    } else
+    {
+        lineConvertToFloat("cvtsd2ss xmm0, xmm0", mode);
+    }
     storeXmm(destination, bits);
 }
 

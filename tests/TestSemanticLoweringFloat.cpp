@@ -1236,6 +1236,22 @@ uint runConvertBlock(const char* name, SemanticBlock& block,
 // The test object
 // ----------------------------------------------------------------------
 
+// The double inputs of the float to f32 conversions in every rounding mode,
+// as bit patterns: the midpoints of two floats (both signs: nearest away
+// takes the one farther from zero, nearest even the even one), the overflow
+// midpoint 2^128 - 2^103, the subnormal midpoints 2^-150 and 3 * 2^-150, the
+// edges of the float range, zeros, infinities and a NaN
+const uint64 gNarrowEdges[] = {
+    0x3FF0000010000000ULL, 0xBFF0000010000000ULL, 0x3FF0000030000000ULL,
+    0x3FF0000008000000ULL, 0x4170000010000000ULL, 0xC170000010000000ULL,
+    0x4170000030000000ULL, 0x3690000000000000ULL, 0xB690000000000000ULL,
+    0x3690000000000001ULL, 0x3690000000000004ULL, 0x36A8000000000000ULL,
+    0x36A0000000000000ULL, 0x47EFFFFFF0000000ULL, 0xC7EFFFFFF0000000ULL,
+    0x47EFFFFFE0000000ULL, 0x47E0000000000000ULL, 0x3810000000000000ULL,
+    0x3FF0000000000000ULL, 0x3FE0000000000000ULL, 0x0000000000000000ULL,
+    0x8000000000000000ULL, 0x7FF0000000000000ULL, 0xFFF0000000000000ULL,
+    0x7FF8000000000123ULL };
+
 class TestObjectTestSemanticLoweringFloat : public cTestObject {
 public:
     TestObjectTestSemanticLoweringFloat() : m_failures(0), m_cases(0),
@@ -1451,9 +1467,18 @@ private:
                 blocks++;
             }
         }
-        // The integer to float conversion in nearest away (no directed form in MXCSR)
+        // The integer to float conversion in nearest away (a tie sequence;
+        // the native rounds below compare it), refused with a fixed point count
         {
             SemanticBlock block = integerToFloatBlock(true, 64, 64, 0,
+                        SemanticOperation::ROUND_NEAREST_AWAY);
+            SemanticLegalizer legalizer(getGuest(), getTarget());
+            legalizer.legalize(block);
+            lowerBlock(block);
+            blocks++;
+        }
+        {
+            SemanticBlock block = integerToFloatBlock(false, 32, 32, 3,
                         SemanticOperation::ROUND_NEAREST_AWAY);
             TESTS_EXCEPTION(lowerBlock(block));
         }
@@ -1909,15 +1934,37 @@ private:
                         block, shape, edges, edgeCount, m_convertCases);
         }
 
+        // The float conversions to f32 in every rounding mode (the RISC-V
+        // fcvt.s.d with rne, rtz, rdn, rup and rmm): the midpoints of both
+        // signs, the overflow and subnormal midpoints, the specials
+        {
+            const uint narrowCount = sizeof(gNarrowEdges) / sizeof(gNarrowEdges[0]);
+            for (uint m = 0; m < ROUND_MODES_COUNT; m++)
+            {
+                SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+                SemanticInstruction convert(SemanticOperation::OP_FLOAT_CONVERT,
+                            floatType(32), floatRegister(F_OUT, 32),
+                            floatRegister(F_IN_A, 64));
+                convert.setRoundingMode(gRoundModes[m]);
+                block.append(convert);
+                SemanticLegalizer legalizer(getGuest(), getTarget());
+                legalizer.legalize(block);
+                ConvertShape shape = { false, 64, false, 32, false };
+                m_failures += runConvertBlock("float convert, rounded", block, shape,
+                            gNarrowEdges, narrowCount, m_convertCases);
+            }
+        }
+
         // The integers to the floats in the directed rounding modes (the
-        // RISC-V fcvt.{s,d}.{w,wu,l,lu} with rdn, rup and rtz): each mode,
-        // signed and unsigned, every width, f32 and f64
+        // RISC-V fcvt.{s,d}.{w,wu,l,lu} with rdn, rup, rtz and rmm): each
+        // mode, signed and unsigned, every width, f32 and f64
         static const SemanticOperation::RoundingMode intModes[] = {
             SemanticOperation::ROUND_TOWARD_NEGATIVE,
             SemanticOperation::ROUND_TOWARD_POSITIVE,
             SemanticOperation::ROUND_TOWARD_ZERO,
-            SemanticOperation::ROUND_NEAREST_EVEN };
-        for (uint m = 0; m < 4; m++)
+            SemanticOperation::ROUND_NEAREST_EVEN,
+            SemanticOperation::ROUND_NEAREST_AWAY };
+        for (uint m = 0; m < 5; m++)
         {
             for (uint s = 0; s < 4; s++)
             {

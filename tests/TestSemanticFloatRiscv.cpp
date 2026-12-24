@@ -209,7 +209,30 @@ static const RiscvFloatVector gVectors[] = {
     FROM_INT(64, 0, 32, true, 0xFFFFFFFFULL, 0xBFF0000000000000ULL, 0),
     FROM_INT(64, 0, 32, false, 0xFFFFFFFFULL, 0x41EFFFFFFFE00000ULL, 0),
     FROM_INT(32, 0, 32, true, 0x01000001ULL, 0x4B800000ULL, NX),
-    FROM_INT(32, 3, 32, true, 0x01000001ULL, 0x4B800001ULL, NX)
+    FROM_INT(32, 3, 32, true, 0x01000001ULL, 0x4B800001ULL, NX),
+    // The rounding modes of the integer conversions (fcvt.{s,d}.{w,wu,l,lu}
+    // with rtz, rdn, rup and rmm). The expected values are those of a host
+    // reference (fesetround for the directed modes, an exact tie test for
+    // rmm): 2^53 + 1 is a tie between 2^53 and 2^53 + 2 (rmm takes the
+    // farther one, rne the even one), 2^63 - 1 and 2^64 - 1 round in the
+    // directed modes, 2^63 + 1024 is a tie between two doubles, 2^24 + 1 a
+    // tie between two floats
+    FROM_INT(64, 4, 64, true, 0x0020000000000001ULL, 0x4340000000000001ULL, NX),
+    FROM_INT(64, 1, 64, true, 0x0020000000000001ULL, 0x4340000000000000ULL, NX),
+    FROM_INT(64, 2, 64, true, 0x0020000000000001ULL, 0x4340000000000000ULL, NX),
+    FROM_INT(64, 4, 64, true, 0xFFDFFFFFFFFFFFFFULL, 0xC340000000000001ULL, NX),
+    FROM_INT(64, 2, 64, true, 0xFFDFFFFFFFFFFFFFULL, 0xC340000000000001ULL, NX),
+    FROM_INT(64, 3, 64, true, 0xFFDFFFFFFFFFFFFFULL, 0xC340000000000000ULL, NX),
+    FROM_INT(64, 1, 64, true, 0x7FFFFFFFFFFFFFFFULL, 0x43DFFFFFFFFFFFFFULL, NX),
+    FROM_INT(64, 4, 64, true, 0x7FFFFFFFFFFFFFFFULL, 0x43E0000000000000ULL, NX),
+    FROM_INT(64, 4, 64, false, 0x8000000000000400ULL, 0x43E0000000000001ULL, NX),
+    FROM_INT(64, 0, 64, false, 0x8000000000000400ULL, 0x43E0000000000000ULL, NX),
+    FROM_INT(64, 4, 64, false, 0xFFFFFFFFFFFFFFFFULL, 0x43F0000000000000ULL, NX),
+    FROM_INT(64, 1, 64, false, 0xFFFFFFFFFFFFFFFFULL, 0x43EFFFFFFFFFFFFFULL, NX),
+    FROM_INT(32, 4, 32, true, 0x01000001ULL, 0x4B800001ULL, NX),
+    FROM_INT(32, 4, 32, true, 0xFEFFFFFFULL, 0xCB800001ULL, NX),
+    FROM_INT(32, 0, 32, true, 0xFEFFFFFFULL, 0xCB800000ULL, NX),
+    FROM_INT(32, 4, 64, true, 0x01000003ULL, 0x4B800002ULL, NX)
 };
 
 class TestObjectTestSemanticFloatRiscv : public cTestObject {
