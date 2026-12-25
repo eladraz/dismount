@@ -458,6 +458,7 @@ bool IA32Architecture::isSupported(SemanticOperation::Operation operation,
     case SemanticOperation::OP_TRAP:
     case SemanticOperation::OP_HINT:
     case SemanticOperation::OP_FENCE:
+    case SemanticOperation::OP_FENCE_INSTRUCTION:
     case SemanticOperation::OP_PREFETCH:
     case SemanticOperation::OP_CACHE_MAINTENANCE:
     case SemanticOperation::OP_SET_FLAGS:

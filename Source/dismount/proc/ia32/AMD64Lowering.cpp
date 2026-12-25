@@ -46,7 +46,7 @@
  *   OP_LOAD_EXCLUSIVE                  TODO   later
  *   OP_STORE_EXCLUSIVE                 TODO   later
  *   OP_FENCE                           DONE   WP8a mfence only for store->load or sequential order (TSO target)
- *   OP_FENCE_INSTRUCTION               TODO   later (the translator drops translations)
+ *   OP_FENCE_INSTRUCTION               DONE   nothing (x86 keeps instruction fetch coherent; guest code that rewrites itself runs in the interpreter)
  *   OP_PREFETCH                        TODO   later (may be removed: nothing)
  *   OP_CACHE_MAINTENANCE               TODO   later
  *   OP_PROBE_ACCESS                    TODO   later
@@ -1512,6 +1512,7 @@ void BlockLowering::lower()
         {
         case SemanticOperation::OP_NOP:
         case SemanticOperation::OP_HINT:
+        case SemanticOperation::OP_FENCE_INSTRUCTION:
             break;
         case SemanticOperation::OP_MOVE:
             lowerMove(instruction);
