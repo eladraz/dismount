@@ -209,6 +209,8 @@
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterFloat.cpp" />
     <ClCompile Include="Source\dismount\proc\riscv\RV64Lowering.cpp" />
     <ClCompile Include="Source\dismount\proc\riscv\RV64TargetArchitecture.cpp" />
+    <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterInteger.cpp" />
+    <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterConstants.cpp" />
     <ClCompile Include="Source\dismount\proc\ia32\IA32IntelNotation.cpp" />
     <ClCompile Include="Source\dismount\proc\ia32\IA32Opcode.cpp" />
     <ClCompile Include="Source\dismount\proc\ia32\IA32StreamDisassembler.cpp" />
