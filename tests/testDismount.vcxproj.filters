@@ -246,6 +246,21 @@
     <ClCompile Include="TestA64LoweringRiscv.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="LoweringLiftBack.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="LoweringBackendRv64.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestRV64LoweringRiscv.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestRV64LoweringArm64.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestRV64LoweringHarness.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestA64LoweringCarry.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -306,6 +321,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="LoweringRowsRiscv.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LoweringBackendRv64.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LoweringLiftBack.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="LoweringCasesInteger.h">

@@ -369,6 +369,11 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestA64LoweringX86.cpp
 		tests/TestA64LoweringPic.cpp
 		tests/TestA64LoweringRiscv.cpp
+		tests/LoweringLiftBack.cpp
+		tests/LoweringBackendRv64.cpp
+		tests/TestRV64LoweringRiscv.cpp
+		tests/TestRV64LoweringArm64.cpp
+		tests/TestRV64LoweringHarness.cpp
 		tests/TestA64LoweringCarry.cpp
 		tests/TestA64LoweringSynthetic.cpp
 		tests/TestA64LoweringSyntheticWide.cpp

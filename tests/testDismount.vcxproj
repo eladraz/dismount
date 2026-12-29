@@ -239,6 +239,11 @@
     <ClCompile Include="TestA64LoweringArm64.cpp" />
     <ClCompile Include="TestA64LoweringX86.cpp" />
     <ClCompile Include="TestA64LoweringRiscv.cpp" />
+    <ClCompile Include="LoweringLiftBack.cpp" />
+    <ClCompile Include="LoweringBackendRv64.cpp" />
+    <ClCompile Include="TestRV64LoweringRiscv.cpp" />
+    <ClCompile Include="TestRV64LoweringArm64.cpp" />
+    <ClCompile Include="TestRV64LoweringHarness.cpp" />
     <ClCompile Include="TestA64LoweringCarry.cpp" />
     <ClCompile Include="TestA64LoweringSynthetic.cpp" />
     <ClCompile Include="TestA64LoweringSyntheticWide.cpp" />
@@ -258,6 +263,8 @@
     <ClInclude Include="LoweringDifferential.h" />
     <ClInclude Include="LoweringRowsArm64.h" />
     <ClInclude Include="LoweringRowsRiscv.h" />
+    <ClInclude Include="LoweringBackendRv64.h" />
+    <ClInclude Include="LoweringLiftBack.h" />
     <ClInclude Include="LoweringCasesInteger.h" />
     <ClInclude Include="LoweringCasesCarry.h" />
     <ClInclude Include="LoweringCasesWide.h" />
