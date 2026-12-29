@@ -300,6 +300,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestA64EmitterFloat.cpp
 		tests/TestA64EmitterSimd.cpp
 		tests/TestRV64Emitter.cpp
+		tests/TestRV64EmitterFixups.cpp
 		tests/TestRiscvDisassembler.cpp
 		tests/TestRiscvVector.cpp
 		tests/TestArm64Sve.cpp
