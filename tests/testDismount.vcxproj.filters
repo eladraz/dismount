@@ -66,6 +66,9 @@
     <ClCompile Include="TestRV64LoweringDriver.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestRV64LoweringCore.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestRV64EmitterConstants.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
