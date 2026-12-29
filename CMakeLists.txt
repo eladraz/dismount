@@ -317,6 +317,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestRV64LoweringDriver.cpp
 		tests/TestRV64LoweringCore.cpp
 		tests/TestRV64LoweringMemory.cpp
+		tests/TestRV64LoweringFloat.cpp
 		tests/TestRV64EmitterAtomic.cpp
 		tests/TestRV64EmitterConstants.cpp
 		tests/TestRiscvDisassembler.cpp
