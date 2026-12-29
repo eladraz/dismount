@@ -180,6 +180,7 @@
     <ClCompile Include="TestRV64Lowering.cpp" />
     <ClCompile Include="TestRV64LoweringDriver.cpp" />
     <ClCompile Include="TestRV64LoweringCore.cpp" />
+    <ClCompile Include="TestRV64LoweringMemory.cpp" />
     <ClCompile Include="TestRV64EmitterAtomic.cpp" />
     <ClCompile Include="TestRV64EmitterConstants.cpp" />
     <ClCompile Include="TestRiscvDisassembler.cpp" />

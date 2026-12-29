@@ -30,8 +30,8 @@ namespace {
 
 // The rows the suites must pass: the base rows, the module rows (native runs and the
 // lift-back runs), raised as the groups of the lowering land
-const uint kRequireBaseRows = 12;
-const uint kRequireModuleRows = 4;
+const uint kRequireBaseRows = 56;
+const uint kRequireModuleRows = 48;
 
 // The RISC-V rows for the RV64 target: the state is s11 and the memory base s10 (the
 // lowering contract). A row the lowering refuses is a skip with its reason
@@ -118,9 +118,15 @@ public:
         snprintf(label, sizeof(label), "%s rv64-base native", prefix);
         runOn(native, label, m_isModule, true, required);
 
+        // The lift-back loop lowers with the feature set of the backend (the words
+        // are decoded with all features): the hardware set and the base
         loweringdiff::RV64LiftBackBackend liftBack;
-        liftBack.setFeatures(RiscvFeatureSet::all());
+        liftBack.setFeatures(hardwareFeatures());
         snprintf(label, sizeof(label), "%s rv64 lift-back", prefix);
+        runOn(liftBack, label, m_isModule, false, required);
+
+        liftBack.setFeatures(RiscvFeatureSet());
+        snprintf(label, sizeof(label), "%s rv64-base lift-back", prefix);
         runOn(liftBack, label, m_isModule, false, required);
     }
 

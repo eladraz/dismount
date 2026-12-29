@@ -27,7 +27,7 @@
 namespace {
 
 // The rows the suites must pass, raised as the lowering groups land
-const uint kRequireRows = 4;
+const uint kRequireRows = 110;
 
 // The ARM64 rows for the RV64 target: the state is s11 and the memory base s10
 class Rv64ArmRowSource : public loweringdiff::arm64rows::ArmRowSource {
@@ -96,8 +96,10 @@ public:
         runOn(native, "arm64 rv64-base native", true);
 
         loweringdiff::RV64LiftBackBackend liftBack;
-        liftBack.setFeatures(RiscvFeatureSet::all());
+        liftBack.setFeatures(hardware);
         runOn(liftBack, "arm64 rv64 lift-back", false);
+        liftBack.setFeatures(RiscvFeatureSet());
+        runOn(liftBack, "arm64 rv64-base lift-back", false);
     }
 
     // Return the name of the module
