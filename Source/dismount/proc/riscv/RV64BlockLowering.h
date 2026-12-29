@@ -124,6 +124,10 @@ public:
     // Call once after lower(): resolves the local labels and fills the result
     void finishBlock();
 
+    // The form of the local branches: false (short, B-type) or true (inverted
+    // branch over a jal). See emitLocalBranch()
+    void setLongLocalBranches(bool longLocalBranches);
+
 protected:
     // BlockLoweringBase hooks (see SemanticLoweringSupport.h)
     virtual bool lowerOperation(const SemanticInstruction& instruction);
@@ -149,10 +153,10 @@ protected:
      * loadSlot/storeSlot - zero extended integer load, or store, of 'bits' bits
      * loadSlotFp/storeSlotFp - the f register, of 32 or 64 bits (flw/fld, fsw/fsd)
      */
-    void loadSlot(uint rd, uint offset, uint bits);
-    void storeSlot(uint rs, uint offset, uint bits);
-    void loadSlotFp(uint fd, uint offset, uint bits);
-    void storeSlotFp(uint fs, uint offset, uint bits);
+    void loadSlot(rv64::Reg rd, uint offset, uint bits);
+    void storeSlot(rv64::Reg rs, uint offset, uint bits);
+    void loadSlotFp(rv64::FReg fd, uint offset, uint bits);
+    void storeSlotFp(rv64::FReg fs, uint offset, uint bits);
 
     /*
      * ---- Guest memory (memory group) ----
@@ -160,9 +164,9 @@ protected:
      * host address a0 + getBaseReg(): computeGuestBase(a0) first, then the
      * load or store at 0(a0). Clobbers a0.
      */
-    void computeGuestBase(uint rd);
-    void loadGuest(uint rd, uint bits, bool isUnsigned);
-    void storeGuest(uint rs, uint bits);
+    void computeGuestBase(rv64::Reg rd);
+    void loadGuest(rv64::Reg rd, uint bits, bool isUnsigned);
+    void storeGuest(rv64::Reg rs, uint bits);
 
     /*
      * ---- Constants and operands (core group) ----
@@ -175,12 +179,12 @@ protected:
      * storeDestination / storeDestinationFp - the destination slot gets the low
      *                 'bits' of rs (or fs). Clobbers t6 (far offsets)
      */
-    void loadConstant(uint rd, uint64 value, uint bits);
-    void loadOperand(const SemanticOperand& operand, uint rd, uint bits);
-    void loadOperandFp(const SemanticOperand& operand, uint fd, uint bits,
-                       uint scratch);
-    void storeDestination(uint rs, uint bits);
-    void storeDestinationFp(uint fs, uint bits);
+    void loadConstant(rv64::Reg rd, uint64 value, uint bits);
+    void loadOperand(const SemanticOperand& operand, rv64::Reg rd, uint bits);
+    void loadOperandFp(const SemanticOperand& operand, rv64::FReg fd, uint bits,
+                       rv64::Reg scratch);
+    void storeDestination(rv64::Reg rs, uint bits);
+    void storeDestinationFp(rv64::FReg fs, uint bits);
 
     /*
      * ---- Labels and exits (core group) ----
@@ -198,16 +202,24 @@ protected:
      */
     rv64::Label getLocalEmitterLabel(const cString& name);
     void emitJump(uint64 guestAddress);
-    void emitJumpIf(uint reg, uint bits, bool jumpIfNonZero, uint64 guestAddress);
-    void emitExit(uint pcRegister, uint reason);
+    void emitJumpIf(rv64::Reg reg, uint bits, bool jumpIfNonZero, uint64 guestAddress);
+    void emitExit(rv64::Reg pcRegister, uint reason);
     void emitExitConstant(uint64 pc, uint reason);
+    /*
+     * emitLocalBranch - the branch op on a and b to the local label 'name'. The
+     *                 short form is one B-type word; the long form (set by
+     *                 setLongLocalBranches) is the inverted branch over a jal,
+     *                 which reaches +-1 MiB. Clobbers nothing.
+     */
+    void emitLocalBranch(rv64::BranchOp op, rv64::Reg a, rv64::Reg b,
+                         const cString& name);
 
     /*
      * ---- Module relative base (module group) ----
      * loadModuleBase - rd = the module base: auipc rd + ld rd (FIXUP_PCREL_LD of
      *                  the module base symbol). Clobbers rd only.
      */
-    void loadModuleBase(uint rd);
+    void loadModuleBase(rv64::Reg rd);
 
     /*
      * ---- Group methods (each returns true when it wrote the instruction) ----
@@ -246,6 +258,12 @@ private:
 
     // The IR instruction being lowered (set by lowerOperation())
     const SemanticInstruction* m_instruction;
+    // The base register of a slot access: the state register, or t6 after
+    // lui and add for a displacement which doesn't fit 12 bits. 'displacement'
+    // is the 12 bit immediate of the access
+    rv64::Reg slotBase(uint offset, int& displacement);
+    // Zero extend rd from 'bits' (1, 8, 16, 32 or 64) to 64 bits
+    void zeroExtend(rv64::Reg rd, uint bits);
     // Set by a group which leaves the block (see lowerOperation())
     bool m_leaves;
     // The register roles
@@ -257,6 +275,8 @@ private:
     RiscvFeatureSet m_features;
     bool m_isModuleRelative;
     cString m_moduleBaseSymbol;
+    // See setLongLocalBranches()
+    bool m_longLocalBranches;
 };
 
 #endif // __TBA_DISMOUNT_PROC_RISCV_RV64BLOCKLOWERING_H

@@ -311,6 +311,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestRV64EmitterFixups.cpp
 		tests/TestRV64EmitterFloatErrors.cpp
 		tests/TestRV64Lowering.cpp
+		tests/TestRV64LoweringDriver.cpp
 		tests/TestRV64EmitterAtomic.cpp
 		tests/TestRV64EmitterConstants.cpp
 		tests/TestRiscvDisassembler.cpp
