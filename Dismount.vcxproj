@@ -205,6 +205,7 @@
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RiscvAssemblerPseudo.cpp" />
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64Emitter.cpp" />
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterBits.cpp" />
+    <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterAtomic.cpp" />
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterFloat.cpp" />
     <ClCompile Include="Source\dismount\proc\riscv\RV64Lowering.cpp" />
     <ClCompile Include="Source\dismount\proc\riscv\RV64TargetArchitecture.cpp" />

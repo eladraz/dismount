@@ -244,6 +244,7 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/assembler/proc/riscv/RiscvAssemblerPseudo.cpp
 	Source/dismount/assembler/proc/riscv/RV64Emitter.cpp
 	Source/dismount/assembler/proc/riscv/RV64EmitterBits.cpp
+	Source/dismount/assembler/proc/riscv/RV64EmitterAtomic.cpp
 	Source/dismount/assembler/proc/riscv/RV64EmitterFloat.cpp
 	Source/dismount/proc/riscv/RV64Lowering.cpp
 	Source/dismount/proc/riscv/RV64TargetArchitecture.cpp
@@ -308,6 +309,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestRV64EmitterFixups.cpp
 		tests/TestRV64EmitterFloatErrors.cpp
 		tests/TestRV64Lowering.cpp
+		tests/TestRV64EmitterAtomic.cpp
 		tests/TestRiscvDisassembler.cpp
 		tests/TestRiscvVector.cpp
 		tests/TestArm64Sve.cpp

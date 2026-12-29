@@ -597,7 +597,7 @@
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64Emitter.cpp">
       <Filter>assembler\proc\riscv</Filter>
     </ClCompile>
-    <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterBits.cpp">
+    <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterAtomic.cpp">
       <Filter>assembler\proc\riscv</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\riscv\RV64Lowering.cpp">
@@ -679,6 +679,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterFloat.cpp">
+      <Filter>assembler\proc\riscv</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterBits.cpp">
       <Filter>assembler\proc\riscv</Filter>
     </ClCompile>
   </ItemGroup>
