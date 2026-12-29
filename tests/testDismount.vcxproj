@@ -175,6 +175,7 @@
     <ClCompile Include="TestA64EmitterSimd.cpp" />
     <ClCompile Include="TestRV64Emitter.cpp" />
     <ClCompile Include="TestRV64EmitterFixups.cpp" />
+    <ClCompile Include="TestRV64EmitterFloatErrors.cpp" />
     <ClCompile Include="TestRiscvDisassembler.cpp" />
     <ClCompile Include="TestRiscvVector.cpp" />
     <ClCompile Include="TestArm64Sve.cpp" />

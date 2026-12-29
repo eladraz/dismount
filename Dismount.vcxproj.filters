@@ -597,6 +597,9 @@
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64Emitter.cpp">
       <Filter>assembler\proc\riscv</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterFloat.cpp">
+      <Filter>assembler\proc\riscv</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\ia32\IA32SemanticTableSimd.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

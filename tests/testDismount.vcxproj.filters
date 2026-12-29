@@ -57,7 +57,7 @@
     <ClCompile Include="TestRV64Emitter.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="TestRV64EmitterFixups.cpp">
+    <ClCompile Include="TestRV64EmitterFloatErrors.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestRiscvDisassembler.cpp">
@@ -274,6 +274,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="testFlowMap.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestRV64EmitterFixups.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
