@@ -117,3 +117,30 @@ RV64VD("csr", "csrrci zero, fcsr, 0", "csrci fcsr, 0", e.csr(rv64::CsrOp::RCI, r
 RV64VD("csr", "csrrci zero, fcsr, 31", "csrci fcsr, 31", e.csr(rv64::CsrOp::RCI, rv64::ZERO, 0x003, 31)),
 RV64VD("csr", "csrrs t6, 4095, zero", "csrr t6, 4095", e.csr(rv64::CsrOp::RS, rv64::T6, 0xFFF, 0)),
 RV64V("csr", "csrrw ra, 0, t6", e.csr(rv64::CsrOp::RW, rv64::RA, 0, 31)),
+// Edge rows of the branch and jal fields, checked by llvm-mc. A row's words are its text lines, so the padding is
+// text too: RV64_NOPn is n lines of "nop" (each with its newline in front), added by the macros below. Branch and jal
+// targets are word aligned, so beq 4094 and jal 1048574 (not a multiple of 4), and the 1 MiB jal edges (262144
+// padding lines), are checked by TestRV64EmitterFixups only
+#define RV64_NOP1 "\nnop"
+#define RV64_NOP2 RV64_NOP1 RV64_NOP1
+#define RV64_NOP4 RV64_NOP2 RV64_NOP2
+#define RV64_NOP8 RV64_NOP4 RV64_NOP4
+#define RV64_NOP16 RV64_NOP8 RV64_NOP8
+#define RV64_NOP32 RV64_NOP16 RV64_NOP16
+#define RV64_NOP64 RV64_NOP32 RV64_NOP32
+#define RV64_NOP128 RV64_NOP64 RV64_NOP64
+#define RV64_NOP256 RV64_NOP128 RV64_NOP128
+#define RV64_NOP512 RV64_NOP256 RV64_NOP256
+RV64VD("branch", "nop" RV64_NOP512 RV64_NOP256 RV64_NOP128 RV64_NOP64 RV64_NOP32 RV64_NOP16 RV64_NOP8 RV64_NOP4 RV64_NOP2 RV64_NOP1 "\nbeq a0, a1, -4096", "nop" RV64_NOP512 RV64_NOP256 RV64_NOP128 RV64_NOP64 RV64_NOP32 RV64_NOP16 RV64_NOP8 RV64_NOP4 RV64_NOP2 RV64_NOP1 "\nbeq a0, a1, 0x0", auto l = e.newLabel(); e.bind(l); for (uint i = 0; i < 1024; i++) e.nop(); e.branch(rv64::BranchOp::BEQ, rv64::A0, rv64::A1, l)),
+RV64VD("branch", "bne a0, a1, 2048" RV64_NOP256 RV64_NOP128 RV64_NOP64 RV64_NOP32 RV64_NOP16 RV64_NOP8 RV64_NOP4 RV64_NOP2 RV64_NOP1, "bne a0, a1, 0x800" RV64_NOP256 RV64_NOP128 RV64_NOP64 RV64_NOP32 RV64_NOP16 RV64_NOP8 RV64_NOP4 RV64_NOP2 RV64_NOP1, auto l = e.newLabel(); e.branch(rv64::BranchOp::BNE, rv64::A0, rv64::A1, l); for (uint i = 0; i < 511; i++) e.nop(); e.bind(l)),
+RV64VD("jal", "jal zero, 2048" RV64_NOP256 RV64_NOP128 RV64_NOP64 RV64_NOP32 RV64_NOP16 RV64_NOP8 RV64_NOP4 RV64_NOP2 RV64_NOP1, "j 0x800" RV64_NOP256 RV64_NOP128 RV64_NOP64 RV64_NOP32 RV64_NOP16 RV64_NOP8 RV64_NOP4 RV64_NOP2 RV64_NOP1, auto l = e.newLabel(); e.jal(rv64::ZERO, l); for (uint i = 0; i < 511; i++) e.nop(); e.bind(l)),
+#undef RV64_NOP1
+#undef RV64_NOP2
+#undef RV64_NOP4
+#undef RV64_NOP8
+#undef RV64_NOP16
+#undef RV64_NOP32
+#undef RV64_NOP64
+#undef RV64_NOP128
+#undef RV64_NOP256
+#undef RV64_NOP512

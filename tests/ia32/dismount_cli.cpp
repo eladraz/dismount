@@ -32,6 +32,10 @@
  *                                     vector tables, one line per instruction
  *                                     "<llvm text>\t<word hex>" (see
  *                                     runA64Emit and tests/arm/tools/a64_golden.py)
+ * RV64 emitter: dismount_cli rv64emit [--count]  the same for the RV64Emitter
+ *                                     vector tables (tests/riscv) with
+ *                                     RiscvFeatureSet::all() (see runRv64Emit
+ *                                     and tests/riscv/tools/rv64_golden.py)
  * ARM: --arch a32|t32|a64 (instead of --bits) selects the instruction set and
  * --mattr <llvm feature list> the features of the target (default: all of
  * them; "none" resets to the base, "+lse,-sve" adds and removes, see
@@ -124,6 +128,8 @@
 #include "cpufeatures.h"
 #include "../arm/A64EmitterVectors.h"
 #include "../arm/A64EmitterVectors.inc"
+#include "../riscv/RV64EmitterVectors.h"
+#include "../riscv/RV64EmitterVectors.inc"
 
 #define MAX_LINE 8192
 
@@ -3122,13 +3128,13 @@ static int runRiscvRun(RiscvInstructionSet::DisassemblerTypes type,
 // exit status is 1. --count prints only the number of lines (the ERROR lines
 // then go to stderr).
 
-static void writeA64Text(FILE* out, const cString& text)
+static void writeEmitText(FILE* out, const cString& text)
 {
     cSArray<char> ascii = text.getASCIIstring();
     fwrite(ascii.getBuffer(), 1, ascii.getSize() - 1, out);
 }
 
-static uint countA64Lines(const char* text)
+static uint countEmitLines(const char* text)
 {
     uint lines = 1;
     for (const char* p = text; *p != 0; p++)
@@ -3144,7 +3150,7 @@ static int runA64Emit(bool countOnly)
     uint errors = 0;
     for (const A64Vector* v = g_a64Vectors; v->m_method != NULL; v++)
     {
-        const uint lines = countA64Lines(v->m_text);
+        const uint lines = countEmitLines(v->m_text);
         a64::A64Emitter emitter;
         bool threw = false;
         cString failure;
@@ -3171,7 +3177,86 @@ static int runA64Emit(bool countOnly)
             if (failure.length() != 0)
             {
                 fprintf(stderr, "a64emit: %s '%s': ", v->m_method, v->m_text);
-                writeA64Text(stderr, failure);
+                writeEmitText(stderr, failure);
+                fprintf(stderr, "\n");
+            }
+            fprintf(report, "ERROR\t%s\t", v->m_method);
+            for (const char* p = v->m_text; *p != 0; p++)
+            {
+                if (*p == '\n')
+                    fputs(" ; ", report);
+                else
+                    fputc(*p, report);
+            }
+            fprintf(report, "\n");
+            continue;
+        }
+        const uint8* bytes = code.getBuffer();
+        const char* start = v->m_text;
+        for (uint i = 0; i < lines; i++)
+        {
+            const char* end = strchr(start, '\n');
+            const size_t length = (end != NULL) ? (size_t)(end - start) : strlen(start);
+            const uint8* b = bytes + i * 4;
+            const uint32 word = (uint32)b[0] | ((uint32)b[1] << 8) | ((uint32)b[2] << 16) | ((uint32)b[3] << 24);
+            if (!countOnly)
+                fprintf(stdout, "%.*s\t%08x\n", (int)length, start, (unsigned)word);
+            printed++;
+            if (end != NULL)
+                start = end + 1;
+        }
+    }
+    if (countOnly)
+        printf("%u\n", (unsigned)printed);
+    fflush(stdout);
+    fflush(stderr);
+    return (errors != 0) ? 1 : 0;
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// RV64: rv64emit [--count] runs every vector of the RV64Emitter tables
+// (tests/riscv/RV64EmitterVectors.inc) through its method and finish(), with
+// every extension (RiscvFeatureSet::all()). The output is as for a64emit: one
+// "<llvm text>\t<word, 8 hex digits>" line per instruction line of a vector,
+// for the comparison with llvm-mc (tests/riscv/tools/rv64_golden.py). A vector
+// whose emitter throws, or emits another number of bytes than its text has
+// lines, prints "ERROR\t<method>\t<text>" and the exit status is 1.
+
+static int runRv64Emit(bool countOnly)
+{
+    FILE* report = countOnly ? stderr : stdout;
+    uint printed = 0;
+    uint errors = 0;
+    for (const RV64Vector* v = g_rv64Vectors; v->m_method != NULL; v++)
+    {
+        const uint lines = countEmitLines(v->m_text);
+        rv64::RV64Emitter emitter(RiscvFeatureSet::all());
+        bool threw = false;
+        cString failure;
+        XSTL_TRY
+        {
+            v->m_emit(emitter);
+            emitter.finish();
+        }
+        XSTL_CATCH(cException& e)
+        {
+            threw = true;
+            failure = describeException(e);
+        }
+        const cBuffer& code = emitter.getCode();
+        if (!threw && code.getSize() != lines * 4)
+        {
+            fprintf(stderr, "rv64emit: %s '%s': %u bytes emitted, %u expected\n",
+                    v->m_method, v->m_text, (unsigned)code.getSize(), (unsigned)(lines * 4));
+            threw = true;
+        }
+        if (threw)
+        {
+            errors++;
+            if (failure.length() != 0)
+            {
+                fprintf(stderr, "rv64emit: %s '%s': ", v->m_method, v->m_text);
+                writeEmitText(stderr, failure);
                 fprintf(stderr, "\n");
             }
             fprintf(report, "ERROR\t%s\t", v->m_method);
@@ -3211,6 +3296,7 @@ static void usage()
 {
     fprintf(stderr, "usage: dismount_cli asm|dis|run [--bits 16|32|64] < input\n"
                     "       dismount_cli a64emit [--count]\n"
+                    "       dismount_cli rv64emit [--count]\n"
                     "       dismount_cli asm|dis|run|features|entries --arch a32|t32|a64"
                     " [--mattr +feature,-feature] < input\n"
                     "       dismount_cli asm|dis|sweep|features|entries|set --arch rv32|rv64"
@@ -3240,7 +3326,7 @@ int main(int argc, char* argv[])
     bool riscvCompress = true;
     uint riscvVlen = 128;
     int legalizeMode = LEGALIZE_NONE;
-    bool a64Count = false;
+    bool emitCount = false;
     for (int i = 2; i < argc; i++)
     {
         if (strcmp(argv[i], "--arch") == 0 && i + 1 < argc &&
@@ -3297,7 +3383,7 @@ int main(int argc, char* argv[])
         }
         else if (strcmp(argv[i], "--count") == 0)
         {
-            a64Count = true;
+            emitCount = true;
         }
         else if (strcmp(argv[i], "--legalize") == 0 && i + 1 < argc)
         {
@@ -3357,8 +3443,10 @@ int main(int argc, char* argv[])
     }
 
     if (strcmp(argv[1], "a64emit") == 0)
-        return runA64Emit(a64Count);
-    if (a64Count)
+        return runA64Emit(emitCount);
+    if (strcmp(argv[1], "rv64emit") == 0)
+        return runRv64Emit(emitCount);
+    if (emitCount)
     {
         usage();
         return 2;
