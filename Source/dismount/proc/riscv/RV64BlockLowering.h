@@ -128,6 +128,10 @@ public:
     // branch over a jal). See emitLocalBranch()
     void setLongLocalBranches(bool longLocalBranches);
 
+    // The jump to another guest block: false (auipc+jalr, +-2 GiB) or true
+    // (jal, +-1 MiB). See RV64Lowering::setNearLinks()
+    void setNearLinks(bool nearLinks);
+
 protected:
     // BlockLoweringBase hooks (see SemanticLoweringSupport.h)
     virtual bool lowerOperation(const SemanticInstruction& instruction);
@@ -194,9 +198,9 @@ protected:
      *                 FIXUP_JAL20 with near links). Clobbers t6 (not in near mode)
      * emitJumpIf    - the jump taken when reg (of 'bits') is non-zero or zero,
      *                 written as the inverted test over emitJump()
-     * emitExit      - pcRegister (a guest address, not a0) goes to the program
+     * emitExit      - pcRegister (a guest address, not a1 or t6) goes to the program
      *                 counter slot, 'reason' (SemanticExit) to the reason slot,
-     *                 then a jump to getExitLabel(). Clobbers a0 and t6
+     *                 then a jump to getExitLabel(). Clobbers a1 and t6 (a2 for a constant pc)
      * emitExitConstant - the same with the constant guest address 'pc' (the
      *                 module base plus pc in a module relative block)
      */
@@ -277,6 +281,8 @@ private:
     cString m_moduleBaseSymbol;
     // See setLongLocalBranches()
     bool m_longLocalBranches;
+    // See setNearLinks()
+    bool m_nearLinks;
 };
 
 #endif // __TBA_DISMOUNT_PROC_RISCV_RV64BLOCKLOWERING_H

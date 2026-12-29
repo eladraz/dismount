@@ -62,12 +62,13 @@ uint fixupSize(rv64::FixupKind kind)
 void lowerOnce(const SemanticBlock& block, const SemanticRegisterMap& registerMap,
                const RiscvFeatureSet& features, bool isModuleRelative,
                const cString& moduleBaseSymbol, bool longLocalBranches,
-               SemanticLoweredBlock& result)
+               bool nearLinks, SemanticLoweredBlock& result)
 {
     SemanticLoweredBlock lowered;
     RV64BlockLowering lowering(block, registerMap, lowered, features,
                                isModuleRelative, moduleBaseSymbol);
     lowering.setLongLocalBranches(longLocalBranches);
+    lowering.setNearLinks(nearLinks);
     lowering.lower();
     lowering.finishBlock();
     result = lowered;
@@ -78,7 +79,6 @@ void lowerOnce(const SemanticBlock& block, const SemanticRegisterMap& registerMa
 namespace rv64lowering {
 
 // The coverage of the groups which are not written yet answers false
-bool isSupportedCore(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedMemory(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedModule(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedAlu(SemanticOperation::Operation, const SemanticType&) { return false; }
@@ -127,7 +127,8 @@ RV64BlockLowering::RV64BlockLowering(const SemanticBlock& block,
     m_features(features),
     m_isModuleRelative(isModuleRelative),
     m_moduleBaseSymbol(moduleBaseSymbol),
-    m_longLocalBranches(false)
+    m_longLocalBranches(false),
+    m_nearLinks(false)
 {
     // The state and the memory base: distinct, and in s1-s11
     uint state = 0;
@@ -182,6 +183,11 @@ void RV64BlockLowering::setLongLocalBranches(bool longLocalBranches)
     m_longLocalBranches = longLocalBranches;
 }
 
+void RV64BlockLowering::setNearLinks(bool nearLinks)
+{
+    m_nearLinks = nearLinks;
+}
+
 bool RV64BlockLowering::lowerOperation(const SemanticInstruction& instruction)
 {
     m_instruction = &instruction;
@@ -202,7 +208,6 @@ bool RV64BlockLowering::lowerOperation(const SemanticInstruction& instruction)
 
 // The group methods: each answers false until its group file is written. The
 // group file defines the method and removes the stub from this file
-bool RV64BlockLowering::lowerCore(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerMemory(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerModule(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerAlu(const SemanticInstruction&) { return false; }
@@ -221,11 +226,6 @@ bool RV64BlockLowering::lowerAtomic(const SemanticInstruction&) { return false; 
 void RV64BlockLowering::loadModuleBase(rv64::Reg)
 {
     fail("the module base is not implemented");
-}
-
-void RV64BlockLowering::emitFallThroughJump(uint64)
-{
-    fail("the fall-through jump is not implemented");
 }
 
 uint RV64BlockLowering::getCodeOffset() const
@@ -561,14 +561,14 @@ void RV64Lowering::lowerBlock(const SemanticBlock& block,
     XSTL_TRY
     {
         lowerOnce(block, registerMap, m_features, m_isModuleRelative,
-                  m_moduleBaseSymbol, false, result);
+                  m_moduleBaseSymbol, false, m_nearLinks, result);
     }
     XSTL_CATCH(rv64::RV64RangeError&)
     {
         // A local branch is beyond its +-4 KiB field (only finish() throws
         // this): the block is lowered again with the long form of the branches
         lowerOnce(block, registerMap, m_features, m_isModuleRelative,
-                  m_moduleBaseSymbol, true, result);
+                  m_moduleBaseSymbol, true, m_nearLinks, result);
     }
 }
 

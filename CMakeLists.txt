@@ -247,6 +247,7 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/assembler/proc/riscv/RV64EmitterAtomic.cpp
 	Source/dismount/assembler/proc/riscv/RV64EmitterFloat.cpp
 	Source/dismount/proc/riscv/RV64Lowering.cpp
+	Source/dismount/proc/riscv/RV64LoweringCore.cpp
 	Source/dismount/proc/riscv/RV64TargetArchitecture.cpp
 	Source/dismount/assembler/proc/riscv/RV64EmitterInteger.cpp
 	Source/dismount/assembler/proc/riscv/RV64EmitterConstants.cpp
