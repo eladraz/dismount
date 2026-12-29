@@ -84,7 +84,6 @@ bool isSupportedAlu(SemanticOperation::Operation, const SemanticType&) { return 
 bool isSupportedShift(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedInteger(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedBits(SemanticOperation::Operation, const SemanticType&) { return false; }
-bool isSupportedFloat(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedConvert(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedFloatRules(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedWide(SemanticOperation::Operation, const SemanticType&) { return false; }
@@ -212,7 +211,6 @@ bool RV64BlockLowering::lowerAlu(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerShift(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerInteger(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerBits(const SemanticInstruction&) { return false; }
-bool RV64BlockLowering::lowerFloat(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerConvert(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerFloatRules(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerWide(const SemanticInstruction&) { return false; }
