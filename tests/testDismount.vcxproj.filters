@@ -57,6 +57,9 @@
     <ClCompile Include="TestRV64Emitter.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestRV64EmitterBits.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestRV64EmitterFloatErrors.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
