@@ -36,12 +36,12 @@
 #include "riscv/RV64EmitterVectors.inc"
 
 // Every method needs at least one vector, except the ones with dedicated tests
-static const bool g_strictCoverage = false;
+static const bool g_strictCoverage = true;
 
 // Members with no word of their own, or whose words are checked by the group tests that own them (the constructor,
 // the buffer, labels, externals, the features, the immediate predicates)
 static const char* const g_testedElsewhere[] = {
-    "RV64Emitter", "getOffset", "getCode", "hasFeature", "setReservedRegisters", "newLabel", "bind", "addExternal",
+    "RV64Emitter", "getOffset", "getCode", "emit", "hasFeature", "setReservedRegisters", "newLabel", "bind", "addExternal",
     "finish", "getExternals", "patch", "isInRange", "fitsImm12", "moveImmediateLength",
 };
 
@@ -267,13 +267,38 @@ public:
             if (!runVector(*v))
                 failed++;
         }
-        printf("RV64Emitter vectors run: %u, failed: %u\n", (unsigned)run, (unsigned)failed);
+        printf("RV64Emitter vectors: %u run, %u failed\n", (unsigned)run, (unsigned)failed);
         TESTS_ASSERT(failed == 0);
+    }
+
+    // emit() writes one word as it is, little endian, and refuses after finish()
+    void testEmit()
+    {
+        rv64::RV64Emitter e(RiscvFeatureSet::all());
+        e.emit(0x02a00513);
+        e.emit(0x00008067);
+        TESTS_ASSERT(e.getOffset() == 8);
+        const uint8* b = e.getCode().getBuffer();
+        TESTS_ASSERT(b[0] == 0x13 && b[1] == 0x05 && b[2] == 0xa0 && b[3] == 0x02);
+        TESTS_ASSERT(b[4] == 0x67 && b[5] == 0x80 && b[6] == 0x00 && b[7] == 0x00);
+        e.finish();
+        bool threw = false;
+        XSTL_TRY
+        {
+            e.emit(0x13);
+        }
+        XSTL_CATCH(cException&)
+        {
+            threw = true;
+        }
+        TESTS_ASSERT(threw);
+        TESTS_ASSERT(e.getOffset() == 8);
     }
 
     virtual void test()
     {
         testHeader();
+        testEmit();
         testMethodTable();
         testFeatures();
         testVectors();

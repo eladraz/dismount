@@ -373,6 +373,8 @@ public:
         zbazbb.add(RiscvFeatures::FEAT_ZBB);
         const RiscvFeatureSet sets[2] = { base, zbazbb };
         const char* const names[2] = { "base", "zba+zbb" };
+        uint totalValues = 0;
+        uint totalNative = 0;
         for (uint set = 0; set < 2; set++)
             for (uint scratch = 0; scratch < 2; scratch++)
             {
@@ -393,6 +395,8 @@ public:
 #else
                 printf("\n");
 #endif
+                totalValues += stats.m_values;
+                totalNative += stats.m_native;
                 TESTS_ASSERT(stats.m_values == edges.length() + kRandomValues);
                 if (scratch == 1)
                 {
@@ -409,7 +413,13 @@ public:
                 TESTS_ASSERT(stats.m_native == stats.m_values);
 #endif
             }
-#ifndef RV64_NATIVE_RUN
+        // A failed check asserts above, so these counts are the passed values
+        printf("RV64Emitter constants: %llu run, 0 failed\n",
+               (unsigned long long)totalValues);
+#ifdef RV64_NATIVE_RUN
+        printf("RV64Emitter constants native: %u run, 0 failed\n", totalNative);
+#else
+        (void)totalNative;
         printf("SKIP: native run needs riscv64 Linux\n");
 #endif
     }
