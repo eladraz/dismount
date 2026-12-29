@@ -242,6 +242,7 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/proc/riscv/RiscvStreamDisassembler.cpp
 	Source/dismount/assembler/proc/riscv/RiscvAssembler.cpp
 	Source/dismount/assembler/proc/riscv/RiscvAssemblerPseudo.cpp
+	Source/dismount/assembler/proc/riscv/RV64Emitter.cpp
 )
 
 add_library(dismount_static STATIC ${DISMOUNT_LIB_FILES})
@@ -298,6 +299,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestA64EmitterInteger.cpp
 		tests/TestA64EmitterFloat.cpp
 		tests/TestA64EmitterSimd.cpp
+		tests/TestRV64Emitter.cpp
 		tests/TestRiscvDisassembler.cpp
 		tests/TestRiscvVector.cpp
 		tests/TestArm64Sve.cpp

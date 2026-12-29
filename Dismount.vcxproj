@@ -203,6 +203,7 @@
     <ClCompile Include="Source\dismount\proc\riscv\RiscvStreamDisassembler.cpp" />
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RiscvAssembler.cpp" />
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RiscvAssemblerPseudo.cpp" />
+    <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64Emitter.cpp" />
     <ClCompile Include="Source\dismount\proc\ia32\IA32IntelNotation.cpp" />
     <ClCompile Include="Source\dismount\proc\ia32\IA32Opcode.cpp" />
     <ClCompile Include="Source\dismount\proc\ia32\IA32StreamDisassembler.cpp" />
@@ -240,6 +241,7 @@
     <ClInclude Include="Source\dismount\assembler\proc\arm\A64EmitterSupport.h" />
     <ClInclude Include="Include\dismount\assembler\proc\riscv\RiscvAssembler.h" />
     <ClInclude Include="Include\dismount\assembler\proc\riscv\RiscvAssemblerInternal.h" />
+    <ClInclude Include="Include\dismount\assembler\proc\riscv\RV64Emitter.h" />
     <ClInclude Include="Include\dismount\assembler\proc\arm\ArmAssemblerA32.h" />
     <ClInclude Include="Include\dismount\proc\arm\ArmInstructionSet.h" />
     <ClInclude Include="Include\dismount\proc\arm\ArmFeatures.h" />

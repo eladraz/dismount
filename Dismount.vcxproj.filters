@@ -594,6 +594,9 @@
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RiscvAssemblerPseudo.cpp">
       <Filter>assembler\proc\riscv</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64Emitter.cpp">
+      <Filter>assembler\proc\riscv</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\ia32\IA32SemanticTableSimd.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -684,6 +687,9 @@
       <Filter>assembler\proc\riscv</Filter>
     </ClInclude>
     <ClInclude Include="Include\dismount\assembler\proc\riscv\RiscvAssemblerInternal.h">
+      <Filter>assembler\proc\riscv</Filter>
+    </ClInclude>
+    <ClInclude Include="Include\dismount\assembler\proc\riscv\RV64Emitter.h">
       <Filter>assembler\proc\riscv</Filter>
     </ClInclude>
     <ClInclude Include="Include\dismount\assembler\proc\arm\ArmAssemblerA32.h">
