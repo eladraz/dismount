@@ -58,8 +58,8 @@ struct SemanticLoweredBlock {
 };
 
 /*
- * The exits of translated code which the runtime completes, for a lowering
- * which emits them (the A64 lowering, shown here for x86 guests)
+ * The exits of translated code which the runtime completes, for any lowering
+ * which emits them (the examples below are for x86 guests)
  *
  * The lowered code writes a guest address into the program counter slot and
  * the exit reason into its slot, then leaves through the exit label. It passes
@@ -87,15 +87,15 @@ struct SemanticLoweredBlock {
  * The x87 ones also read the control word, the tags and the top of the stack,
  * and update the status word (exception flags, C1, and C2 for an argument of
  * fptan / fsin / fcos / fsincos out of range), the tags and the top. The other
- * numbers (IN, OUT, the reciprocal estimates) have operands, and the A64
- * lowering refuses them; it never emits 4.
+ * numbers (IN, OUT, the reciprocal estimates) have operands, and a lowering
+ * refuses them; it never emits 4.
  *
  * EXIT_INSTRUCTION: the program counter is the address OF a guest instruction
  * which was not run at all, and there is no number. The runtime runs that one
  * instruction over the guest state, continues after it, and handles the trap
  * or memory fault it may raise. A translator which has the block can use
  * SemanticInterpreter::runGuestInstruction with the index of the instruction
- * at that address. The A64 lowering uses it for an x87 instruction with an
+ * at that address. A lowering uses it for an x87 instruction with an
  * 80-bit operation which is not inline (arithmetic, conversions, compares,
  * classification). Bits 8-63 of the reason are zero.
  *
@@ -131,8 +131,8 @@ public:
         // A return to the guest address in the program counter slot
         EXIT_RETURN = 3,
         // A trap: the program counter slot holds the trapping instruction;
-        // bits 8-15 are the trap kind, bits 16-63 the trap number (the A64
-        // lowering keeps the reason in 32 bits and refuses a larger number)
+        // bits 8-15 are the trap kind, bits 16-63 the trap number (a lowering
+        // keeps the reason in 32 bits and refuses a larger number)
         EXIT_TRAP = 4,
         // A runtime helper: the program counter slot holds the guest address
         // after the helper; bits 16-63 are the helper number

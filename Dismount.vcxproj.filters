@@ -600,8 +600,11 @@
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterBits.cpp">
       <Filter>assembler\proc\riscv</Filter>
     </ClCompile>
-    <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterFloat.cpp">
-      <Filter>assembler\proc\riscv</Filter>
+    <ClCompile Include="Source\dismount\proc\riscv\RV64Lowering.cpp">
+      <Filter>proc\riscv</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\riscv\RV64TargetArchitecture.cpp">
+      <Filter>proc\riscv</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\ia32\IA32SemanticTableSimd.cpp">
       <Filter>Source Files</Filter>
@@ -675,6 +678,9 @@
     <ClCompile Include="Source\dismount\assembler\DependencyException.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterFloat.cpp">
+      <Filter>assembler\proc\riscv</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Include\dismount\assembler\Stack.h">
@@ -697,6 +703,12 @@
     </ClInclude>
     <ClInclude Include="Include\dismount\assembler\proc\riscv\RV64Emitter.h">
       <Filter>assembler\proc\riscv</Filter>
+    </ClInclude>
+    <ClInclude Include="Include\dismount\proc\riscv\RV64Lowering.h">
+      <Filter>proc\riscv</Filter>
+    </ClInclude>
+    <ClInclude Include="Include\dismount\proc\riscv\RV64TargetArchitecture.h">
+      <Filter>proc\riscv</Filter>
     </ClInclude>
     <ClInclude Include="Include\dismount\assembler\proc\arm\ArmAssemblerA32.h">
       <Filter>assembler\proc\arm</Filter>
@@ -900,6 +912,9 @@
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\dismount\proc\arm\A64LoweringFloatSupport.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\dismount\proc\riscv\RV64BlockLowering.h">
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="Include\dismount\proc\arm\ArmSemantics.h">

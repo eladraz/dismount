@@ -206,6 +206,8 @@
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64Emitter.cpp" />
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterBits.cpp" />
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterFloat.cpp" />
+    <ClCompile Include="Source\dismount\proc\riscv\RV64Lowering.cpp" />
+    <ClCompile Include="Source\dismount\proc\riscv\RV64TargetArchitecture.cpp" />
     <ClCompile Include="Source\dismount\proc\ia32\IA32IntelNotation.cpp" />
     <ClCompile Include="Source\dismount\proc\ia32\IA32Opcode.cpp" />
     <ClCompile Include="Source\dismount\proc\ia32\IA32StreamDisassembler.cpp" />
@@ -244,6 +246,8 @@
     <ClInclude Include="Include\dismount\assembler\proc\riscv\RiscvAssembler.h" />
     <ClInclude Include="Include\dismount\assembler\proc\riscv\RiscvAssemblerInternal.h" />
     <ClInclude Include="Include\dismount\assembler\proc\riscv\RV64Emitter.h" />
+    <ClInclude Include="Include\dismount\proc\riscv\RV64Lowering.h" />
+    <ClInclude Include="Include\dismount\proc\riscv\RV64TargetArchitecture.h" />
     <ClInclude Include="Include\dismount\assembler\proc\arm\ArmAssemblerA32.h" />
     <ClInclude Include="Include\dismount\proc\arm\ArmInstructionSet.h" />
     <ClInclude Include="Include\dismount\proc\arm\ArmFeatures.h" />
@@ -307,6 +311,7 @@
     <ClInclude Include="Source\dismount\proc\arm\A64LoweringWideSupport.h" />
     <ClInclude Include="Source\dismount\proc\arm\A64LoweringShared.h" />
     <ClInclude Include="Source\dismount\proc\arm\A64LoweringFloatSupport.h" />
+    <ClInclude Include="Source\dismount\proc\riscv\RV64BlockLowering.h" />
     <ClInclude Include="Include\dismount\proc\arm\ArmSemantics.h" />
     <ClInclude Include="Include\dismount\proc\arm\ArmSemanticInternal.h" />
     <ClInclude Include="Include\dismount\proc\arm\ArmSemanticVfp.h" />
