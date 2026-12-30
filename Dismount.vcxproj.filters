@@ -333,6 +333,27 @@
     <ClCompile Include="Source\dismount\assembler\proc\arm\ArmAssemblerA32.cpp">
       <Filter>assembler\proc\arm</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64Emitter.cpp">
+      <Filter>assembler\proc\arm</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterMemory.cpp">
+      <Filter>assembler\proc\arm</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterBits.cpp">
+      <Filter>assembler\proc\arm</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterInteger.cpp">
+      <Filter>assembler\proc\arm</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterAtomic.cpp">
+      <Filter>assembler\proc\arm</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterFloat.cpp">
+      <Filter>assembler\proc\arm</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterSimd.cpp">
+      <Filter>assembler\proc\arm</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\ArmInstructionSet.cpp">
       <Filter>proc\arm</Filter>
     </ClCompile>
@@ -531,6 +552,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Include\dismount\assembler\proc\arm\ArmAssembler.h">
+      <Filter>assembler\proc\arm</Filter>
+    </ClInclude>
+    <ClInclude Include="Include\dismount\assembler\proc\arm\A64Emitter.h">
       <Filter>assembler\proc\arm</Filter>
     </ClInclude>
     <ClInclude Include="Include\dismount\assembler\proc\riscv\RiscvAssembler.h">

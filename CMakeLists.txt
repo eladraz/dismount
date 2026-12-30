@@ -129,6 +129,13 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/proc/arm/Arm64SemanticLiftSmeConvert.cpp
 	Source/dismount/assembler/proc/arm/ArmAssembler.cpp
 	Source/dismount/assembler/proc/arm/ArmAssemblerA32.cpp
+	Source/dismount/assembler/proc/arm/A64Emitter.cpp
+	Source/dismount/assembler/proc/arm/A64EmitterMemory.cpp
+	Source/dismount/assembler/proc/arm/A64EmitterAtomic.cpp
+	Source/dismount/assembler/proc/arm/A64EmitterBits.cpp
+	Source/dismount/assembler/proc/arm/A64EmitterInteger.cpp
+	Source/dismount/assembler/proc/arm/A64EmitterFloat.cpp
+	Source/dismount/assembler/proc/arm/A64EmitterSimd.cpp
 	Source/dismount/proc/arm/ArmInstructionSet.cpp
 	# RISC-V: the architecture description and the semantic layer
 	Source/dismount/proc/riscv/RiscvArchitecture.cpp
@@ -243,6 +250,14 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestAMD64Disassembler.cpp
 		tests/TestAMD64Assembler.cpp
 		tests/TestArm64Disassembler.cpp
+		tests/TestA64Emitter.cpp
+		tests/TestA64EmitterCore.cpp
+		tests/TestA64EmitterMemory.cpp
+		tests/TestA64EmitterAtomic.cpp
+		tests/TestA64EmitterBits.cpp
+		tests/TestA64EmitterInteger.cpp
+		tests/TestA64EmitterFloat.cpp
+		tests/TestA64EmitterSimd.cpp
 		tests/TestRiscvDisassembler.cpp
 		tests/TestRiscvVector.cpp
 		tests/TestArm64Sve.cpp
@@ -267,6 +282,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestSemanticLoweringInteger.cpp
 		tests/TestSemanticLoweringArm64.cpp
 		tests/TestSemanticLoweringRiscv.cpp
+		tests/TestSemanticLoweringGolden.cpp
 		tests/TestSemanticFloatRiscv.cpp
 		tests/TestArm64Semantics.cpp
 		tests/TestArm64SemanticsSve.cpp

@@ -119,6 +119,13 @@
     <ClCompile Include="Source\dismount\proc\ia32\IA32SemanticTableSimd.cpp" />
     <ClCompile Include="Source\dismount\assembler\proc\arm\ArmAssembler.cpp" />
     <ClCompile Include="Source\dismount\assembler\proc\arm\ArmAssemblerA32.cpp" />
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64Emitter.cpp" />
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterMemory.cpp" />
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterAtomic.cpp" />
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterBits.cpp" />
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterSimd.cpp" />
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterInteger.cpp" />
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterFloat.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\ArmInstructionSet.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\ArmFeatures.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\ArmOpcode.cpp" />
@@ -189,6 +196,7 @@
   <ItemGroup>
     <ClInclude Include="Include\dismount\assembler\AssemblerInterface.h" />
     <ClInclude Include="Include\dismount\assembler\proc\arm\ArmAssembler.h" />
+    <ClInclude Include="Include\dismount\assembler\proc\arm\A64Emitter.h" />
     <ClInclude Include="Include\dismount\assembler\proc\riscv\RiscvAssembler.h" />
     <ClInclude Include="Include\dismount\assembler\proc\riscv\RiscvAssemblerInternal.h" />
     <ClInclude Include="Include\dismount\assembler\proc\arm\ArmAssemblerA32.h" />

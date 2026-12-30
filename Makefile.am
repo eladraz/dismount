@@ -126,6 +126,13 @@ libdismount_la_SOURCES = Source/dismount/DefaultOpcodeDataFormatter.cpp         
                          Source/dismount/proc/arm/Arm64SemanticLiftSmeConvert.cpp \
                          Source/dismount/assembler/proc/arm/ArmAssembler.cpp \
                          Source/dismount/assembler/proc/arm/ArmAssemblerA32.cpp \
+                         Source/dismount/assembler/proc/arm/A64Emitter.cpp \
+                         Source/dismount/assembler/proc/arm/A64EmitterMemory.cpp \
+                         Source/dismount/assembler/proc/arm/A64EmitterAtomic.cpp \
+                         Source/dismount/assembler/proc/arm/A64EmitterBits.cpp \
+                         Source/dismount/assembler/proc/arm/A64EmitterInteger.cpp \
+                         Source/dismount/assembler/proc/arm/A64EmitterFloat.cpp \
+                         Source/dismount/assembler/proc/arm/A64EmitterSimd.cpp \
                          Source/dismount/proc/arm/ArmInstructionSet.cpp \
                          Source/dismount/proc/arm/ArmFeatures.cpp \
                          Source/dismount/proc/arm/ArmOpcode.cpp \
