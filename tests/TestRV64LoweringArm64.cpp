@@ -27,7 +27,7 @@
 namespace {
 
 // The rows the suites must pass, raised as the lowering groups land
-const uint kRequireRows = 1794;
+const uint kRequireRows = 1796;
 
 // The ARM64 rows for the RV64 target: the state is s11 and the memory base s10
 class Rv64ArmRowSource : public loweringdiff::arm64rows::ArmRowSource {

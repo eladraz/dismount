@@ -188,6 +188,7 @@
     <ClCompile Include="TestRV64LoweringAlu.cpp" />
     <ClCompile Include="TestRV64LoweringSynthetic.cpp" />
     <ClCompile Include="TestRV64LoweringCarry.cpp" />
+    <ClCompile Include="TestRV64LoweringBits.cpp" />
     <ClCompile Include="TestRV64EmitterAtomic.cpp" />
     <ClCompile Include="TestRV64EmitterConstants.cpp" />
     <ClCompile Include="TestRiscvDisassembler.cpp" />
