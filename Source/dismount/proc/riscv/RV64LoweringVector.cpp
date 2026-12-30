@@ -11,12 +11,15 @@
  * the NaN policy of the guest.
  *
  * NaN policy (the scalar one of RV64LoweringFloat.cpp and RV64LoweringConvert.cpp,
- * per lane): a RISC-V guest keeps the canonical NaN of the operation. An ARM or
- * IA-32 guest gets the NaN the A64 hardware gives with FPCR.DN = 0, which the
+ * per lane): a RISC-V guest keeps the canonical NaN of the operation. An ARM
+ * guest gets the NaN the A64 hardware gives with FPCR.DN = 0, which the
  * interpreter gives too: the first signaling NaN operand, else the first NaN
- * operand, quieted (the payload is kept). A narrowing packs the payload into the
- * top fraction bits and a widening places it at the top, as the interpreter does.
- * Compares and selects are exact (no NaN rule), and so is negation.
+ * operand, quieted (the payload is kept). An IA-32 or AMD64 guest gets the x86
+ * rule of the scalar lowering (RV64LoweringFloat.cpp): the first NaN operand
+ * quieted, and the negative default NaN for an invalid operation. A narrowing
+ * packs the payload into the top fraction bits and a widening places it at the
+ * top, as the interpreter does (the same for every non-RISC-V guest). Compares
+ * and selects are exact (no NaN rule), and so is negation.
  *
  * Masks: the result of a vector OP_COMPARE is a mask of one bit per lane (bit i is
  * the boolean of lane i), stored as one byte. OP_SELECT takes the mask the same
@@ -115,6 +118,12 @@ uint64 quietBitOf(uint bits)
     return (bits == 64) ? ((uint64)1 << 51) : ((uint64)1 << 22);
 }
 
+// The default NaN of the IA-32 and AMD64 guests: negative, quiet, zero payload
+uint64 x86DefaultNanOf(uint bits)
+{
+    return (bits == 64) ? (uint64)0xFFF8000000000000ULL : (uint64)0xFFC00000ULL;
+}
+
 // The bits of 2^exponent (a normal power of two of the width)
 uint64 powerOfTwoBits(uint bits, int exponent)
 {
@@ -197,10 +206,10 @@ bool emitCompare(rv64::RV64Emitter& e, rv64::FpFormat fmt,
 }
 
 /*
- * The NaN selection of an ARM or IA-32 guest for a lane of a two operand
- * operation: the hardware wrote f3 from f0 and f1. The first signaling NaN
- * operand (f0 before f1) is chosen, else the first NaN operand, quieted, and
- * written over f3. Clobbers t0-t4 and a3.
+ * The ARM NaN selection of an ARM guest for a lane of a two operand operation:
+ * the hardware wrote f3 from f0 and f1. The first signaling NaN operand (f0
+ * before f1) is chosen, else the first NaN operand, quieted, and written over
+ * f3. Clobbers t0-t4, t6 and a3.
  */
 void emitNanSelection(rv64::RV64Emitter& e, uint bits)
 {
@@ -231,6 +240,47 @@ void emitNanSelection(rv64::RV64Emitter& e, uint bits)
         e.fmvToInt(fmt, rv64::T0, (rv64::FReg)k);
         e.j(merge);
     }
+    e.bind(merge);
+    e.moveImmediate(rv64::T1, quietBitOf(bits), rv64::T6);
+    e.op(rv64::RegOp::OR, rv64::T0, rv64::T0, rv64::T1);
+    e.fmvFromInt(fmt, rv64::F3, rv64::T0);
+    e.bind(done);
+}
+
+/*
+ * The x86 NaN selection (IA-32 and AMD64) for a lane of a two operand operation,
+ * as the scalar one (RV64LoweringFloat.cpp): the hardware wrote f3 from f0 and
+ * f1. The first NaN operand (f0, then f1) is chosen and quieted and written over
+ * f3; without a NaN operand, a NaN result is the negative default NaN. Clobbers
+ * t0-t3 and t6.
+ */
+void emitX86NanSelection(rv64::RV64Emitter& e, uint bits)
+{
+    const rv64::FpFormat fmt = fmtOf(bits);
+    const rv64::Label pickFirst = e.newLabel();
+    const rv64::Label pickSecond = e.newLabel();
+    const rv64::Label merge = e.newLabel();
+    const rv64::Label done = e.newLabel();
+    e.fclass(fmt, rv64::T2, rv64::F0);
+    e.opImm(rv64::ImmOp::ANDI, rv64::T0, rv64::T2, CLASS_NAN);
+    e.branch(rv64::BranchOp::BNE, rv64::T0, rv64::ZERO, pickFirst);
+    e.fclass(fmt, rv64::T3, rv64::F1);
+    e.opImm(rv64::ImmOp::ANDI, rv64::T0, rv64::T3, CLASS_NAN);
+    e.branch(rv64::BranchOp::BNE, rv64::T0, rv64::ZERO, pickSecond);
+
+    // No NaN operand: a NaN result is the invalid operation's default NaN
+    e.fclass(fmt, rv64::T2, rv64::F3);
+    e.opImm(rv64::ImmOp::ANDI, rv64::T0, rv64::T2, CLASS_NAN);
+    e.branch(rv64::BranchOp::BEQ, rv64::T0, rv64::ZERO, done);
+    e.moveImmediate(rv64::T0, x86DefaultNanOf(bits), rv64::T6);
+    e.fmvFromInt(fmt, rv64::F3, rv64::T0);
+    e.j(done);
+
+    e.bind(pickSecond);
+    e.fmvToInt(fmt, rv64::T0, rv64::F1);
+    e.j(merge);
+    e.bind(pickFirst);
+    e.fmvToInt(fmt, rv64::T0, rv64::F0);
     e.bind(merge);
     e.moveImmediate(rv64::T1, quietBitOf(bits), rv64::T6);
     e.op(rv64::RegOp::OR, rv64::T0, rv64::T0, rv64::T1);
@@ -314,8 +364,10 @@ bool RV64BlockLowering::lowerVector(const SemanticInstruction& instruction)
     const SemanticOperation::Behavior behavior = instruction.getBehavior();
     const SemanticOperation::RoundingMode mode = instruction.getRoundingMode();
     rv64::RV64Emitter& e = m_emitter;
-    const bool isRiscv = (getGuestFloatRules(getBlock().getArchitecture()).m_nan ==
-                          GuestFloatRules::NAN_RISCV);
+    const GuestFloatRules::NanRule nanRule =
+            getGuestFloatRules(getBlock().getArchitecture()).m_nan;
+    const bool isRiscv = (nanRule == GuestFloatRules::NAN_RISCV);
+    const bool isX86 = (nanRule == GuestFloatRules::NAN_IA32);
 
     if (operation == SemanticOperation::OP_FLOAT_CONVERT)
     {
@@ -517,7 +569,9 @@ bool RV64BlockLowering::lowerVector(const SemanticInstruction& instruction)
         {
             loadSlotFp(rv64::F1, bOffset + lane * laneBytes, bits);
             e.fop(op, fmt, rv64::F3, rv64::F0, rv64::F1, rm);
-            if (!isRiscv)
+            if (isX86)
+                emitX86NanSelection(e, bits);
+            else if (!isRiscv)
                 emitNanSelection(e, bits);
         }
         storeSlotFp(rv64::F3, destinationOffset + lane * laneBytes, bits);
