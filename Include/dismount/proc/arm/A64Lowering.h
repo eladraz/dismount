@@ -254,6 +254,23 @@
  *    for another host, or words that must not depend on the host, set the
  *    features explicitly.
  *
+ *  NaN policy of the IA-32 and AMD64 guests
+ *    The NaN results of the x86 guests (the NaN operand, its quiet form and
+ *    its sign, the default NaN and the choice between two NaN operands):
+ *      with FEAT_AFP they are exact for every operation of the lowering,
+ *        packed float and fused multiply-add included (the hardware has the
+ *        x86 rules);
+ *      without FEAT_AFP (the software NaN path) they are exact for the scalar
+ *        add, subtract, multiply, divide and square root only. The packed
+ *        float and the fused multiply-add follow the ARM rule: the choice
+ *        between two NaN operands is the ARM one (the addend first), and the
+ *        default NaN of an infinity times zero with a quiet NaN addend is the
+ *        default NaN. The NaN class is the x86 one in all these cases, and a
+ *        single NaN operand is exact (its sign included, for the negated
+ *        forms).
+ *    The vfmadd, vfmsub, vfnmadd and vfnmsub negations keep the sign of a NaN
+ *    operand on both paths.
+ *
  *  Errors
  *    Any IR operation, width, operand or register map the lowering can't do
  *    throws cException naming the target ("A64"), the operation and the guest

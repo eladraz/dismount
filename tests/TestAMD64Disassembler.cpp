@@ -411,6 +411,82 @@ public:
             {{0x49, 0x0F, 0xC8}, 3, "bswap r8"},
             {{0xCC}, 1, "int3 "},
             {{0xF4}, 1, "hlt "},
+            // VEX (C5 and C4): the vvvv operand, VEX.L (ymm), VEX.pp (the
+            // mandatory prefix), and VEX.R / X / B. The bytes are the
+            // encodings of llvm-mc (Intel syntax)
+            {{0xC5, 0xE8, 0x58, 0xCB}, 4, "vaddps xmm1, xmm2, xmm3"},
+            {{0xC5, 0xED, 0x58, 0xCB}, 4, "vaddpd ymm1, ymm2, ymm3"},
+            {{0xC4, 0x41, 0x2A, 0x58, 0xCB}, 5, "vaddss xmm9, xmm10, xmm11"},
+            {{0xC5, 0xEB, 0x5C, 0x4B, 0x08}, 5,
+             "vsubsd xmm1, xmm2, qword ptr [rbx + 08h]"},
+            {{0xC4, 0x41, 0x44, 0x5E, 0x65, 0x00}, 6,
+             "vdivps ymm12, ymm7, yword ptr [r13 + 00h]"},
+            {{0xC5, 0x81, 0x59, 0x44, 0x24, 0x40}, 6,
+             "vmulpd xmm0, xmm15, oword ptr [rsp + 40h]"},
+            {{0xC5, 0xE2, 0x59, 0x10}, 4, "vmulss xmm2, xmm3, dword ptr [rax]"},
+            {{0xC4, 0xE2, 0x69, 0x98, 0x24, 0x25, 0x10, 0x20, 0x00, 0x00}, 10,
+             "vfmadd132ps xmm4, xmm2, oword ptr [0000000000002010h]"},
+            {{0xC5, 0x3B, 0x5E, 0xC1}, 4, "vdivsd xmm8, xmm8, xmm1"},
+            // The fused multiply-add forms (FMA3, map 0F 38) of every order and
+            // width (the bytes are llvm-mc's), and memory / ymm forms
+            // (vfmadd231ps and the others with the memory operand's size)
+            {{0xC4,0x42,0x29,0x98,0xCB}, 5, "vfmadd132ps xmm9, xmm10, xmm11"},
+            {{0xC4,0xC2,0xA9,0x98,0xF5}, 5, "vfmadd132pd xmm6, xmm10, xmm13"},
+            {{0xC4,0x42,0x11,0x99,0xD8}, 5, "vfmadd132ss xmm11, xmm13, xmm8"},
+            {{0xC4,0x42,0xA9,0x99,0xCB}, 5, "vfmadd132sd xmm9, xmm10, xmm11"},
+            {{0xC4,0xC2,0x61,0xA8,0xEE}, 5, "vfmadd213ps xmm5, xmm3, xmm14"},
+            {{0xC4,0x42,0xC9,0xA8,0xD1}, 5, "vfmadd213pd xmm10, xmm6, xmm9"},
+            {{0xC4,0x42,0x29,0xA9,0xCB}, 5, "vfmadd213ss xmm9, xmm10, xmm11"},
+            {{0xC4,0xC2,0x99,0xA9,0xE7}, 5, "vfmadd213sd xmm4, xmm12, xmm15"},
+            {{0xC4,0x42,0x01,0xB8,0xCA}, 5, "vfmadd231ps xmm9, xmm15, xmm10"},
+            {{0xC4,0x42,0xA9,0xB8,0xCB}, 5, "vfmadd231pd xmm9, xmm10, xmm11"},
+            {{0xC4,0xE2,0x51,0xB9,0xD8}, 5, "vfmadd231ss xmm3, xmm5, xmm0"},
+            {{0xC4,0x42,0xB9,0xB9,0xC3}, 5, "vfmadd231sd xmm8, xmm8, xmm11"},
+            {{0xC4,0x42,0x29,0x9A,0xCB}, 5, "vfmsub132ps xmm9, xmm10, xmm11"},
+            {{0xC4,0xE2,0x89,0x9A,0xD1}, 5, "vfmsub132pd xmm2, xmm14, xmm1"},
+            {{0xC4,0xC2,0x71,0x9B,0xFC}, 5, "vfmsub132ss xmm7, xmm1, xmm12"},
+            {{0xC4,0x42,0xA9,0x9B,0xCB}, 5, "vfmsub132sd xmm9, xmm10, xmm11"},
+            {{0xC4,0xE2,0x41,0xAA,0xCA}, 5, "vfmsub213ps xmm1, xmm7, xmm2"},
+            {{0xC4,0xC2,0xA9,0xAA,0xF5}, 5, "vfmsub213pd xmm6, xmm10, xmm13"},
+            {{0xC4,0x42,0x29,0xAB,0xCB}, 5, "vfmsub213ss xmm9, xmm10, xmm11"},
+            {{0xC4,0xE2,0xF9,0xAB,0xC3}, 5, "vfmsub213sd xmm0, xmm0, xmm3"},
+            {{0xC4,0xC2,0x61,0xBA,0xEE}, 5, "vfmsub231ps xmm5, xmm3, xmm14"},
+            {{0xC4,0x42,0xA9,0xBA,0xCB}, 5, "vfmsub231pd xmm9, xmm10, xmm11"},
+            {{0xC4,0x62,0x31,0xBB,0xFC}, 5, "vfmsub231ss xmm15, xmm9, xmm4"},
+            {{0xC4,0xC2,0x99,0xBB,0xE7}, 5, "vfmsub231sd xmm4, xmm12, xmm15"},
+            {{0xC4,0x42,0x29,0x9C,0xCB}, 5, "vfnmadd132ps xmm9, xmm10, xmm11"},
+            {{0xC4,0x62,0xE9,0x9C,0xF5}, 5, "vfnmadd132pd xmm14, xmm2, xmm5"},
+            {{0xC4,0xE2,0x51,0x9D,0xD8}, 5, "vfnmadd132ss xmm3, xmm5, xmm0"},
+            {{0xC4,0x42,0xA9,0x9D,0xCB}, 5, "vfnmadd132sd xmm9, xmm10, xmm11"},
+            {{0xC4,0x62,0x21,0xAC,0xEE}, 5, "vfnmadd213ps xmm13, xmm11, xmm6"},
+            {{0xC4,0xE2,0x89,0xAC,0xD1}, 5, "vfnmadd213pd xmm2, xmm14, xmm1"},
+            {{0xC4,0x42,0x29,0xAD,0xCB}, 5, "vfnmadd213ss xmm9, xmm10, xmm11"},
+            {{0xC4,0x62,0xD9,0xAD,0xE7}, 5, "vfnmadd213sd xmm12, xmm4, xmm7"},
+            {{0xC4,0xE2,0x41,0xBC,0xCA}, 5, "vfnmadd231ps xmm1, xmm7, xmm2"},
+            {{0xC4,0x42,0xA9,0xBC,0xCB}, 5, "vfnmadd231pd xmm9, xmm10, xmm11"},
+            {{0xC4,0x42,0x11,0xBD,0xD8}, 5, "vfnmadd231ss xmm11, xmm13, xmm8"},
+            {{0xC4,0xE2,0xF9,0xBD,0xC3}, 5, "vfnmadd231sd xmm0, xmm0, xmm3"},
+            {{0xC4,0x42,0x29,0x9E,0xCB}, 5, "vfnmsub132ps xmm9, xmm10, xmm11"},
+            {{0xC4,0x42,0xC9,0x9E,0xD1}, 5, "vfnmsub132pd xmm10, xmm6, xmm9"},
+            {{0xC4,0x62,0x31,0x9F,0xFC}, 5, "vfnmsub132ss xmm15, xmm9, xmm4"},
+            {{0xC4,0x42,0xA9,0x9F,0xCB}, 5, "vfnmsub132sd xmm9, xmm10, xmm11"},
+            {{0xC4,0x42,0x01,0xAE,0xCA}, 5, "vfnmsub213ps xmm9, xmm15, xmm10"},
+            {{0xC4,0x62,0xE9,0xAE,0xF5}, 5, "vfnmsub213pd xmm14, xmm2, xmm5"},
+            {{0xC4,0x42,0x29,0xAF,0xCB}, 5, "vfnmsub213ss xmm9, xmm10, xmm11"},
+            {{0xC4,0x42,0xB9,0xAF,0xC3}, 5, "vfnmsub213sd xmm8, xmm8, xmm11"},
+            {{0xC4,0x62,0x21,0xBE,0xEE}, 5, "vfnmsub231ps xmm13, xmm11, xmm6"},
+            {{0xC4,0x42,0xA9,0xBE,0xCB}, 5, "vfnmsub231pd xmm9, xmm10, xmm11"},
+            {{0xC4,0xC2,0x71,0xBF,0xFC}, 5, "vfnmsub231ss xmm7, xmm1, xmm12"},
+            {{0xC4,0x62,0xD9,0xBF,0xE7}, 5, "vfnmsub231sd xmm12, xmm4, xmm7"},
+            {{0xC4, 0xE2, 0x69, 0xB8, 0x4B, 0x08}, 6,
+             "vfmadd231ps xmm1, xmm2, oword ptr [rbx + 08h]"},
+            {{0xC4, 0x42, 0xF9, 0x99, 0x7D, 0x00}, 6,
+             "vfmadd132sd xmm15, xmm0, qword ptr [r13 + 00h]"},
+            {{0xC4, 0xE2, 0x61, 0xAF, 0x54, 0x24, 0x40}, 7,
+             "vfnmsub213ss xmm2, xmm3, dword ptr [rsp + 40h]"},
+            {{0xC4, 0xE2, 0xED, 0xBA, 0xCB}, 5, "vfmsub231pd ymm1, ymm2, ymm3"},
+            {{0xC4, 0x42, 0x45, 0x9C, 0x65, 0x00}, 6,
+             "vfnmadd132ps ymm12, ymm7, yword ptr [r13 + 00h]"},
             {{0}, 0, NULL}
         };
 
@@ -706,6 +782,34 @@ public:
         AMD64_ASSERT_EQUAL(IA32OperandDecoder::getOperandBits(rex), 64);
         AMD64_ASSERT_EQUAL(rex.getType(), OpcodeSubsystems::DISASSEMBLER_AMD_64);
 
+        // VEX: the fields of the prefix (vaddss: map 0F, pp = F3, vvvv = 10,
+        // R and B extend the registers)
+        static const byte gVex[] = {0xC4, 0x41, 0x2A, 0x58, 0xCB};
+        instruction = decode(gVex, sizeof(gVex));
+        IA32Opcode& vex = *(IA32Opcode*)instruction.getPointer();
+        AMD64_ASSERT(vex.isVex());
+        AMD64_ASSERT_EQUAL(vex.getVex().m_length, 3);
+        AMD64_ASSERT_EQUAL(vex.getVex().m_map, 1);
+        AMD64_ASSERT_EQUAL(vex.getVex().m_pp, 0xF3);
+        AMD64_ASSERT_EQUAL(vex.getVex().m_vvvv, 10);
+        AMD64_ASSERT(!vex.getVex().m_isLong);
+        AMD64_ASSERT(vex.hasRex());
+        AMD64_ASSERT_EQUAL(vex.getRex().m_bits.r, 1);
+        AMD64_ASSERT_EQUAL(vex.getRex().m_bits.b, 1);
+        AMD64_ASSERT_EQUAL(vex.getRex().m_bits.x, 0);
+        AMD64_ASSERT_EQUAL(vex.getOpcodeSize(), 5);
+        // VEX.L = 1 (C5 FD: ymm, the pp field 01 = 66)
+        static const byte gVexLong[] = {0xC5, 0xFD, 0x58, 0xC1};
+        instruction = decode(gVexLong, sizeof(gVexLong));
+        IA32Opcode& vexLong = *(IA32Opcode*)instruction.getPointer();
+        AMD64_ASSERT(vexLong.getVex().m_isLong);
+        AMD64_ASSERT_EQUAL(vexLong.getVex().m_pp, 0x66);
+        // A REX prefix before a VEX prefix, the map 0F 3A (not decoded) and
+        // the 32 bit reserved map are invalid
+        static const byte gRexVex[] = {0x48, 0xC5, 0xE8, 0x58, 0xCB};
+        testInvalid(gRexVex, sizeof(gRexVex));
+        static const byte gMap3A[] = {0xC4, 0xE3, 0x69, 0x18, 0xCB, 0x00};
+        testInvalid(gMap3A, sizeof(gMap3A));
         // A branch
         static const byte gCall[] = {0xE8, 0x00, 0x00, 0x00, 0x00};
         instruction = decode(gCall, sizeof(gCall));

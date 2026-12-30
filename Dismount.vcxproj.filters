@@ -105,6 +105,15 @@
     <ClCompile Include="Source\dismount\proc\ia32\opcodeTableAMD64.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\proc\ia32\opcodeTableVex.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\ia32\IA32StreamDisassemblerVex.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\ia32\IA32SemanticTableVex.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\ia32\IA32Architecture.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -172,6 +181,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedConvert.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringFloatPacked.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringVector.cpp">

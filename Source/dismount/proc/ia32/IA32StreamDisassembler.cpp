@@ -143,6 +143,35 @@ OpcodePtr IA32StreamDisassembler::next()
                     CHECK_FAIL();
         }
 
+        // The VEX prefix (64 bit mode): C4 and C5 (in 32 bit mode they are
+        // LES and LDS). It is not valid with a REX prefix or with a 66, F2,
+        // F3 or F0 (lock) prefix: its own pp field is the mandatory prefix
+        IA32OpcodeDatastruct::VEX vex;
+        vex.m_isVex = false;
+        vex.m_length = 0;
+        vex.m_map = 0;
+        vex.m_pp = ia32dis::MANDATORY_NONE;
+        vex.m_vvvv = 0;
+        vex.m_isLong = false;
+        vex.m_isWide = false;
+        const ia32dis::OpcodeEntry* vexTable = NULL;
+        if ((m_type == IA32eInstructionSet::AMD_64) &&
+            ((nextByte == 0xC4) || (nextByte == 0xC5)))
+        {
+            if (rexCount != 0)
+                CHECK_FAIL();
+            for (uint i = 0; i < prefixsCount; i++)
+                if ((prefixs[i] == ia32dis::MANDATORY_66) ||
+                    (prefixs[i] == ia32dis::MANDATORY_F2) ||
+                    (prefixs[i] == ia32dis::MANDATORY_F3) ||
+                    (prefixs[i] == 0xF0))
+                    CHECK_FAIL();
+            vexTable = readVexPrefix(nextByte, vex, m_rex);
+            testEOS();
+            m_stream->streamReadUint8(nextByte);
+            appendByte(nextByte);
+        }
+
         // Change the encoding type of the operand-size and the address-size
         calculateAddressAndOperandSize(operandSizeOverride, addressSizeOverride,
                                        m_rex, ia32dis::MODE64_LEGACY);
@@ -154,7 +183,14 @@ OpcodePtr IA32StreamDisassembler::next()
         const ia32dis::OpcodeEntry* table = ia32dis::gIa32OneByteOpcodeTable;
         uint8 opcodeLength = 1;
         // Scan two-word opcode table.
-        if (nextByte == ia32dis::gIa32TwoByteEscapeCharacter)
+        if (vex.m_isVex)
+        {
+            // The VEX map replaces the escape: the opcode byte is the next
+            // one, and the prefix is a part of the opcode
+            table = vexTable;
+            opcodeLength = vex.m_length + 1;
+        }
+        else if (nextByte == ia32dis::gIa32TwoByteEscapeCharacter)
         {
             table = ia32dis::gIa32TwoBytesOpcodeTable;
             testEOS();
@@ -226,7 +262,16 @@ OpcodePtr IA32StreamDisassembler::next()
                     continue;
                 // An opcode with a mandatory prefix is valid only with the prefix
                 uint mandatory = prefixsCount;
-                if (current[i].m_mandatoryPrefix != ia32dis::MANDATORY_NONE)
+                if (vex.m_isVex)
+                {
+                    // The VEX.pp field is the mandatory prefix: an exact match
+                    if (current[i].m_mandatoryPrefix != vex.m_pp)
+                        continue;
+                    // VEX.W selects between the single and the double forms
+                    if ((current[i].m_vexW != ia32dis::VEX_W_IGNORE) &&
+                        ((current[i].m_vexW == ia32dis::VEX_W_1) != vex.m_isWide))
+                        continue;
+                } else if (current[i].m_mandatoryPrefix != ia32dis::MANDATORY_NONE)
                 {
                     for (mandatory = 0; mandatory < prefixsCount; mandatory++)
                         if (prefixs[mandatory] == current[i].m_mandatoryPrefix)
@@ -392,7 +437,7 @@ OpcodePtr IA32StreamDisassembler::next()
                                 modrm, sibExist, sib,
                                 displacementLength, displacement,
                                 immediateLength, immediate,
-                                m_operandSize, m_addressSize));
+                                m_operandSize, m_addressSize, vex));
     }
     XSTL_CATCH(DisassemblerEndOfStreamException&)
     {

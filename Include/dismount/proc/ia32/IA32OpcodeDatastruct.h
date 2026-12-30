@@ -87,6 +87,27 @@ public:
     } REX;
 
     /*
+     * The VEX prefix (64 bit mode): C5 (2 bytes, map 0F) or C4 (3 bytes). The
+     * fields are the decoded values: R, X, B and vvvv are not inverted here.
+     */
+    typedef struct {
+        // True if the instruction has a VEX prefix
+        bool m_isVex;
+        // The length of the VEX prefix, the opcode byte not included (2 or 3)
+        uint8 m_length;
+        // The opcode map: 1 = 0F, 2 = 0F 38, 3 = 0F 3A
+        uint8 m_map;
+        // The implied mandatory prefix (VEX.pp): 0, 0x66, 0xF3 or 0xF2
+        uint8 m_pp;
+        // The second source register (VEX.vvvv, 0..15)
+        uint8 m_vvvv;
+        // VEX.L: 1 for the 256 bit (ymm) packed operands
+        bool m_isLong;
+        // VEX.W
+        bool m_isWide;
+    } VEX;
+
+    /*
      * The displacement can be either 1,2,4 bytes or non. In 64 bit mode the
      * displacement is still at most 4 bytes, sign extended to 64 bits (the
      * 64 bit absolute offset of 'mov al, [moffs64]' is an immediate, see

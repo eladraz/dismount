@@ -57,6 +57,9 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/proc/ia32/IA32Opcode.cpp
 	Source/dismount/proc/ia32/opcodeTable.cpp
 	Source/dismount/proc/ia32/opcodeTableAMD64.cpp
+	Source/dismount/proc/ia32/opcodeTableVex.cpp
+	Source/dismount/proc/ia32/IA32StreamDisassemblerVex.cpp
+	Source/dismount/proc/ia32/IA32SemanticTableVex.cpp
 	Source/dismount/semantics/SemanticType.cpp
 	Source/dismount/semantics/SemanticOperation.cpp
 	Source/dismount/semantics/SemanticOperand.cpp
@@ -107,6 +110,7 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/proc/arm/A64LoweringPacked.cpp
 	Source/dismount/proc/arm/A64LoweringPackedLanes.cpp
 	Source/dismount/proc/arm/A64LoweringPackedConvert.cpp
+	Source/dismount/proc/arm/A64LoweringFloatPacked.cpp
 	Source/dismount/proc/arm/A64LoweringVector.cpp
 	Source/dismount/proc/arm/A64LoweringAtomic.cpp
 	Source/dismount/proc/arm/A64LoweringX87.cpp

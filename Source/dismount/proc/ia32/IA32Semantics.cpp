@@ -982,7 +982,8 @@ const IA32SemanticEntry* IA32SemanticLifter::findEntry(const IA32Opcode& instruc
         gIa32SemanticTable,
         gIa32SegmentsSemanticTable,
         gIa32X87SemanticTable,
-        gIa32SimdSemanticTable
+        gIa32SimdSemanticTable,
+        gIa32VexSemanticTable
     };
     const uint operandsCount = IA32OperandDecoder::getOperandsCount(instruction);
     const bool isSegments = isSegmentForm(*opcode);

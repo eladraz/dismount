@@ -31,7 +31,7 @@
  *   OP_ADD/SUBTRACT_SATURATE_UNSIGNED   8..32      sum in 64 bits, clamped by csel
  *   OP_DOT_PRODUCT (integer)            32, 64     madd per source lane pair (A64LoweringPackedLanes.cpp)
  *   OP_NARROW                           8..32      smov, clamp by csel, ins (A64LoweringPackedConvert.cpp)
- *   OP_SIGN_MASK (8 or 16 bits)         8, 16      lsr of each lane's top bit, orr (A64LoweringPackedConvert.cpp)
+ *   OP_SIGN_MASK (8 or 16 bits)         8 to 64    lsr of each lane's top bit, orr (A64LoweringPackedConvert.cpp)
  *   OP_SIGNED/UNSIGNED_TO_FLOAT         2 x f64    from 2 x 32 bit lanes of 64 bits (A64LoweringPackedConvert.cpp)
  *
  * The per lane forms read the lanes with UMOV or SMOV and write them with INS

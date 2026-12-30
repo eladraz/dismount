@@ -64,6 +64,8 @@ extern RegisterDescription gAmd64Registers16[AMD64_NUMBER_OF_REGISTERS];
 extern RegisterDescription gAmd64Registers8[AMD64_NUMBER_OF_REGISTERS];
 // xmm0 .. xmm15
 extern RegisterDescription gAmd64SIMDRegisters[AMD64_NUMBER_OF_REGISTERS];
+// ymm0 .. ymm15 (the 256 bit operands of VEX.L)
+extern RegisterDescription gAmd64YMMRegisters[AMD64_NUMBER_OF_REGISTERS];
 // cr0 .. cr8 (cr8 is encoded with REX.R and the number 0)
 extern RegisterDescription gAmd64ControlRegisters[AMD64_NUMBER_OF_CONTROL_REGISTERS];
 
@@ -339,7 +341,19 @@ typedef enum {
     // The operand is encode at the modrm bytes: a memory reference of the
     // operand size doubled (m64 for cmpxchg8b, m128 for 'cmpxchg16b' with
     // REX.W)
-    OPND_MODRM_DOUBLE_MEM
+    OPND_MODRM_DOUBLE_MEM,
+    //////////////////////////////////////////////////////////////////////
+    // VEX encoded operands (64 bit mode, see opcodeTableVex.cpp). The
+    // packed operands are 128 bits, or 256 bits with VEX.L (ymm); the
+    // operand of a scalar VEX instruction is always xmm (VEX.LIG)
+    // The packed register stored at modrm reg
+    OPND_VEX_SIMD_MODRM,
+    // The packed register stored at vvvv (the second source)
+    OPND_VEX_SIMD_VVVV,
+    // The packed register or memory reference at modrm r/m
+    OPND_VEX_SIMD_RM,
+    // The scalar xmm register stored at vvvv (the second source of vfmadd ss)
+    OPND_SIMD_VVVV
 } OperandType;
 
 /*
@@ -460,6 +474,19 @@ struct OpcodeEntry {
     // The behaviour of the opcode in 64 bit mode, see Mode64. 0
     // (MODE64_LEGACY) for the entries which leave it out
     uint8 m_mode64;
+    // The VEX.W the entry needs, see VexWide. Only the VEX entries are tested
+    uint8 m_vexW;
+};
+
+/*
+ * The VEX.W field of a VEX entry (OpcodeEntry::m_vexW). The entries which
+ * don't depend on it (VEX.WIG) are VEX_W_IGNORE. The packed FMA entries are
+ * W0 for single precision and W1 for double precision
+ */
+enum VexWide {
+    VEX_W_IGNORE = 0,
+    VEX_W_0 = 1,
+    VEX_W_1 = 2
 };
 
 /*
@@ -517,6 +544,10 @@ extern const OpcodeEntry gIa32FPUOpcodeTable[];
 // Three-bytes opcode tables, 0F 38 xx and 0F 3A xx
 extern const OpcodeEntry gIa32ThreeBytes38OpcodeTable[];
 extern const OpcodeEntry gIa32ThreeBytes3AOpcodeTable[];
+// The VEX encoded opcode tables (64 bit mode only), the map 0F and 0F 38 of
+// the VEX.mmmmm field. See opcodeTableVex.cpp
+extern const OpcodeEntry gAmd64VexTwoBytesOpcodeTable[];
+extern const OpcodeEntry gAmd64VexThreeBytes38OpcodeTable[];
 // The entries of 64 bit mode which replace or add to the IA-32 tables
 // (opcodeTableAMD64.cpp). In 64 bit mode the decoder searches them before the
 // IA-32 table of the same escape; in 16 and 32 bit mode they are not used.

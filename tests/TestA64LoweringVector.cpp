@@ -1078,14 +1078,16 @@ public:
             block.append(instruction);
             checkRefused(block, "the rounding mode has no FPCR RMode field");
         }
-        {   // the IA-32 integer indefinite (the default behavior)
+        {   // the IA-32 integer indefinite (the default behavior) is the packed float group's
             SemanticBlock block = newBlock();
             const SemanticOperand t0 = block.newTemporary(f32);
             const SemanticOperand t1 = block.newTemporary(integerVector(32));
             SemanticInstruction instruction(SemanticOperation::OP_FLOAT_TO_SIGNED, integerVector(32), t1, t0);
             instruction.setRoundingMode(SemanticOperation::ROUND_TOWARD_ZERO);
             block.append(instruction);
-            checkRefused(block, "the IA-32 integer indefinite of a vector conversion is not implemented");
+            SemanticLoweredBlock lowered;
+            cString refusal;
+            TESTS_ASSERT(lowerBlock(block, lowered, refusal));
         }
         {   // the dynamic rounding of a conversion to integer has no vector form
             SemanticBlock block = newBlock();

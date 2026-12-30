@@ -422,6 +422,59 @@ public:
                                           "add x9, x9, #8", "strh w11, [x27, x9]" };
             checkBlock(block, texts);
         }
+        {   // An ordered LOAD: the address in x16 (x27 + x9), ldar of the qword and ldarh of
+            // the word at x16 + 8
+            SemanticBlock block = newBlock();
+            const SemanticOperand address = block.newTemporary(SemanticType::integer(64));
+            const SemanticOperand t1 = block.newTemporary(SemanticType::integer(80));
+            SemanticInstruction load(SemanticOperation::OP_LOAD,
+                                     SemanticType::integer(80), t1, address);
+            load.setMemoryOrder(SemanticOperation::ORDER_SEQUENTIAL);
+            block.append(load);
+            const char* const texts[] = { "ldr x9, [x28, #0x300]", "add x16, x27, x9",
+                                          "ldar x10, [x16]", "add x16, x16, #8",
+                                          "ldarh w11, [x16]", "str x10, [x28, #0x310]",
+                                          "str x11, [x28, #0x318]" };
+            checkBlock(block, texts);
+        }
+        {   // An ordered STORE: stlr of the qword and stlrh of the word
+            SemanticBlock block = newBlock();
+            const SemanticOperand address = block.newTemporary(SemanticType::integer(64));
+            const SemanticOperand value = block.newTemporary(SemanticType::integer(80));
+            SemanticInstruction store(SemanticOperation::OP_STORE,
+                                      SemanticType::integer(80), SemanticOperand(),
+                                      address, value);
+            store.setMemoryOrder(SemanticOperation::ORDER_SEQUENTIAL);
+            block.append(store);
+            const char* const texts[] = { "ldr x9, [x28, #0x300]", "ldr x10, [x28, #0x310]",
+                                          "ldrh w11, [x28, #0x318]", "add x16, x27, x9",
+                                          "stlr x10, [x16]", "add x16, x16, #8",
+                                          "stlrh w11, [x16]" };
+            checkBlock(block, texts);
+        }
+        {   // A constant MOVE: the low qword is the immediate, the word is 0 for a
+        // positive value and all ones (the sign) for a negative one
+            SemanticBlock block = newBlock();
+            const SemanticOperand t1 = block.newTemporary(SemanticType::integer(80));
+            block.append(SemanticInstruction(SemanticOperation::OP_MOVE,
+                                             SemanticType::integer(80), t1,
+                                             SemanticOperand::immediate(5,
+                                                                        SemanticType::integer(80))));
+            const char* const texts[] = { "movz x10, #0x5", "movz w11, #0x0",
+                                          "str x10, [x28, #0x300]", "str x11, [x28, #0x308]" };
+            checkBlock(block, texts);
+        }
+        {   // A negative constant: the word is 0xffff
+            SemanticBlock block = newBlock();
+            const SemanticOperand t1 = block.newTemporary(SemanticType::integer(80));
+            block.append(SemanticInstruction(SemanticOperation::OP_MOVE,
+                                             SemanticType::integer(80), t1,
+                                             SemanticOperand::immediate(-1,
+                                                                        SemanticType::integer(80))));
+            const char* const texts[] = { "movn x10, #0x0", "movz w11, #0xffff",
+                                          "str x10, [x28, #0x300]", "str x11, [x28, #0x308]" };
+            checkBlock(block, texts);
+        }
     }
 
     // The concatenation, the zero extension and the sign operations
@@ -525,35 +578,23 @@ public:
         }
     }
 
-    // The refusals: a constant of 80 bits, an ordered load, a register file which is not
+    // The refusals: a module relative constant of 80 bits, a register file which is not
     // consecutive, and a register count which is not 8
     void testRefusals()
     {
         bool thrown = false;
-        {   // An 80-bit constant (not built from CONCAT) is refused
+        {   // A MODULE_RELATIVE 80-bit constant is refused (its value depends on the base)
             SemanticBlock block = newBlock();
             const SemanticOperand t1 = block.newTemporary(SemanticType::integer(80));
             block.append(SemanticInstruction(SemanticOperation::OP_MOVE,
                                              SemanticType::integer(80), t1,
                                              SemanticOperand::immediate(5,
-                                                                        SemanticType::integer(80))));
+                                                    SemanticType::integer(80),
+                                                    SemanticOperand::MODULE_RELATIVE)));
             const cString message = lowerFailure(block, X87RegisterMap(), thrown);
             TESTS_ASSERT(thrown);
             TESTS_ASSERT(strstr(message.getASCIIstring().getBuffer(),
-                                "an 80 bit constant is not implemented") != NULL);
-        }
-        {   // An ordered load of 80 bits is refused (the x87 loads are relaxed)
-            SemanticBlock block = newBlock();
-            const SemanticOperand address = block.newTemporary(SemanticType::integer(64));
-            const SemanticOperand t1 = block.newTemporary(SemanticType::integer(80));
-            SemanticInstruction load(SemanticOperation::OP_LOAD, SemanticType::integer(80), t1,
-                                     address);
-            load.setMemoryOrder(SemanticOperation::ORDER_SEQUENTIAL);
-            block.append(load);
-            const cString message = lowerFailure(block, X87RegisterMap(), thrown);
-            TESTS_ASSERT(thrown);
-            TESTS_ASSERT(strstr(message.getASCIIstring().getBuffer(),
-                                "an ordered load of an 80 bit value") != NULL);
+                                "an 80 bit module relative constant is not implemented") != NULL);
         }
         {   // The fpr registers at the 8-byte stride of the others: no register file
             SemanticBlock block = newBlock();

@@ -65,6 +65,7 @@
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringPacked.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedLanes.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedConvert.cpp" />
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringFloatPacked.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringVector.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringAtomic.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringX87.cpp" />
@@ -191,6 +192,9 @@
     <ClCompile Include="Source\dismount\proc\ia32\IA32StreamDisassembler.cpp" />
     <ClCompile Include="Source\dismount\proc\ia32\opcodeTable.cpp" />
     <ClCompile Include="Source\dismount\proc\ia32\opcodeTableAMD64.cpp" />
+    <ClCompile Include="Source\dismount\proc\ia32\opcodeTableVex.cpp" />
+    <ClCompile Include="Source\dismount\proc\ia32\IA32StreamDisassemblerVex.cpp" />
+    <ClCompile Include="Source\dismount\proc\ia32\IA32SemanticTableVex.cpp" />
     <ClCompile Include="Source\dismount\semantics\SemanticType.cpp" />
     <ClCompile Include="Source\dismount\semantics\SemanticOperation.cpp" />
     <ClCompile Include="Source\dismount\semantics\SemanticOperand.cpp" />

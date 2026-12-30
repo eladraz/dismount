@@ -306,6 +306,8 @@ extern const IA32SemanticEntry gIa32SegmentsSemanticTable[];
 extern const IA32SemanticEntry gIa32X87SemanticTable[];
 // The MMX, SSE and SSE2 instructions (IA32SemanticTableSimd.cpp)
 extern const IA32SemanticEntry gIa32SimdSemanticTable[];
+// The VEX encoded fused multiply-add (IA32SemanticTableVex.cpp)
+extern const IA32SemanticEntry gIa32VexSemanticTable[];
 // The instructions of 64 bit mode which the IA-32 tables don't have, or
 // which differ there (movsxd, cdqe, cqo, cmpxchg16b, swapgs, syscall,
 // sysret, iretq, rdtscp...), see IA32SemanticTableAMD64.cpp. In 64 bit

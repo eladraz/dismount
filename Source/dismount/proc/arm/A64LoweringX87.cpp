@@ -17,7 +17,8 @@
  *   ---------------------------------  -----  -------------------------------
  *   MOVE, BITCAST (80 bits)            DONE   a slot copy: 8 bytes, then the word
  *   LOAD (80 bits)                     DONE   10 bytes at [base, x9]; x9 + 8 for the word
- *   STORE (80 bits)                    DONE   the same; relaxed order only
+ *   STORE (80 bits)                    DONE   the same
+ *   LOAD/STORE, ordered (80 bits)      DONE   ldar/stlr of the qword, ldarh/stlrh of the word
  *   CONCAT (64 and 16 bits to 80)      DONE   the low part, then the word (immediates too)
  *   ZERO_EXTEND (1..64 to 80)          DONE   the low part, the word zero
  *   SELECT (80 bits)                   DONE   a mask select of each qword, no branch
@@ -26,14 +27,22 @@
  *   WRITE_REGISTER_INDEXED (ST(i))     DONE   the slot of (index & 7), 10 bytes and the zero word
  *   TRUNCATE from 80 bits              -      the memory group's (a narrower load of the slot)
  *   EXTRACT from 80 bits               -      the wide group's
- *   constants of 80 bits               -      refused (the lifter builds them from CONCAT)
+ *   constants of 80 bits               DONE   the low qword, the word of the sign (see constantWord)
+ *   constants with MODULE_RELATIVE     -      refused (the value depends on the module base)
  *   arithmetic, conversions, compares  -      refused: the software float and the helper exits
  *
  * Register contract of the group: x9 holds the guest address of a LOAD or a
  * STORE (x9 + 8 for the word), x10 and x11 the low and high words of a value,
  * x12 the select mask, x13 and x14 the index and the slot of a register-indexed
- * access, x15 a constant. The guest accesses are the register offset forms of
- * the memory group (no x16 or x17 use). Nothing is kept between IR instructions.
+ * access, x15 a constant. The relaxed guest accesses are the register offset
+ * forms of the memory group; an ordered access computes its address in x16 (as
+ * the memory group does) and uses ldar/stlr. Nothing is kept between IR
+ * instructions.
+ *
+ * Ordering of the 80-bit accesses: the two parts are single-copy atomic (the
+ * qword and the word), but the 10 bytes are not one access. The x86 fld and
+ * fstp of tword are not atomic either, so this is the guest's own granularity.
+ * The TSO legalizer's fences are emitted around the access as for other types.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -57,6 +66,13 @@ using a64lowering::isExtendedType;
 using a64lowering::isExtendedOperand;
 
 namespace {
+
+// The word of an 80-bit constant: the interpreter sign extends the 64-bit value
+// to 80 bits, so the word is all ones for a negative value and 0 otherwise
+uint64 constantWord(const SemanticOperand& operand)
+{
+    return (operand.getValue() < 0) ? 0xFFFF : 0;
+}
 
 // The bits of an integer or boolean operand, 0 for the other types
 uint integerBits(const SemanticOperand& operand)
@@ -155,6 +171,13 @@ bool BlockLowering::lowerX87(const SemanticInstruction& instruction)
         return false;
     const SemanticOperand& destination = instruction.getDestination();
     const bool isDestinationExtended = isExtendedOperand(destination);
+    const uint sourcesCount = SemanticOperation::getSourcesCount(operation);
+    for (uint i = 0; i < sourcesCount; i++)
+    {
+        if (isExtendedOperand(instruction.getSource(i)) &&
+            instruction.getSource(i).isModuleRelative())
+            fail("an 80 bit module relative constant is not implemented");
+    }
     switch (operation)
     {
     case SemanticOperation::OP_MOVE:
@@ -164,8 +187,13 @@ bool BlockLowering::lowerX87(const SemanticInstruction& instruction)
         if (!isDestinationExtended || !isExtendedOperand(source))
             fail("a move between an 80 bit value and another size");
         if (isConstant(source))
-            fail("an 80 bit constant is not implemented");
-        loadExtended(getSlotOffset(source));
+        {
+            loadOperand(source, 10, 64);
+            loadConstant(11, constantWord(source), 16);
+        } else
+        {
+            loadExtended(getSlotOffset(source));
+        }
         storeExtended(getSlotOffset(destination));
         return true;
     }
@@ -179,12 +207,19 @@ bool BlockLowering::lowerX87(const SemanticInstruction& instruction)
             fail("the load of an 80 bit value of another size");
         if (addressBits == 0)
             fail("the guest address is not an integer of 1 to 64 bits");
-        if (instruction.getMemoryOrder() != SemanticOperation::ORDER_RELAXED)
-            fail("an ordered load of an 80 bit value is not implemented");
         loadOperand(address, 9, addressBits);
-        accessGuest(a64::MemOp::LOAD, 10, a64::MemSize::SZ64, false, a64::Width::X);
-        m_emitter.addImm(a64::Width::X, a64::X9, a64::X9, 8);
-        accessGuest(a64::MemOp::LOAD, 11, a64::MemSize::SZ16, false, a64::Width::W);
+        if (instruction.getMemoryOrder() == SemanticOperation::ORDER_RELAXED)
+        {
+            accessGuest(a64::MemOp::LOAD, 10, a64::MemSize::SZ64, false, a64::Width::X);
+            m_emitter.addImm(a64::Width::X, a64::X9, a64::X9, 8);
+            accessGuest(a64::MemOp::LOAD, 11, a64::MemSize::SZ16, false, a64::Width::W);
+        } else
+        {
+            computeGuestBase(16);
+            m_emitter.ldar(a64::MemSize::SZ64, a64::X10, a64::X16);
+            m_emitter.addImm(a64::Width::X, a64::X16, a64::X16, 8);
+            m_emitter.ldar(a64::MemSize::SZ16, a64::X11, a64::X16);
+        }
         storeExtended(getSlotOffset(destination));
         return true;
     }
@@ -199,15 +234,27 @@ bool BlockLowering::lowerX87(const SemanticInstruction& instruction)
             fail("the store of an 80 bit value of another size");
         if (addressBits == 0)
             fail("the guest address is not an integer of 1 to 64 bits");
-        if (isConstant(value))
-            fail("an 80 bit constant is not implemented");
-        if (instruction.getMemoryOrder() != SemanticOperation::ORDER_RELAXED)
-            fail("an ordered store of an 80 bit value is not implemented");
         loadOperand(address, 9, addressBits);
-        loadExtended(getSlotOffset(value));
-        accessGuest(a64::MemOp::STORE, 10, a64::MemSize::SZ64, false, a64::Width::X);
-        m_emitter.addImm(a64::Width::X, a64::X9, a64::X9, 8);
-        accessGuest(a64::MemOp::STORE, 11, a64::MemSize::SZ16, false, a64::Width::W);
+        if (isConstant(value))
+        {
+            loadOperand(value, 10, 64);
+            loadConstant(11, constantWord(value), 16);
+        } else
+        {
+            loadExtended(getSlotOffset(value));
+        }
+        if (instruction.getMemoryOrder() == SemanticOperation::ORDER_RELAXED)
+        {
+            accessGuest(a64::MemOp::STORE, 10, a64::MemSize::SZ64, false, a64::Width::X);
+            m_emitter.addImm(a64::Width::X, a64::X9, a64::X9, 8);
+            accessGuest(a64::MemOp::STORE, 11, a64::MemSize::SZ16, false, a64::Width::W);
+        } else
+        {
+            computeGuestBase(16);
+            m_emitter.stlr(a64::MemSize::SZ64, a64::X10, a64::X16);
+            m_emitter.addImm(a64::Width::X, a64::X16, a64::X16, 8);
+            m_emitter.stlr(a64::MemSize::SZ16, a64::X11, a64::X16);
+        }
         return true;
     }
     case SemanticOperation::OP_CONCAT:
@@ -247,14 +294,26 @@ bool BlockLowering::lowerX87(const SemanticInstruction& instruction)
         if (!isDestinationExtended || !isExtendedOperand(first) ||
             !isExtendedOperand(second))
             fail("the select of an 80 bit value of another size");
-        if (isConstant(first) || isConstant(second))
-            fail("an 80 bit constant is not implemented");
         loadOperand(condition, 12, 1);
         m_emitter.negReg(a64::Width::X, a64::X12, a64::X12);
-        loadExtended(getSlotOffset(first));
+        if (isConstant(first))
+        {
+            loadOperand(first, 10, 64);
+            loadConstant(11, constantWord(first), 16);
+        } else
+        {
+            loadExtended(getSlotOffset(first));
+        }
         // The second value's halves go to x13 (low) and x14 (word)
-        loadSlot(13, getSlotOffset(second), 64);
-        loadSlot(14, getSlotOffset(second) + 8, 16);
+        if (isConstant(second))
+        {
+            loadOperand(second, 13, 64);
+            loadConstant(14, constantWord(second), 16);
+        } else
+        {
+            loadSlot(13, getSlotOffset(second), 64);
+            loadSlot(14, getSlotOffset(second) + 8, 16);
+        }
         m_emitter.logicReg(a64::LogicOp::AND, a64::Width::X, a64::X10, a64::X10, a64::X12);
         m_emitter.logicReg(a64::LogicOp::BIC, a64::Width::X, a64::X13, a64::X13, a64::X12);
         m_emitter.logicReg(a64::LogicOp::ORR, a64::Width::X, a64::X10, a64::X10, a64::X13);
@@ -273,8 +332,13 @@ bool BlockLowering::lowerX87(const SemanticInstruction& instruction)
         if (!isDestinationExtended || !isExtendedOperand(source))
             fail("the sign of an 80 bit value of another size");
         if (isConstant(source))
-            fail("an 80 bit constant is not implemented");
-        loadExtended(getSlotOffset(source));
+        {
+            loadOperand(source, 10, 64);
+            loadConstant(11, constantWord(source), 16);
+        } else
+        {
+            loadExtended(getSlotOffset(source));
+        }
         const bool isNegate = (operation == SemanticOperation::OP_FLOAT_NEGATE);
         if (!m_emitter.logicImm(isNegate ? a64::LogicOp::EOR : a64::LogicOp::AND,
                                 a64::Width::X, a64::X11, a64::X11,
@@ -306,11 +370,16 @@ bool BlockLowering::lowerX87(const SemanticInstruction& instruction)
         const SemanticOperand& value = instruction.getSource(2);
         if (!isExtendedOperand(value))
             fail("the write of an x87 register of another size");
-        if (isConstant(value))
-            fail("an 80 bit constant is not implemented");
         x87RegisterAddress(destination, instruction.getSource(0),
                            instruction.getSource(1));
-        loadExtended(getSlotOffset(value));
+        if (isConstant(value))
+        {
+            loadOperand(value, 10, 64);
+            loadConstant(11, constantWord(value), 16);
+        } else
+        {
+            loadExtended(getSlotOffset(value));
+        }
         if (!m_emitter.ldst(a64::MemOp::STORE, a64::MemSize::SZ64, false,
                             a64::Width::X, a64::X10, a64::X14, 0) ||
             !m_emitter.ldst(a64::MemOp::STORE, a64::MemSize::SZ64, false,

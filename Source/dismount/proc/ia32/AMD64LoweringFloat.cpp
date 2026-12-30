@@ -1612,6 +1612,7 @@ void BlockLowering::lowerFloatMultiplyAdd(const SemanticInstruction& instruction
     const SemanticOperand& c = instruction.getSource(2);
     // The NaN rule is chosen before anything is emitted (as the minimum)
     bool isArm = false;
+    bool isX86 = false;
     switch (m_block.getArchitecture())
     {
     case OpcodeSubsystems::DISASSEMBLER_ARM_32_LE:
@@ -1621,6 +1622,11 @@ void BlockLowering::lowerFloatMultiplyAdd(const SemanticInstruction& instruction
         isArm = true;
         break;
     case OpcodeSubsystems::DISASSEMBLER_RISCV_64:
+        break;
+    case OpcodeSubsystems::DISASSEMBLER_AMD_64:
+        // The VEX fused multiply-add of x86: the host instruction has the
+        // operands in the guest's order, so its NaN is the guest's NaN
+        isX86 = true;
         break;
     default:
         fail("the NaN rule of this source ISA for the fused multiply-add is not implemented");
@@ -1637,20 +1643,24 @@ void BlockLowering::lowerFloatMultiplyAdd(const SemanticInstruction& instruction
     line((bits == 64) ? "movq rax, xmm0" : "movd eax, xmm0");
 
     // rdx = the NaN result when the x86 result is a NaN (it is one exactly
-    // when an operand is a NaN or the product is invalid)
-    char text[160];
-    if (isArm)
-        lowerArmFusedNaN(c, n, m, bits);
-    else
+    // when an operand is a NaN or the product is invalid). An x86 guest keeps
+    // the NaN of the host instruction
+    if (!isX86)
     {
-        // RISC-V: the canonical NaN, positive and quiet
-        snprintf(text, sizeof(text), "mov %s, 0x%llx",
-                 fusedRegister(FR_DX, bits),
-                 (unsigned long long)(fusedInfinity(bits) | fusedQuietBit(bits)));
-        line(text);
+        char text[160];
+        if (isArm)
+            lowerArmFusedNaN(c, n, m, bits);
+        else
+        {
+            // RISC-V: the canonical NaN, positive and quiet
+            snprintf(text, sizeof(text), "mov %s, 0x%llx",
+                     fusedRegister(FR_DX, bits),
+                     (unsigned long long)(fusedInfinity(bits) | fusedQuietBit(bits)));
+            line(text);
+        }
+        line((bits == 64) ? "ucomisd xmm0, xmm0" : "ucomiss xmm0, xmm0");
+        line((bits == 64) ? "cmovp rax, rdx" : "cmovp eax, edx");
     }
-    line((bits == 64) ? "ucomisd xmm0, xmm0" : "ucomiss xmm0, xmm0");
-    line((bits == 64) ? "cmovp rax, rdx" : "cmovp eax, edx");
     storeBits(destination, SCRATCH_A, bits);
 }
 

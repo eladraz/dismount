@@ -574,6 +574,8 @@ const char* emitWide(const WideContext& c, SemanticOperation::Operation operatio
         return NULL;
     }
     default:
+        if (isFloatPackedOperation(operation, type))
+            return emitFloatPacked(c, operation, type, sources, count);
         return emitPacked(c, operation, type, sources, count);
     }
 }
@@ -629,7 +631,7 @@ bool isSupportedWide(SemanticOperation::Operation operation,
         return isValue(type) && (type.getKind() == SemanticType::KIND_INTEGER) &&
                !type.isVector() && (bits == 128);
     default:
-        return isSupportedPacked(operation, type);
+        return isSupportedPacked(operation, type) || isSupportedFloatPacked(operation, type);
     }
 }
 
@@ -639,10 +641,16 @@ bool BlockLowering::lowerWide(const SemanticInstruction& instruction)
 {
     const SemanticOperation::Operation operation = instruction.getOperation();
     // The forms of the other groups are not this group's (a conversion of 32 bit
-    // integers to doubles is this group's: the vector group needs equal widths)
-    if (!a64lowering::isSupportedWide(operation, instruction.getType()) &&
-        !a64wide::isWidenedIntToFloat(instruction))
-        return false;
+    // integers to doubles is this group's: the vector group needs equal widths). The
+    // packed float operations are this group's with the IA-32 behaviour; the same
+    // operations with another behaviour are the vector group's
+    if (!a64wide::isFloatPackedInstruction(instruction))
+    {
+        if (a64wide::isSupportedFloatPacked(operation, instruction.getType()) ||
+            (!a64lowering::isSupportedWide(operation, instruction.getType()) &&
+             !a64wide::isWidenedIntToFloat(instruction)))
+            return false;
+    }
 
     WideContext context;
     context.emitter = &m_emitter;
@@ -656,6 +664,7 @@ bool BlockLowering::lowerWide(const SemanticInstruction& instruction)
     context.condition = instruction.getCondition();
     context.attributes = instruction.getAttributes();
     context.behavior = instruction.getBehavior();
+    context.rounding = instruction.getRoundingMode();
     if (operation != SemanticOperation::OP_STORE)
         context.destOffset = getSlotOffset(instruction.getDestination());
 

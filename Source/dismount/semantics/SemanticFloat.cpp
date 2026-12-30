@@ -37,6 +37,7 @@ SemanticFloat::Environment::Environment() :
     m_flushHalfToZero(false),
     m_isAlternativeHalf(false),
     m_isAddendNanFirst(false),
+    m_isNanBeforeInvalidProduct(false),
     m_isOddOverflowInfinity(false)
 {
 }
@@ -1238,8 +1239,12 @@ Bits multiplyAddMixed(const FormatInfo& fiProduct, const Environment& envProduct
         ((x.m_class == CLS_INF) && (y.m_class == CLS_ZERO)) ||
         ((x.m_class == CLS_ZERO) && (y.m_class == CLS_INF));
     noteFlushedInputs(env, ops, 3, flags);
-    // (ARM: a signaling NaN addend is the result also for infinity * zero)
-    if (isInvalidProduct && !(env.m_isAddendNanFirst && (z.m_class == CLS_SNAN)))
+    // (ARM: a signaling NaN addend is the result also for infinity * zero. x86:
+    // any NaN operand is the result, propagateNan raises invalid for a signaling one)
+    const bool isNanResult = env.m_isNanBeforeInvalidProduct ?
+                             hasNanOrInvalid(ops, 3) :
+                             (env.m_isAddendNanFirst && (z.m_class == CLS_SNAN));
+    if (isInvalidProduct && !isNanResult)
     {
         flags |= FF::FLOAT_INVALID;
         return packSpecial(fi, defaultNan(env));

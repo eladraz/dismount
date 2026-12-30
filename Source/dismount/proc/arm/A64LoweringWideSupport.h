@@ -74,6 +74,7 @@ struct WideContext {
     SemanticOperation::Condition condition;  // the condition of OP_COMPARE
     uint32 attributes;                       // the attributes of the instruction (saturation)
     SemanticOperation::Behavior behavior;    // the behavior of OP_DOT_PRODUCT
+    SemanticOperation::RoundingMode rounding;  // the rounding of the float operations
 };
 
 // The bits of a value (the low 'bits' of the constant)
@@ -236,6 +237,20 @@ const char* emitConvertPacked(const WideContext& c, SemanticOperation::Operation
 const char* emitPacked(const WideContext& c, SemanticOperation::Operation operation,
                        const SemanticType& type, const WideSource* sources,
                        uint count);
+
+// The packed float operations of the 128 bit vectors (A64LoweringFloatPacked.cpp): the
+// square root, the minimum and maximum, and the float to dword conversion.
+// isFloatPackedOperation() is the forms the group writes; isSupportedFloatPacked() is
+// the target's claim (the 128 bit conversion is the vector group's claim);
+// isFloatPackedInstruction() adds the IA-32 behaviour
+bool isFloatPackedOperation(SemanticOperation::Operation operation,
+                            const SemanticType& type);
+bool isSupportedFloatPacked(SemanticOperation::Operation operation,
+                            const SemanticType& type);
+bool isFloatPackedInstruction(const SemanticInstruction& instruction);
+const char* emitFloatPacked(const WideContext& c, SemanticOperation::Operation operation,
+                            const SemanticType& type, const WideSource* sources,
+                            uint count);
 
 } // namespace a64wide
 

@@ -43,7 +43,8 @@ public:
                uint immediateLength,
                const IA32OpcodeDatastruct::ImmediateType& immediate,
                IntegerEncoding::IntegerEncodingType operandSize,
-               IntegerEncoding::IntegerEncodingType addressSize);
+               IntegerEncoding::IntegerEncodingType addressSize,
+               const IA32OpcodeDatastruct::VEX& vex);
 
     /*
      * See Opcode::getOpcodeSize.
@@ -103,6 +104,13 @@ public:
      * Return the REX prefix (0 if there is none)
      */
     inline const IA32OpcodeDatastruct::REX getRex() const { return m_rex;};
+
+    /*
+     * Return true if the instruction has a VEX prefix (64 bit mode). The
+     * VEX fields are the second source (vvvv) and the length (VEX.L)
+     */
+    inline bool isVex() const { return m_vex.m_isVex;};
+    inline const IA32OpcodeDatastruct::VEX getVex() const { return m_vex;};
 
     /*
      * Return true if a memory operand of the instruction is addressed relative
@@ -183,6 +191,9 @@ private:
 
     // The REX prefix, 0 if there is none (64 bit mode only)
     IA32OpcodeDatastruct::REX m_rex;
+
+    // The VEX prefix, m_vex.m_isVex is false if there is none (64 bit mode only)
+    IA32OpcodeDatastruct::VEX m_vex;
 
     // The prefixs for the opcode (without the REX prefix)
     uint8 m_prefixs[ia32dis::MAX_PREFIX];

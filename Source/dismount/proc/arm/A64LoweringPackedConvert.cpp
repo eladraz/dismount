@@ -13,8 +13,8 @@
  *   OP_NARROW (result 128 bits)          8, 16, 32 bit result  smov of each source lane, a
  *                                                              clamp by csel (none, signed
  *                                                              or unsigned), ins
- *   OP_SIGN_MASK (result 8 or 16 bits)   8 or 16 bit lanes     lsr of each lane's top bit,
- *                                                              shifted to its bit, orr
+ *   OP_SIGN_MASK (result 8 or 16 bits)   8 to 64 bit lanes     lsr of each lane's top bit,
+ *   (the odd widths are widened)                               shifted to its bit, orr
  *   OP_SIGNED/UNSIGNED_TO_FLOAT          32 bit to 2 x 64 bit  smov or umov, scvtf or ucvtf
  *                                                              into a scalar, ins
  *
@@ -82,7 +82,9 @@ const char* emitSignMask(const WideContext& c, const SemanticType& type,
     a64::A64Emitter& e = *c.emitter;
     const uint lane = sources[0].type.getElementBits();
     const uint lanes = sources[0].type.getLanes();
-    if ((sources[0].bits != 128) || (lanes != type.getTotalBits()))
+    // The bits above the lanes are zero: a carrier wider than the lanes (movmskps: 4 lanes
+    // in 8 bits) holds the mask as well
+    if ((sources[0].bits != 128) || (lanes > type.getTotalBits()))
         return "the sign mask needs a bit per lane of a 128 bit source";
     loadVector(c, sources[0], 1);
     e.moveImmediate(a64::Width::W, a64::X9, 0);

@@ -2,13 +2,18 @@
  * TestA64LoweringX86.cpp
  *
  * The x86-64 guest corpus through the A64 lowering. The rows are the lines of
- * tests/semantics/corpus/baseline64.asm, flags64.asm, segments64.asm and
- * fxsave64.asm (64 bit code) and sse_edge.asm (32 bit code), read at run time
- * from the directory of this file. A line is one instruction, assembled by dismount's assembler (a
- * line which does not assemble is not a row: it is counted), followed by
- * optional '; @state: reg=hex ...' annotations. Each annotation is one case
- * state; a line without any gets random states. A line with more annotations
- * than CASES_PER_ROW is split into rows.
+ * tests/semantics/corpus/baseline64.asm, flags64.asm, segments64.asm,
+ * fxsave64.asm and fma64.asm (64 bit code) and sse_edge.asm (32 bit code), read
+ * at run time from the directory of this file. A line is one instruction,
+ * assembled by dismount's assembler (a line which does not assemble is not a row:
+ * it is counted), followed by optional '; @state: reg=hex ...' annotations. Each
+ * annotation is one case state; a line without any gets random states. A line
+ * with more annotations than CASES_PER_ROW is split into rows.
+ *
+ * The dismount assembler has no VEX encoding. A line may carry '; @bytes: XX ...'
+ * before its '@state:' annotations instead: the encoding of the instruction (the
+ * llvm-mc bytes). The row is then decoded from those bytes, and the decoded text
+ * must equal the row text, or the file fails.
  *
  * Each row is lifted, legalized for the A64 target, lowered and run on two
  * backends, each printing its own line:
@@ -22,8 +27,13 @@
  * compared: OpcodeClassification::getFlagsUndefined()), the xmm registers (their
  * 128 bits, with the NaN rule of the row) and the guest memory window. The scalar
  * add, subtract, multiply, divide and square root (ss and sd) are compared exactly:
- * their NaN results follow the x86 policy (A64LoweringFloat.cpp). The NaN class is
- * the rule of the other rows (nanRule). MXCSR is not compared: the lowering does
+ * their NaN results follow the x86 policy (A64LoweringFloat.cpp). The fused
+ * multiply-add is compared bit for bit where the backend keeps the x86 NaN policy
+ * (the A64 native run with FEAT_AFP, the AMD64 lowering); its NaN results of the
+ * software NaN path and of the lift-back (which runs that path) are compared by
+ * class, the ARM operand order (A64Lowering.h). The rows of fma64_nan.asm have one
+ * NaN operand each and are exact on every backend. The NaN class is the rule of the
+ * other rows (nanRule). MXCSR is not compared: the lowering does
  * not accumulate its exception flags (the contract of AMD64LoweringFloat.cpp,
  * which the A64 native results follow). The segment selectors and bases are
  * inputs only.
@@ -63,6 +73,7 @@
 #include "dismount/ProcessorAddress.h"
 #include "dismount/Opcode.h"
 #include "dismount/StreamDisassemblerFactory.h"
+#include "dismount/DefaultOpcodeDataFormatter.h"
 #include "dismount/assembler/FirstPassBinary.h"
 #include "dismount/assembler/StackInterface.h"
 #include "dismount/assembler/AssemblingFactory.h"
@@ -99,11 +110,29 @@ struct CorpusPin {
 const CorpusPin kPins[] = {
     { "semantics/corpus/baseline64.asm", 600, 600 },
     { "semantics/corpus/flags64.asm", 3969, 3975 },
-    { "semantics/corpus/sse_edge.asm", 319, 319 },
+    { "semantics/corpus/sse_edge.asm", 535, 535 },
     { "semantics/corpus/segments64.asm", 177, 177 },
     { "semantics/corpus/fxsave64.asm", 15, 15 },
     { "semantics/corpus/div128_64.asm", 24, 24 },
-    { "semantics/corpus/sse_int.asm", 492, 492 },
+    { "semantics/corpus/sse_int.asm", 504, 504 },
+    { "semantics/corpus/sse_float.asm", 48, 48 },
+    { "semantics/corpus/fma64.asm", 362, 362 },
+    { "semantics/corpus/fma64_nan.asm", 96, 96 },
+};
+
+// The x87 corpora of the IA-32 guests, lift-back only (the rows are 16 or 32 bit). The
+// refusals of the lowering: none (the 23 rows of x87.asm are skipped for the memory window)
+const CorpusPin kX87Pins[] = {
+    { "semantics/corpus/x87_edge.asm", 7739, 7739 },
+    { "semantics/corpus/x87_16.asm", 52, 52 },
+    { "ia32/corpus/x87.asm", 273, 273 },
+};
+
+// The fused multiply-add rows on the AMD64 lowering (the host runs them natively
+// where it has FMA3; the lift-back is the A64 one above)
+const CorpusPin kAmd64Pins[] = {
+    { "semantics/corpus/fma64.asm", 339, 339 },
+    { "semantics/corpus/fma64_nan.asm", 96, 96 },
 };
 
 // The single thread pass: the rows of these corpora are legalized with the single
@@ -353,6 +382,14 @@ public:
     virtual uint getMemoryBaseRegister() const { return 27; }
     virtual uint getProgramCounterOffset() const { return 0x100; }
     virtual uint getExitReasonOffset() const { return 0x110; }
+};
+
+// The same layout for the AMD64 native backend (Amd64NativeBackend): the state is
+// r15 and the memory base r14 of the host
+class X86Amd64Layout : public X86A64Layout {
+public:
+    virtual uint getStateRegister() const { return ia32dis::AMD64_REG_R15; }
+    virtual uint getMemoryBaseRegister() const { return ia32dis::AMD64_REG_R14; }
 };
 
 // The hexadecimal value of text[0..len) (at most 16 digits)
@@ -766,14 +803,25 @@ RunKind exitKind(const SemanticBlock& block)
 
 // The row source of the corpus: the lifter of the guest (64 or 32 bit), the
 // rows' cases and the register checks
+// The VEX fused multiply-add mnemonics (vfmadd, vfmsub, vfnmadd, vfnmsub)
+bool isFusedMultiplyAdd(const char* mnemonic)
+{
+    return (strncmp(mnemonic, "vfmadd", 6) == 0) || (strncmp(mnemonic, "vfmsub", 6) == 0) ||
+           (strncmp(mnemonic, "vfnmadd", 7) == 0) || (strncmp(mnemonic, "vfnmsub", 7) == 0);
+}
+
 class X86RowSource : public loweringdiff::RowSource {
 public:
     // native: the rows run on the host, so an atomic row whose access is not aligned
     // is skipped (LL/SC and LSE atomics need an aligned address: risk R7); trace:
     // each native case is printed before it runs (LOWERINGDIFF_TRACE)
-    X86RowSource(bool is64, const char* file, bool native) :
+    // exactFma: the NaN results of the fused multiply-add are compared bit for bit
+    // (the backend keeps the x86 NaN policy there), else by NaN class
+    X86RowSource(bool is64, const char* file, bool native, bool amd64, bool exactFma) :
         m_is64(is64),
         m_native(native),
+        m_amd64(amd64),
+        m_exactFma(exactFma),
         m_trace(native && (getenv("LOWERINGDIFF_TRACE") != NULL)),
         m_type(is64 ? OpcodeSubsystems::DISASSEMBLER_AMD_64 :
                       OpcodeSubsystems::DISASSEMBLER_INTEL_32),
@@ -821,6 +869,15 @@ public:
         {
             reason = cString("guest flush-to-zero / denormals-are-zero is not propagated to the "
                              "host FPCR (documented: such blocks run in the interpreter)");
+            m_skipped++;
+            return loweringdiff::ROW_SKIPPED;
+        }
+        // The AMD64 lowering of a dynamic rounding runs with the host's MXCSR, which this
+        // backend does not set from the state: a directed mode is compared on the lift-back
+        if (m_amd64 && m_native && (data.m_rounding != SemanticOperation::ROUND_NEAREST_EVEN))
+        {
+            reason = cString("not run natively: the AMD64 backend keeps the host's MXCSR "
+                             "rounding (the directed mode of the state is on the lift-back)");
             m_skipped++;
             return loweringdiff::ROW_SKIPPED;
         }
@@ -996,6 +1053,12 @@ public:
             if (strcmp(data.m_mnemonic, kExact[i]) == 0)
                 return nan;
         }
+        // The fused multiply-add: bit for bit where the backend keeps the x86 NaN
+        // policy (FEAT_AFP, the lift-back, the AMD64 lowering), else by NaN class
+        // (fma64_nan.asm has one NaN operand a row: the result is exact on every backend)
+        if ((m_exactFma || (strcmp(m_file, "fma64_nan.asm") == 0)) &&
+            isFusedMultiplyAdd(data.m_mnemonic))
+            return nan;
         const size_t n = strlen(data.m_mnemonic);
         if (n >= 2)
         {
@@ -1063,7 +1126,12 @@ public:
         addCheck(checks, IA32_REG_FPU_TAG, loweringdiff::CHECK_INTEGER, "fpu_tag", 8);
     }
 
-    virtual const SemanticRegisterMap& registerMap() const { return m_layout; }
+    virtual const SemanticRegisterMap& registerMap() const
+    {
+        if (m_amd64)
+            return m_amd64Layout;
+        return m_layout;
+    }
     virtual bool interpreterTrapIsExit() const { return true; }
     virtual bool foldedLabelAllowed() const { return true; }
 
@@ -1161,12 +1229,16 @@ private:
 
     bool m_is64;
     bool m_native;
+    // The rows of the AMD64 native backend use its registers (X86Amd64Layout)
+    bool m_amd64;
+    bool m_exactFma;
     bool m_trace;
     char m_file[128];
     OpcodeSubsystems::DisassemblerType m_type;
     IA32SemanticLifter m_lifter;
     ArchitectureDescriptionPtr m_arch;
     X86A64Layout m_layout;
+    X86Amd64Layout m_amd64Layout;
     // The undefined flags of the row, and its exit
     uint32 m_undefined;
     // The row is an x87 row whose lowering is accepted: the x87 registers are compared
@@ -1258,6 +1330,66 @@ SemanticOperation::RoundingMode roundingOf(uint key)
     }
 }
 
+// The bytes of a row's '@bytes:' annotation: the hex pairs which follow it, up
+// to the first token which is not a hex pair (the '@state:' annotations). Returns
+// false when the pairs are not well formed
+bool parseGivenBytes(const char* text, cBuffer& bytes)
+{
+    uint8 values[16];
+    uint count = 0;
+    const char* q = text;
+    for (;;)
+    {
+        while ((*q == ' ') || (*q == '\t'))
+            q++;
+        if (!isxdigit((unsigned char)q[0]))
+            break;
+        if ((count >= sizeof(values)) || !isxdigit((unsigned char)q[1]) ||
+            (isxdigit((unsigned char)q[2])) || ((q[2] != 0) && !isspace((unsigned char)q[2])))
+            return false;
+        char pair[3] = { q[0], q[1], 0 };
+        values[count++] = (uint8)strtoul(pair, NULL, 16);
+        q += 2;
+    }
+    if (count == 0)
+        return false;
+    bytes = cBuffer(count);
+    for (uint i = 0; i < count; i++)
+        bytes[i] = values[i];
+    return true;
+}
+
+// The text of the instruction which the disassembler decodes from 'bytes', and
+// false when the instruction is not the length of 'bytes'
+bool decodeText(OpcodeSubsystems::DisassemblerType type, const cBuffer& bytes,
+                cString& text)
+{
+    cMemoryStream stream(bytes);
+    StreamDisassemblerPtr disassembler = StreamDisassemblerFactory::disassemble(
+                type, BasicInputPtr(&stream, SMARTPTR_DESTRUCT_NONE));
+    DefaultOpcodeDataFormatter formatter(1);
+    OpcodePtr instruction = disassembler->next();
+    if (instruction->getOpcodeSize() != bytes.getSize())
+        return false;
+    OpcodeFormatterPtr fr = disassembler->getOpcodeFormat(instruction, formatter);
+    text = fr->string();
+    return true;
+}
+
+// The instruction after its operand and address size prefixes ("o16 ", "a32 ")
+static const char* skipSizePrefixes(const char* instruction)
+{
+    const char* p = instruction;
+    while (((p[0] == 'o') || (p[0] == 'a')) && isdigit((unsigned char)p[1]) &&
+           isdigit((unsigned char)p[2]) && (p[3] == ' '))
+    {
+        p += 4;
+        while (*p == ' ')
+            p++;
+    }
+    return p;
+}
+
 // Read one corpus file into rows. Returns false when the file is missing. The
 // mode of the file is the last 'bits' line (64 bit when there is none)
 bool readCorpus(const char* file, bool& is64, cList<X86Row>& rows, CorpusCounts& counts)
@@ -1304,7 +1436,22 @@ bool readCorpus(const char* file, bool& is64, cList<X86Row>& rows, CorpusCounts&
         cBuffer bytes;
         const OpcodeSubsystems::DisassemblerType type = is64 ?
                 OpcodeSubsystems::DISASSEMBLER_AMD_64 : OpcodeSubsystems::DISASSEMBLER_INTEL_32;
-        if (!assembleText(type, instruction, bytes))
+        // A row can give its bytes (the encodings which the assembler doesn't
+        // write, such as VEX). They must decode to the instruction of the row
+        const char* given = strstr(p, "@bytes:");
+        if (given != NULL)
+        {
+            cString decoded;
+            if (!parseGivenBytes(given + 7, bytes) ||
+                !decodeText(type, bytes, decoded) || (decoded != cString(instruction)))
+            {
+                cout << "TestA64LoweringX86: " << instruction << ": the bytes decode to '"
+                     << decoded << "'" << endl;
+                free(line);
+                fclose(f);
+                return false;
+            }
+        } else if (!assembleText(type, instruction, bytes))
         {
             counts.m_notAssembled++;
             continue;
@@ -1326,8 +1473,12 @@ bool readCorpus(const char* file, bool& is64, cList<X86Row>& rows, CorpusCounts&
                        (strstr(instruction, "cmpxchg") != NULL) ||
                        (strstr(instruction, "xadd") != NULL) ||
                        ((strncmp(instruction, "xchg ", 5) == 0) && (strchr(instruction, '[') != NULL));
-        row.m_x87 = ((row.m_mnemonic[0] == 'f') && (strcmp(row.m_mnemonic, "fwait") != 0)) ||
-                    (strcmp(row.m_mnemonic, "emms") == 0);
+        // The x87 test is on the mnemonic after the operand and address size prefixes
+        // (o16 fnstenv is an x87 row too)
+        const char* head = skipSizePrefixes(instruction);
+        const size_t headLength = strcspn(head, " ");
+        row.m_x87 = ((head[0] == 'f') && !((headLength == 5) && (strncmp(head, "fwait", 5) == 0))) ||
+                    ((headLength == 4) && (strncmp(head, "emms", 4) == 0));
         // An mm register is an alias of the x87 state: the row is not compared
         for (size_t k = 0; instruction[k] != 0 && instruction[k + 1] != 0 && instruction[k + 2] != 0; k++)
         {
@@ -1435,7 +1586,8 @@ struct Totals {
 
 // Run the rows of a corpus file on a backend, and print its line
 void runFile(const char* file, bool is64, bool native, cList<X86Row>& rows, uint requirePassed,
-             loweringdiff::LoweringBackend& backend, const char* label, Totals& totals)
+             loweringdiff::LoweringBackend& backend, const char* label, Totals& totals,
+             bool exactFma)
 {
     static const char* const mnemonics[] = { "x86-64" };
     char rowsLabel[160];
@@ -1451,7 +1603,9 @@ void runFile(const char* file, bool is64, bool native, cList<X86Row>& rows, uint
     config.m_countsRoundingRefusals = false;
     config.m_partialLowering = true;
 
-    X86RowSource* source = new X86RowSource(is64, file, native);
+    X86RowSource* source = new X86RowSource(is64, file, native,
+                                            backend.stateRegister() == ia32dis::AMD64_REG_R15,
+                                            exactFma);
     loweringdiff::LoweringSuite suite(config, *source, backend);
     if (suite.available())
     {
@@ -1581,6 +1735,68 @@ void* wideStressRoutine(void* argument)
 
 class TestObjectTestA64LoweringX86 : public cTestObject {
 public:
+    // The A64 side of the VEX fused multiply-add, on the exact words. The lowering of
+    // vfmadd231ss / sd is one FMADD (Arm ARM, C4.1.6 data processing, 3 source
+    // floating point: 0x1F000000 | ftype << 22 | Rm << 16 | Ra << 10 | Rn << 5 | Rd)
+    // over v0 = v0 * v1 + v2, the registers the lowering loads its operands into.
+    // The packed form is one FMADD per lane. The expected words are the encodings
+    // written out here, not the output of the A64 emitter
+    void checkFusedWords()
+    {
+        static const uint8 scalarSingle[] = { 0xC4, 0xE2, 0x69, 0xB9, 0xCB };
+        static const uint8 scalarDouble[] = { 0xC4, 0xE2, 0xE9, 0xB9, 0xCB };
+        static const uint8 packedSingle[] = { 0xC4, 0xE2, 0x69, 0xB8, 0xCB };
+        expectFusedWords("vfmadd231ss", scalarSingle, sizeof(scalarSingle), 0x1F010800u, 1);
+        expectFusedWords("vfmadd231sd", scalarDouble, sizeof(scalarDouble), 0x1F410800u, 1);
+        expectFusedWords("vfmadd231ps", packedSingle, sizeof(packedSingle), 0x1F010800u, 4);
+    }
+
+    void expectFusedWords(const char* name, const uint8* bytes, uint size,
+                          uint32 expectedWord, uint expectedCount)
+    {
+        cBuffer code(size);
+        for (uint i = 0; i < size; i++)
+            code[i] = bytes[i];
+        cMemoryStream stream(code);
+        StreamDisassemblerPtr disassembler = StreamDisassemblerFactory::disassemble(
+                OpcodeSubsystems::DISASSEMBLER_AMD_64,
+                BasicInputPtr(&stream, SMARTPTR_DESTRUCT_NONE), true,
+                ProcessorAddress(ProcessorAddress::PROCESSOR_64, ROW_ADDRESS));
+        IA32SemanticLifter lifter(OpcodeSubsystems::DISASSEMBLER_AMD_64,
+                                  IA32SemanticLifter::SEGMENTS_FLAT);
+        SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_AMD_64);
+        OpcodePtr opcode = disassembler->next();
+        TESTS_ASSERT(opcode.getPointer() != NULL);
+        TESTS_ASSERT(opcode->getOpcodeSize() == size);
+        TESTS_ASSERT(lifter.lift(opcode, block));
+        loweringdiff::A64LiftBackBackend backend;
+        SemanticLegalizer legalizer(lifter.getArchitecture(), backend.target());
+        legalizer.legalize(block);
+        X86A64Layout layout;
+        SemanticLoweredBlock lowered;
+        cString refusal;
+        TESTS_ASSERT(backend.lower(block, layout, lowered, refusal));
+
+        // The 3 source scalar floating point words (bits 31..24 = 0x1F): the fused
+        // ones. Each must be the expected word
+        const uint words = lowered.m_code.getSize() / 4;
+        uint fused = 0;
+        uint exact = 0;
+        for (uint i = 0; i < words; i++)
+        {
+            const uint32 word = wordOf(lowered.m_code, i);
+            if ((word & 0xFF000000u) != 0x1F000000u)
+                continue;
+            fused++;
+            if (word == expectedWord)
+                exact++;
+        }
+        TESTS_ASSERT(fused == expectedCount);
+        TESTS_ASSERT(exact == expectedCount);
+        cout << "x86-64 " << name << " a64 fused words: " << exact
+             << " exact (the FMADD encoding)" << endl;
+    }
+
     // The structural TSO check: the loads of guest memory are followed by a
     // dmb ishld, the stores are preceded by a dmb ishst (the legalizer's fences)
     void checkFences()
@@ -1802,13 +2018,13 @@ public:
                     loweringdiff::A64NativeBackend nativeBackend;
                     nativeBackend.setFeatures(features);
                     runFile(file, is64, true, rows, pin.m_requireNative, nativeBackend,
-                            native, nativeTotals);
+                            native, nativeTotals, false);
                     failures += nativeTotals.m_run - nativeTotals.m_passed;
                 }
                 loweringdiff::A64LiftBackBackend liftBackBackend;
                 liftBackBackend.setFeatures(features);
                 runFile(file, is64, false, rows, pin.m_requireLiftBack, liftBackBackend,
-                        liftBack, liftBackTotals);
+                        liftBack, liftBackTotals, false);
                 failures += liftBackTotals.m_run - liftBackTotals.m_passed;
             }
         }
@@ -1844,7 +2060,8 @@ public:
                 TESTS_ASSERT(readCorpus(pin.m_file, is64, rows, counts));
                 loweringdiff::A64NativeBackend backend;
                 backend.setFeatures(features);
-                runFile(file, is64, true, rows, pin.m_requireNative, backend, label, totals);
+                runFile(file, is64, true, rows, pin.m_requireNative, backend, label, totals,
+                        withAfp);
             }
             failures += totals.m_run - totals.m_passed;
         }
@@ -1853,6 +2070,7 @@ public:
     virtual void test()
     {
         checkFences();
+        checkFusedWords();
         uint featureFailures = 0;
         runFeatureFiles(featureFailures);
         runNanPolicyNative(featureFailures);
@@ -1880,10 +2098,41 @@ public:
 
             loweringdiff::A64NativeBackend native;
             runFile(file, is64, true, rows, pin.m_requireNative, native,
-                    "a64 native", nativeTotals);
+                    "a64 native", nativeTotals, false);
             loweringdiff::A64LiftBackBackend liftBack;
             runFile(file, is64, false, rows, pin.m_requireLiftBack, liftBack,
-                    "a64 lift-back", liftBackTotals);
+                    "a64 lift-back", liftBackTotals, false);
+        }
+        // The x87 corpora (IA-32, 16 and 32 bit): the lift-back run of every row. The 80-bit
+        // arithmetic is a helper exit (not dispatched here), so the pins are the rows run
+        Totals x87Totals;
+        for (uint i = 0; i < sizeof(kX87Pins) / sizeof(kX87Pins[0]); i++)
+        {
+            const CorpusPin& pin = kX87Pins[i];
+            const char* file = strrchr(pin.m_file, '/') + 1;
+            cList<X86Row> rows;
+            CorpusCounts counts;
+            bool is64 = true;
+            TESTS_ASSERT(readCorpus(pin.m_file, is64, rows, counts));
+            cout << "x86 " << file << " corpus: " << counts.m_lines << " lines, "
+                 << counts.m_rows << " rows, " << counts.m_x87 << " x87 rows" << endl;
+            loweringdiff::A64LiftBackBackend liftBack;
+            runFile(file, is64, false, rows, pin.m_requireLiftBack, liftBack,
+                    "a64 lift-back (x87)", x87Totals, false);
+        }
+        // The AMD64 lowering of the VEX fused multiply-add rows
+        Totals amd64Totals;
+        for (uint i = 0; i < sizeof(kAmd64Pins) / sizeof(kAmd64Pins[0]); i++)
+        {
+            const CorpusPin& pin = kAmd64Pins[i];
+            const char* file = strrchr(pin.m_file, '/') + 1;
+            cList<X86Row> rows;
+            CorpusCounts counts;
+            bool is64 = true;
+            TESTS_ASSERT(readCorpus(pin.m_file, is64, rows, counts));
+            loweringdiff::Amd64NativeBackend amd64;
+            runFile(file, is64, true, rows, pin.m_requireNative, amd64,
+                    "amd64 native", amd64Totals, true);
         }
         // The single thread pass (lift-back only: the native backend is not the subject)
         Totals singleThreadTotals;
@@ -1898,7 +2147,7 @@ public:
             loweringdiff::A64LiftBackBackend liftBack;
             liftBack.setSingleThreadedGuest(true);
             runFile(file, is64, false, rows, pin.m_requireLiftBack, liftBack,
-                    "a64 lift-back (single thread)", singleThreadTotals);
+                    "a64 lift-back (single thread)", singleThreadTotals, false);
         }
         cout << "x86-64 corpus summary: lift-back " << liftBackTotals.m_run << " run, "
              << (liftBackTotals.m_run - liftBackTotals.m_passed) << " failed, "

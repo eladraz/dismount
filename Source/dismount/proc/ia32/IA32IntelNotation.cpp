@@ -27,6 +27,13 @@ static bool isSizeSuffixed(const cString& name)
     return false;
 }
 
+// The name of a SIMD register of a VEX operand: ymm with VEX.L, else xmm
+static cString vexSimdName(uint number, bool isLong)
+{
+    return isLong ? ia32dis::gAmd64YMMRegisters[number].m_name :
+                    ia32dis::gAmd64SIMDRegisters[number].m_name;
+}
+
 /*
  * Return true for the string instructions, which address the memory with
  * rsi / rdi / rbx and have no operands
@@ -851,6 +858,17 @@ cString IA32IntelNotation::stringOperand(ia32dis::OperandType type) const
         return is64bit() ? ia32dis::gAmd64SIMDRegisters[regField].m_name :
             ia32dis::gIa32SIMDRegisters[m_opcode->m_modrm.m_bits.m_regOpcode].
                 m_name;
+    case ia32dis::OPND_VEX_SIMD_MODRM:
+        return vexSimdName(regField, m_opcode->m_vex.m_isLong);
+    case ia32dis::OPND_SIMD_VVVV:
+        return vexSimdName(m_opcode->m_vex.m_vvvv, false);
+    case ia32dis::OPND_VEX_SIMD_VVVV:
+        return vexSimdName(m_opcode->m_vex.m_vvvv, m_opcode->m_vex.m_isLong);
+    case ia32dis::OPND_VEX_SIMD_RM:
+        if (m_opcode->m_modrm.m_bits.m_mod == 3)
+            return vexSimdName(rmField, m_opcode->m_vex.m_isLong);
+        return cString(m_opcode->m_vex.m_isLong ? "yword ptr " : "oword ptr ") +
+               getModrmString(ia32dis::OPND_MODRM_MEM);
     case ia32dis::OPND_CTRL_MODRM:
         return is64bit() ? ia32dis::gAmd64ControlRegisters[regField].m_name :
             ia32dis::gIa32ControlRegisters[m_opcode->m_modrm.m_bits.m_regOpcode].

@@ -65,6 +65,12 @@ IA32DecodedOperand makeOperand(uint kind, uint bits)
     return operand;
 }
 
+// The size of the packed VEX operands: 256 bits with VEX.L (ymm), else 128
+uint vexVectorBits(const IA32Opcode& instruction)
+{
+    return (instruction.isVex() && instruction.getVex().m_isLong) ? 256 : 128;
+}
+
 // Return a register operand
 IA32DecodedOperand makeRegister(uint registerId, uint bits)
 {
@@ -280,7 +286,7 @@ IA32DecodedOperand decodeModrm(const IA32Opcode& instruction,
         // REX.B doesn't extend the MMX registers
         return makeRegister(IA32_REG_MM0 + rm, 64);
     case GROUP_SIMD:
-        return makeRegister(getAmd64SimdRegister(rm | extension), 128);
+        return makeRegister(getAmd64SimdRegister(rm | extension), bits);
     default:
         CHECK_FAIL();
     }
@@ -454,6 +460,15 @@ IA32DecodedOperand IA32OperandDecoder::decode(const IA32Opcode& instruction,
     }
     case OPND_SIMD_MODRM:
         return makeRegister(getAmd64SimdRegister(regField), 128);
+    case OPND_VEX_SIMD_MODRM:
+        return makeRegister(getAmd64SimdRegister(regField),
+                            vexVectorBits(instruction));
+    case OPND_SIMD_VVVV:
+        return makeRegister(getAmd64SimdRegister(instruction.getVex().m_vvvv),
+                            128);
+    case OPND_VEX_SIMD_VVVV:
+        return makeRegister(getAmd64SimdRegister(instruction.getVex().m_vvvv),
+                            vexVectorBits(instruction));
     case OPND_MMX_MODRM:
         return makeRegister(IA32_REG_MM0 + modrm.m_bits.m_regOpcode, 64);
     case OPND_CTRL_MODRM:
@@ -547,6 +562,9 @@ IA32DecodedOperand IA32OperandDecoder::decode(const IA32Opcode& instruction,
         return decodeModrm(instruction, GROUP_MMX, 64, 64);
     case OPND_SIMD_RM:
         return decodeModrm(instruction, GROUP_SIMD, 128, 128);
+    case OPND_VEX_SIMD_RM:
+        return decodeModrm(instruction, GROUP_SIMD, vexVectorBits(instruction),
+                           vexVectorBits(instruction));
     case OPND_SIMD_RM_QWORD:
         return decodeModrm(instruction, GROUP_SIMD, 128, 64);
     case OPND_SIMD_RM_DWORD:

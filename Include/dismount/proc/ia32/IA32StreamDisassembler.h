@@ -131,6 +131,20 @@ private:
     void testEOS();
 
     /*
+     * Reads the rest of the VEX prefix (64 bit mode). The lead byte 'lead'
+     * (C4 or C5) is already read. The bytes are appended to the opcode.
+     *
+     * vex - The decoded VEX fields
+     * rex - The REX bits of the VEX prefix (R, X, B, W), for the operands
+     *
+     * Return the opcode table of the VEX map. The opcode byte is read by the
+     * caller
+     */
+    const ia32dis::OpcodeEntry* readVexPrefix(uint8 lead,
+                                              IA32OpcodeDatastruct::VEX& vex,
+                                              IA32OpcodeDatastruct::REX& rex);
+
+    /*
      * This function takes the current processor mode (16,32 or 64 bit) and the
      * override prefix and calculate the correct address/operand size.
      *

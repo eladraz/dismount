@@ -588,6 +588,14 @@ void WidenBlock::rewrite(const SemanticInstruction& instruction, uint index)
             carriedSource(source1), carriedSource(source2));
         break;
 
+    // The sign mask of an odd width: bit i is the sign of lane i of the source,
+    // and the bits above the lanes are zero, so the carrier holds the same mask
+    case SemanticOperation::OP_SIGN_MASK:
+        if (!isOddType(type))
+            refuseOperation(instruction);
+        add(operation, width, carried(destination), source0);
+        break;
+
     // The rotate through the carry, the double shifts and the flag writes
     // have been expanded before the widening; the others have no rule
     default:

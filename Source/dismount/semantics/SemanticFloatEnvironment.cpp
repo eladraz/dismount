@@ -63,6 +63,7 @@ void buildFloatEnvironmentFromControl(const FloatEnvironment& guest,
     environment.m_isTininessBeforeRounding = guest.m_isTininessBeforeRounding;
     environment.m_isMinMaxNanSignaling = guest.m_isMinMaxNanSignaling;
     environment.m_isAddendNanFirst = guest.m_isAddendNanFirst;
+    environment.m_isNanBeforeInvalidProduct = guest.m_isNanBeforeInvalidProduct;
     if (guest.m_flushToZeroHalfOffset != FloatEnvironment::NO_FIELD)
     {
         environment.m_isHalfFlushSeparate = true;

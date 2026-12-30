@@ -298,6 +298,7 @@ bool IA32Architecture::getFloatEnvironment(uint32 attributes,
     environment.m_trapMode = FloatEnvironment::TRAP_IMMEDIATE;
     environment.m_trapNumber = 19;
     environment.m_nanRule = FloatEnvironment::NAN_FIRST_OPERAND;
+    environment.m_isNanBeforeInvalidProduct = true;
     return true;
 }
 

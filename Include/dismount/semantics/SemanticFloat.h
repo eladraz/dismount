@@ -142,6 +142,10 @@ public:
         // The NaN operand of a multiply-add is chosen in the order addend,
         // first and second multiplicand (ARM)
         bool m_isAddendNanFirst;
+        // A NaN operand of a multiply-add is the result even for infinity
+        // times zero (x86 VEX): the invalid flag of that product is raised
+        // for a signaling NaN operand only
+        bool m_isNanBeforeInvalidProduct;
         // Rounding to odd turns an overflow into an infinity instead of the
         // largest finite number (the ARM BFloat16 dot product)
         bool m_isOddOverflowInfinity;

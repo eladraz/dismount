@@ -189,6 +189,9 @@ struct FloatEnvironment {
     // The NaN operand of a multiply-add is chosen in the order addend, first
     // and second multiplicand (ARM FPMulAdd)
     bool m_isAddendNanFirst;
+    // A NaN operand of a multiply-add is the result even for infinity times
+    // zero, which then raises invalid only for a signaling NaN (x86 VEX)
+    bool m_isNanBeforeInvalidProduct;
 
     // The defaults of the fields above are the ones of IA-32
     FloatEnvironment() :
@@ -200,7 +203,8 @@ struct FloatEnvironment {
         m_isMinMaxNanSignaling(false),
         m_flushToZeroHalfOffset(NO_FIELD),
         m_alternativeHalfOffset(NO_FIELD),
-        m_isAddendNanFirst(false)
+        m_isAddendNanFirst(false),
+        m_isNanBeforeInvalidProduct(false)
     {
     }
 };
