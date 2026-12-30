@@ -81,7 +81,6 @@ namespace rv64lowering {
 // The coverage of the groups which are not written yet answers false
 bool isSupportedModule(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedAlu(SemanticOperation::Operation, const SemanticType&) { return false; }
-bool isSupportedShift(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedInteger(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedBits(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedFloatRules(SemanticOperation::Operation, const SemanticType&) { return false; }
@@ -207,7 +206,6 @@ bool RV64BlockLowering::lowerOperation(const SemanticInstruction& instruction)
 // group file defines the method and removes the stub from this file
 bool RV64BlockLowering::lowerModule(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerAlu(const SemanticInstruction&) { return false; }
-bool RV64BlockLowering::lowerShift(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerInteger(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerBits(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerFloatRules(const SemanticInstruction&) { return false; }

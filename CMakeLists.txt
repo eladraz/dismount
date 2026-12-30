@@ -251,6 +251,7 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/proc/riscv/RV64LoweringMemory.cpp
 	Source/dismount/proc/riscv/RV64LoweringFloat.cpp
 	Source/dismount/proc/riscv/RV64LoweringConvert.cpp
+	Source/dismount/proc/riscv/RV64LoweringShift.cpp
 	Source/dismount/proc/riscv/RV64TargetArchitecture.cpp
 	Source/dismount/assembler/proc/riscv/RV64EmitterInteger.cpp
 	Source/dismount/assembler/proc/riscv/RV64EmitterConstants.cpp
@@ -320,6 +321,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestRV64LoweringMemory.cpp
 		tests/TestRV64LoweringFloat.cpp
 		tests/TestRV64LoweringConvert.cpp
+		tests/TestRV64LoweringShift.cpp
 		tests/TestRV64EmitterAtomic.cpp
 		tests/TestRV64EmitterConstants.cpp
 		tests/TestRiscvDisassembler.cpp
