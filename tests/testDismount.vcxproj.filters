@@ -66,7 +66,7 @@
     <ClCompile Include="TestRV64LoweringFloat.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="TestRV64LoweringConvert.cpp">
+    <ClCompile Include="TestRV64LoweringShift.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestRV64LoweringDriver.cpp">
@@ -319,6 +319,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestRV64EmitterAtomic.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestRV64LoweringConvert.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
