@@ -79,6 +79,9 @@ libdismount_la_SOURCES = Source/dismount/DefaultOpcodeDataFormatter.cpp         
                          Source/dismount/proc/arm/A64LoweringConvert.cpp \
                          Source/dismount/proc/arm/A64LoweringFloatRules.cpp \
                          Source/dismount/proc/arm/A64LoweringWide.cpp \
+                         Source/dismount/proc/arm/A64LoweringPacked.cpp \
+                         Source/dismount/proc/arm/A64LoweringPackedLanes.cpp \
+                         Source/dismount/proc/arm/A64LoweringPackedConvert.cpp \
                          Source/dismount/proc/arm/A64LoweringVector.cpp \
                          Source/dismount/proc/arm/A64LoweringAtomic.cpp \
                          Source/dismount/proc/arm/A64LoweringX87.cpp \

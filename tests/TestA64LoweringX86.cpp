@@ -98,10 +98,12 @@ struct CorpusPin {
 };
 const CorpusPin kPins[] = {
     { "semantics/corpus/baseline64.asm", 600, 600 },
-    { "semantics/corpus/flags64.asm", 3948, 3965 },
+    { "semantics/corpus/flags64.asm", 3969, 3975 },
     { "semantics/corpus/sse_edge.asm", 319, 319 },
     { "semantics/corpus/segments64.asm", 177, 177 },
     { "semantics/corpus/fxsave64.asm", 15, 15 },
+    { "semantics/corpus/div128_64.asm", 24, 24 },
+    { "semantics/corpus/sse_int.asm", 492, 492 },
 };
 
 // The single thread pass: the rows of these corpora are legalized with the single
@@ -109,7 +111,7 @@ const CorpusPin kPins[] = {
 // interpreter. The pins are the default pass's lift-back pins of the same rows
 const CorpusPin kSingleThreadPins[] = {
     { "semantics/corpus/baseline64.asm", 600, 600 },
-    { "semantics/corpus/flags64.asm", 3948, 3965 },
+    { "semantics/corpus/flags64.asm", 3948, 3975 },
 };
 
 // The corpus files run with both lowerings of the atomics: the load-exclusive

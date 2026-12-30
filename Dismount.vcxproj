@@ -62,6 +62,9 @@
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringConvert.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringFloatRules.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringWide.cpp" />
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringPacked.cpp" />
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedLanes.cpp" />
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedConvert.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringVector.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringAtomic.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringX87.cpp" />
@@ -276,6 +279,7 @@
     <ClInclude Include="Include\dismount\proc\arm\A64Lowering.h" />
     <ClInclude Include="Include\dismount\proc\arm\A64TargetArchitecture.h" />
     <ClInclude Include="Source\dismount\proc\arm\A64BlockLowering.h" />
+    <ClInclude Include="Source\dismount\proc\arm\A64LoweringWideSupport.h" />
     <ClInclude Include="Include\dismount\proc\arm\ArmSemantics.h" />
     <ClInclude Include="Include\dismount\proc\arm\ArmSemanticInternal.h" />
     <ClInclude Include="Include\dismount\proc\arm\ArmSemanticVfp.h" />

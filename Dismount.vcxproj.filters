@@ -165,6 +165,15 @@
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringWide.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringPacked.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedLanes.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedConvert.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringVector.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -807,6 +816,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\dismount\proc\arm\A64BlockLowering.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\dismount\proc\arm\A64LoweringWideSupport.h">
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="Include\dismount\proc\arm\ArmSemantics.h">

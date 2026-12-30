@@ -20,6 +20,7 @@
  *   OP_LOAD                            DONE   128 bits (ldr q, [base, x9]); a float of 8 or 16 bits (ldar/ldapr for orders)
  *   OP_STORE                           DONE   the same types (str q, or the strb/strh forms, stlr for orders)
  *   OP_ZERO_EXTEND                     DONE   128 bits (not a vector) from a scalar of 1 to 64 bits, or from 128 bits (a copy)
+ *   OP_SIGN_EXTEND                     DONE   128 bits (not a vector) from a scalar of 1 to 64 bits (sbfx, asr 63), or from 128 bits (a copy)
  *   OP_BITCAST                         DONE   any value of 1, 8, 16, 32, 64 or 128 bits; the bits are copied
  *   OP_CONCAT                          DONE   64 + 64 -> 128 bits (ins d[0], d[1]); 8..32 + 8..32 -> 16, 32, 64 bits
  *   OP_EXTRACT                         DONE   constant position: 1..64 bits of a value of 1..128 bits (a lane index for a vector source); 128 bits at position 0
@@ -29,6 +30,10 @@
  *   OP_BITWISE_SELECT                  DONE   the same types (bsl)
  *   OP_MINIMUM_SIGNED, OP_MINIMUM_UNSIGNED, OP_MAXIMUM_SIGNED, OP_MAXIMUM_UNSIGNED
  *                                      DONE   integer vectors of 8, 16, 32 bit lanes (64 or 128 bits), 64 bit lanes (128 bits, cmgt/cmhi + bsl)
+ *   OP_DIVIDE_SIGNED, OP_DIVIDE_UNSIGNED, OP_REMAINDER_SIGNED, OP_REMAINDER_UNSIGNED
+ *                                      DONE   128 bit integers with the fault behaviour (div and idiv of 64 bit operands):
+ *                                             restoring division of 128 steps, a #DE exit for a zero divisor and the
+ *                                             signed minimum over -1; the quotient and the remainder are in the slots
  *   other operations and widths        TODO   the groups of the other files
  *
  * Operands: a 128 bit constant is the immediate sign extended to 128 bits (its
@@ -50,166 +55,140 @@
 #include "dismount/semantics/SemanticOperation.h"
 #include "dismount/semantics/SemanticType.h"
 #include "A64BlockLowering.h"
+#include "A64LoweringWideSupport.h"
 
 namespace {
 
-// True for an integer or a float (scalar or vector), not scalable: the values of the group
-bool isValue(const SemanticType& type)
+using namespace a64wide;
+
+// True for the 128 bit integer divide and remainder (the form of idiv, and of div
+// with 64 bit operands, whose dividend is rdx:rax)
+bool isWideDivide(SemanticOperation::Operation operation)
 {
-    return !type.isScalable() && ((type.getKind() == SemanticType::KIND_INTEGER) ||
-                                  (type.getKind() == SemanticType::KIND_FLOAT));
+    return (operation == SemanticOperation::OP_DIVIDE_SIGNED) ||
+           (operation == SemanticOperation::OP_DIVIDE_UNSIGNED) ||
+           (operation == SemanticOperation::OP_REMAINDER_SIGNED) ||
+           (operation == SemanticOperation::OP_REMAINDER_UNSIGNED);
 }
 
-// True for a float of 8, 16, 32 or 64 bits whose format is not single or double (the
-// memory group's floats): the bits are moved as the integer of their size
-bool isNarrowFloat(const SemanticType& type)
+// The two's complement negation of the 128 bit value lo:hi (subs from zero, then sbc)
+void negate128(a64::A64Emitter& e, a64::Reg lo, a64::Reg hi)
 {
-    if (!isValue(type) || (type.getKind() != SemanticType::KIND_FLOAT))
-        return false;
-    const uint bits = type.getTotalBits();
-    if ((bits != 8) && (bits != 16) && (bits != 32) && (bits != 64))
-        return false;
-    const SemanticType::FloatFormat format = type.isVector() ?
-                        type.getElementType().getFloatFormat() : type.getFloatFormat();
-    return (format != SemanticType::FLOAT_SINGLE) && (format != SemanticType::FLOAT_DOUBLE);
+    e.subReg(a64::Width::X, lo, a64::ZR, lo, a64::Shift::LSL, 0, true);
+    e.sbc(a64::Width::X, hi, a64::ZR, hi);
 }
 
-// True for an integer vector of 8, 16, 32 or 64 bit lanes of 64 or 128 bits
-bool isIntegerLanes(const SemanticType& type, bool allow64)
+// Negates lo:hi when its sign bit (bit 63 of hi) is set
+void negateIfSigned128(a64::A64Emitter& e, a64::Reg lo, a64::Reg hi)
 {
-    if ((type.getKind() != SemanticType::KIND_INTEGER) || !type.isVector() ||
-        type.isScalable())
-        return false;
-    const uint lane = type.getElementBits();
-    const uint bits = type.getTotalBits();
-    if ((bits != 64) && (bits != 128))
-        return false;
-    return (lane == 8) || (lane == 16) || (lane == 32) || (allow64 && (lane == 64));
+    const a64::Label keep = e.newLabel();
+    e.tbz(hi, 63, keep);
+    negate128(e, lo, hi);
+    e.bind(keep);
 }
 
-// The register-free helpers: the emitter, the register roles and the operands
-// of one IR instruction. The free functions below use only this
-struct WideSource {
-    SemanticType type;
-    uint bits;
-    bool isConstant;
-    uint64 low;        // the constant, or the low qword of a 128 bit constant
-    uint64 high;       // the high qword of a 128 bit constant
-    uint offset;       // the slot offset (a value which is not a constant)
-};
-
-struct WideContext {
-    a64::A64Emitter* emitter;
-    a64::Reg state;
-    a64::Reg base;
-    bool ordered;      // the memory order is not relaxed
-    bool useLdapr;     // ORDER_ACQUIRE_PROCESSOR_CONSISTENT with FEAT_LRCPC
-    uint destOffset;   // the slot of the result
-};
-
-// The bits of a value (the low 'bits' of the constant)
-uint64 truncateBits(uint64 value, uint bits)
+// The 128 bit divide or remainder of the operands (sources[0] the dividend, sources[1]
+// the divisor), with the fault behaviour of the guest: a zero divisor, and the
+// signed quotient which doesn't fit (the minimum over -1), branch to 'fault'.
+// Otherwise the result is stored at the destination slot. Nothing is kept in a
+// register. Registers: x9:x10 the dividend, then the quotient; x13:x14 the divisor;
+// x11:x12 the remainder; x15 the count of the 128 steps; x17 the bit shifted out of
+// the remainder and the quotient bit; v0 and v1 hold the signs of the quotient and
+// of the remainder (the dividend's sign) while the magnitudes are divided.
+// Returns NULL when it is written, or the reason it is refused
+const char* emitWideDivide(const WideContext& c, SemanticOperation::Operation operation,
+                           const WideSource* sources, a64::Label fault)
 {
-    if (bits == 1)
-        return value & 1;
-    return (bits < 64) ? (value & (((uint64)1 << bits) - 1)) : value;
-}
+    if ((sources[0].bits != 128) || (sources[1].bits != 128))
+        return "the divide of values other than 128 bits is not implemented";
+    a64::A64Emitter& e = *c.emitter;
+    const bool isSigned = (operation == SemanticOperation::OP_DIVIDE_SIGNED) ||
+                          (operation == SemanticOperation::OP_REMAINDER_SIGNED);
+    const bool isRemainder = (operation == SemanticOperation::OP_REMAINDER_SIGNED) ||
+                             (operation == SemanticOperation::OP_REMAINDER_UNSIGNED);
+    const a64::Width x = a64::Width::X;
 
-a64::Width widthOf(uint bits)
-{
-    return (bits == 64) ? a64::Width::X : a64::Width::W;
-}
+    loadQword(c, sources[0], 0, a64::X9);
+    loadQword(c, sources[0], 1, a64::X10);
+    loadQword(c, sources[1], 0, a64::X13);
+    loadQword(c, sources[1], 1, a64::X14);
 
-a64::MemSize sizeOf(uint bits)
-{
-    switch (bits)
+    // The divide error: a zero divisor, and the signed dividend of 2^127 over -1
+    const a64::Label nonZero = e.newLabel();
+    e.cbnz(x, a64::X13, nonZero);
+    e.cbz(x, a64::X14, fault);
+    e.bind(nonZero);
+    if (isSigned)
     {
-    case 1:
-    case 8:  return a64::MemSize::SZ8;
-    case 16: return a64::MemSize::SZ16;
-    case 32: return a64::MemSize::SZ32;
-    case 64: return a64::MemSize::SZ64;
-    default: return a64::MemSize::SZ128;
+        const a64::Label noOverflow = e.newLabel();
+        e.moveImmediate(x, a64::X17, (uint64)0x8000000000000000ULL);
+        e.cmpReg(x, a64::X10, a64::X17);
+        e.bcond(a64::Cond::NE, noOverflow);
+        e.cbnz(x, a64::X9, noOverflow);
+        e.addImm(x, a64::X17, a64::X13, 1, false, true);
+        e.bcond(a64::Cond::NE, noOverflow);
+        e.addImm(x, a64::X17, a64::X14, 1, false, true);
+        e.bcond(a64::Cond::EQ, fault);
+        e.bind(noOverflow);
+
+        // The signs: the quotient is negative when the signs differ, the remainder
+        // has the sign of the dividend. Both are kept in v0 and v1 for the end
+        e.logicReg(a64::LogicOp::EOR, x, a64::X11, a64::X10, a64::X14);
+        e.fmovFromGp(x, a64::FpType::D64, 0, a64::X11);
+        e.fmovFromGp(x, a64::FpType::D64, 1, a64::X10);
+        negateIfSigned128(e, a64::X9, a64::X10);
+        negateIfSigned128(e, a64::X13, a64::X14);
     }
-}
 
-// An integer slot access of 'bits' (zero extended): the offset forms, or x17
-void slotInt(const WideContext& c, a64::MemOp op, uint rt, uint offset, uint bits)
-{
-    if (c.emitter->ldst(op, sizeOf(bits), false, widthOf(bits), (a64::Reg)rt,
-                        c.state, offset))
-        return;
-    c.emitter->moveImmediate(a64::Width::X, a64::X17, offset);
-    c.emitter->ldstReg(op, sizeOf(bits), false, widthOf(bits), (a64::Reg)rt,
-                       c.state, a64::X17);
-}
+    // The restoring division of the magnitudes, one bit of the dividend per step:
+    // the remainder takes the top bit of the dividend, the divisor is subtracted
+    // when it does not exceed the remainder (the quotient bit), and the quotient
+    // bit shifts into the low bit of the dividend. A remainder of 129 bits (the
+    // top bit shifted out) is always reduced, and a subtraction which borrows is
+    // undone when the quotient bit is zero
+    e.moveImmediate(x, a64::X11, 0);
+    e.moveImmediate(x, a64::X12, 0);
+    e.moveImmediate(x, a64::X15, 128);
+    const a64::Label loop = e.newLabel();
+    const a64::Label keep = e.newLabel();
+    e.bind(loop);
+    e.addReg(x, a64::X17, a64::X12, a64::X12, a64::Shift::LSL, 0, true);
+    e.adc(x, a64::X17, a64::ZR, a64::ZR);                  // x17 = the bit shifted out
+    e.extr(x, a64::X12, a64::X12, a64::X11, 63);           // remainder <<= 1 | dividend top bit
+    e.extr(x, a64::X11, a64::X11, a64::X10, 63);
+    e.extr(x, a64::X10, a64::X10, a64::X9, 63);            // dividend <<= 1
+    e.lslImm(x, a64::X9, a64::X9, 1);
+    e.logicReg(a64::LogicOp::ORR, x, a64::X9, a64::X9, a64::X17);
+    e.subReg(x, a64::X11, a64::X11, a64::X13, a64::Shift::LSL, 0, true);
+    e.sbcs(x, a64::X12, a64::X12, a64::X14);               // the borrow is in C
+    e.adc(x, a64::X17, a64::ZR, a64::ZR);                  // x17 = no borrow
+    e.logicReg(a64::LogicOp::ORR, x, a64::X9, a64::X9, a64::X17);
+    e.tbnz(a64::X9, 0, keep);                              // quotient bit set: kept
+    e.addReg(x, a64::X11, a64::X11, a64::X13, a64::Shift::LSL, 0, true);  // restored: adds, adc
+    e.adc(x, a64::X12, a64::X12, a64::X14);
+    e.bind(keep);
+    e.subImm(x, a64::X15, a64::X15, 1, false, true);
+    e.bcond(a64::Cond::NE, loop);
 
-// A SIMD and FP slot access of 'bits' (8 to 128)
-void slotFp(const WideContext& c, a64::MemOp op, uint v, uint offset, uint bits)
-{
-    if (c.emitter->ldstFp(op, sizeOf(bits), v, c.state, offset))
-        return;
-    c.emitter->moveImmediate(a64::Width::X, a64::X17, offset);
-    c.emitter->ldstFpReg(op, sizeOf(bits), v, c.state, a64::X17);
-}
-
-// rt = the low 'bits' of the operand (a slot, or a constant truncated to the width)
-void loadInt(const WideContext& c, const WideSource& s, uint rt, uint bits)
-{
-    if (s.isConstant)
-        c.emitter->moveImmediate(widthOf(bits), (a64::Reg)rt, truncateBits(s.low, bits));
-    else
-        slotInt(c, a64::MemOp::LOAD, rt, s.offset, bits);
-}
-
-// The 128 bit operand, or the low bits of a narrower one, in v (x9 and x10 are
-// used for a constant; the other lanes of a narrow constant are not read)
-void loadVector(const WideContext& c, const WideSource& s, uint v)
-{
-    if (!s.isConstant)
+    if (isSigned)
     {
-        slotFp(c, a64::MemOp::LOAD, v, s.offset, s.bits);
-        return;
+        e.fmovToGp(x, a64::FpType::D64, a64::X13, 1);
+        const a64::Label keepRemainder = e.newLabel();
+        e.tbz(a64::X13, 63, keepRemainder);
+        negate128(e, a64::X11, a64::X12);
+        e.bind(keepRemainder);
+        e.fmovToGp(x, a64::FpType::D64, a64::X14, 0);
+        const a64::Label keepQuotient = e.newLabel();
+        e.tbz(a64::X14, 63, keepQuotient);
+        negate128(e, a64::X9, a64::X10);
+        e.bind(keepQuotient);
     }
-    if (s.bits != 128)
-    {
-        c.emitter->moveImmediate(a64::Width::X, a64::X9, truncateBits(s.low, s.bits));
-        c.emitter->vInsGeneral(a64::VecArr::D2, v, 0, a64::X9);
-        return;
-    }
-    if ((s.low == 0) && (s.high == 0))
-    {
-        c.emitter->vMovi(a64::VecArr::B16, v, 0);
-        return;
-    }
-    if ((s.low == ~(uint64)0) && (s.high == ~(uint64)0))
-    {
-        c.emitter->vMovi(a64::VecArr::B16, v, 0xff);
-        return;
-    }
-    c.emitter->moveImmediate(a64::Width::X, a64::X9, s.low);
-    c.emitter->moveImmediate(a64::Width::X, a64::X10, s.high);
-    c.emitter->vInsGeneral(a64::VecArr::D2, v, 0, a64::X9);
-    c.emitter->vInsGeneral(a64::VecArr::D2, v, 1, a64::X10);
-}
 
-// The qword 'index' (0 or 1) of a 128 bit operand, into rt
-void loadQword(const WideContext& c, const WideSource& s, uint index, uint rt)
-{
-    if (s.isConstant)
-        c.emitter->moveImmediate(a64::Width::X, (a64::Reg)rt, index == 0 ? s.low : s.high);
-    else
-        slotInt(c, a64::MemOp::LOAD, rt, s.offset + 8 * index, 64);
-}
-
-// The arrangement of a vector of 'lane' bit lanes with 64 (D) or 128 (Q) bits
-a64::VecArr arrangementOf(uint lane, uint bits)
-{
-    if (bits == 128)
-        return (lane == 8) ? a64::VecArr::B16 : (lane == 16) ? a64::VecArr::H8 :
-               (lane == 32) ? a64::VecArr::S4 : a64::VecArr::D2;
-    return (lane == 8) ? a64::VecArr::B8 : (lane == 16) ? a64::VecArr::H4 :
-           a64::VecArr::S2;
+    const a64::Reg low = isRemainder ? a64::X11 : a64::X9;
+    const a64::Reg high = isRemainder ? a64::X12 : a64::X10;
+    slotInt(c, a64::MemOp::STORE, low, c.destOffset, 64);
+    slotInt(c, a64::MemOp::STORE, high, c.destOffset + 8, 64);
+    return NULL;
 }
 
 // The whole IR operation. Returns NULL when it is written, or the reason it is
@@ -312,6 +291,29 @@ const char* emitWide(const WideContext& c, SemanticOperation::Operation operatio
         e.vMovi(a64::VecArr::B16, 0, 0);
         e.vInsGeneral(a64::VecArr::D2, 0, 0, a64::X10);
         slotFp(c, a64::MemOp::STORE, 0, dest, 128);
+        return NULL;
+    }
+    case SemanticOperation::OP_SIGN_EXTEND:
+    {
+        // A sign extension to 128 bits: the low qword is the value sign extended to 64 bits
+        // (sbfx from its width), the high qword is its sign (asr 63)
+        const WideSource& s = sources[0];
+        if (s.type.isVector() || type.isVector())
+            return "the sign extension of vectors is not implemented";
+        if (s.bits == 128)
+        {
+            loadVector(c, s, 0);
+            slotFp(c, a64::MemOp::STORE, 0, dest, 128);
+            return NULL;
+        }
+        if (s.bits > 64)
+            return "the sign extension of values of this size is not implemented";
+        loadInt(c, s, 9, s.bits);
+        if (s.bits < 64)
+            e.sbfx(a64::Width::X, a64::X9, a64::X9, 0, s.bits);
+        e.asrImm(a64::Width::X, a64::X10, a64::X9, 63);
+        slotInt(c, a64::MemOp::STORE, 9, dest, 64);
+        slotInt(c, a64::MemOp::STORE, 10, dest + 8, 64);
         return NULL;
     }
     case SemanticOperation::OP_BITCAST:
@@ -572,7 +574,7 @@ const char* emitWide(const WideContext& c, SemanticOperation::Operation operatio
         return NULL;
     }
     default:
-        return "the operation is not implemented";
+        return emitPacked(c, operation, type, sources, count);
     }
 }
 
@@ -591,6 +593,7 @@ bool isSupportedWide(SemanticOperation::Operation operation,
     case SemanticOperation::OP_STORE:
         return (isValue(type) && (bits == 128)) || isNarrowFloat(type);
     case SemanticOperation::OP_ZERO_EXTEND:
+    case SemanticOperation::OP_SIGN_EXTEND:
         return isValue(type) && (bits == 128) && !type.isVector();
     case SemanticOperation::OP_EXTRACT:
     case SemanticOperation::OP_INSERT:
@@ -619,8 +622,14 @@ bool isSupportedWide(SemanticOperation::Operation operation,
     case SemanticOperation::OP_MAXIMUM_SIGNED:
     case SemanticOperation::OP_MAXIMUM_UNSIGNED:
         return isIntegerLanes(type, true);
+    case SemanticOperation::OP_DIVIDE_SIGNED:
+    case SemanticOperation::OP_DIVIDE_UNSIGNED:
+    case SemanticOperation::OP_REMAINDER_SIGNED:
+    case SemanticOperation::OP_REMAINDER_UNSIGNED:
+        return isValue(type) && (type.getKind() == SemanticType::KIND_INTEGER) &&
+               !type.isVector() && (bits == 128);
     default:
-        return false;
+        return isSupportedPacked(operation, type);
     }
 }
 
@@ -629,8 +638,10 @@ bool isSupportedWide(SemanticOperation::Operation operation,
 bool BlockLowering::lowerWide(const SemanticInstruction& instruction)
 {
     const SemanticOperation::Operation operation = instruction.getOperation();
-    // The forms of the other groups are not this group's
-    if (!a64lowering::isSupportedWide(operation, instruction.getType()))
+    // The forms of the other groups are not this group's (a conversion of 32 bit
+    // integers to doubles is this group's: the vector group needs equal widths)
+    if (!a64lowering::isSupportedWide(operation, instruction.getType()) &&
+        !a64wide::isWidenedIntToFloat(instruction))
         return false;
 
     WideContext context;
@@ -642,6 +653,9 @@ bool BlockLowering::lowerWide(const SemanticInstruction& instruction)
     context.useLdapr = (order == SemanticOperation::ORDER_ACQUIRE_PROCESSOR_CONSISTENT) &&
                        m_features.has(ArmFeatures::FEAT_LRCPC);
     context.destOffset = 0;
+    context.condition = instruction.getCondition();
+    context.attributes = instruction.getAttributes();
+    context.behavior = instruction.getBehavior();
     if (operation != SemanticOperation::OP_STORE)
         context.destOffset = getSlotOffset(instruction.getDestination());
 
@@ -660,6 +674,25 @@ bool BlockLowering::lowerWide(const SemanticInstruction& instruction)
         // A 128 bit constant is the immediate sign extended to 128 bits
         source.high = ((source.bits == 128) && (operand.getValue() < 0)) ? ~(uint64)0 : 0;
         source.offset = source.isConstant ? 0 : getSlotOffset(operand);
+    }
+
+    if (isWideDivide(operation))
+    {
+        // The divide error exit is the one of OP_TRAP of the fault kind, at this instruction
+        if (instruction.getBehavior() != SemanticOperation::BEHAVIOR_DIVIDE_FAULT)
+            fail("the behaviour of a 128 bit division by zero is not a fault");
+        const a64::Label fault = m_emitter.newLabel();
+        const a64::Label done = m_emitter.newLabel();
+        const char* divideReason = emitWideDivide(context, operation, sources, fault);
+        if (divideReason != NULL)
+            fail(divideReason);
+        m_emitter.b(done);
+        m_emitter.bind(fault);
+        const uint64 reason = (uint64)SemanticExit::EXIT_TRAP |
+            ((uint64)SemanticOperation::TRAP_FAULT << SemanticExit::EXIT_TRAP_KIND_SHIFT);
+        emitExitConstant(getGuestAddress(), (uint)reason);
+        m_emitter.bind(done);
+        return true;
     }
 
     const char* reason = emitWide(context, operation, instruction.getType(),

@@ -667,12 +667,12 @@ public:
             TESTS_ASSERT(thrown);
             TESTS_ASSERT(message.find(cString("<1 bits> at guest 0x1000: ")) < message.length());
         }
-        {   // a vector add is not in the group
+        {   // a vector rotate is not in the group (and no vector group lowers it)
             SemanticBlock block = newBlock();
             const SemanticType vector = SemanticType::vector(SemanticType::integer(32), 4);
             const SemanticOperand t0 = block.newTemporary(vector);
             const SemanticOperand t1 = block.newTemporary(vector);
-            block.append(SemanticInstruction(SemanticOperation::OP_ADD, vector, t1, t0, t0));
+            block.append(SemanticInstruction(SemanticOperation::OP_ROTATE_LEFT, vector, t1, t0, t0));
             bool thrown = false;
             lowerFailure(block, thrown);
             TESTS_ASSERT(thrown);

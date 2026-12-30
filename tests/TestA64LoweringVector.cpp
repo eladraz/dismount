@@ -428,7 +428,7 @@ public:
         case SemanticOperation::OP_UNSIGNED_TO_FLOAT:
             return type <= 1;
         case SemanticOperation::OP_SELECT:
-            return (type <= 1) || (type == 6) || (type == 7);
+            return type <= 1;
         case SemanticOperation::OP_FLOAT_TO_SIGNED:
             return (type == 6) || (type == 7);
         case SemanticOperation::OP_FLOAT_CONVERT:
@@ -472,8 +472,9 @@ public:
             }
         }
         // 15 arithmetic (5 operations of 3 types), 2 compares, 2 signed and 2 unsigned to float,
-        // 4 selects, 2 float to signed, 2 precision conversions
-        TESTS_ASSERT(claimed == 29);
+        // 2 selects (the float vectors; the integer selects are the packed group's), 2 float to
+        // signed, 2 precision conversions
+        TESTS_ASSERT(claimed == 27);
     }
 
     // The exact words: the arithmetic of the vectors (slots, the default and a bracketed mode),

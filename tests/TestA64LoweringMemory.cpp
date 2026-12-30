@@ -319,6 +319,9 @@ public:
                     expected = integerTypes[t] || (t == 5);
                     break;
                 case SemanticOperation::OP_SIGN_EXTEND:
+                    // The 128 bit integer is the wide group's (a scalar sign extension)
+                    expected = integerTypes[t] || (t == 5);
+                    break;
                 case SemanticOperation::OP_TRUNCATE:
                     expected = integerTypes[t];
                     break;
@@ -372,9 +375,9 @@ public:
                 supported += expected ? 1 : 0;
             }
         }
-        // 3 value operations x 12 types, 3 extensions x 5 (and the 128 bit zero extension),
-        // 2 fences x 12
-        TESTS_ASSERT(supported == 3 * 12 + 3 * 5 + 1 + 2 * 12);
+        // 3 value operations x 12 types, 3 extensions x 5 (and the 128 bit zero and sign
+        // extensions), 2 fences x 12
+        TESTS_ASSERT(supported == 3 * 12 + 3 * 5 + 2 + 2 * 12);
     }
 
     // MOVE of every width: the source at its own width, zero extended, the boolean's bit 0

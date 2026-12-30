@@ -77,7 +77,7 @@
  *   OP_FLOAT_DIVIDE                    DONE   the same types; fdiv; static rounding
  *   OP_FLOAT_NEGATE                    DONE   the same types; fneg (exact)
  *   OP_COMPARE (float)                 DONE   2 x f64, 4 x f32; the 11 COND_FLOAT_*, ALWAYS, NEVER
- *   OP_SELECT                          DONE   2 x f64, 4 x f32, 2 x i64, 4 x i32 (128 bits); a mask per lane, bsl
+ *   OP_SELECT                          DONE   2 x f64, 4 x f32 (128 bits); a mask per lane, bsl (integer: packed group)
  *   OP_SIGNED_TO_FLOAT                 DONE   2 x f64 from 2 x i64, 4 x f32 from 4 x i32; scvtf; static rounding; fixed point count
  *   OP_UNSIGNED_TO_FLOAT               DONE   the same forms; ucvtf
  *   OP_FLOAT_TO_SIGNED                 DONE   2 x i64 from 2 x f64, 4 x i32 from 4 x f32; fcvtz/a/m/n/p; NaN zero or maximum
@@ -128,7 +128,7 @@ uint integerVectorBits(const SemanticType& type)
 
 // The lane bits of the vector of an operation (the instruction's type); 0 when
 // the type is not a vector of the operation. The arithmetic takes the 64 bit
-// vectors too, the select takes the float and the integer vectors
+// vectors too, the select takes the float vectors
 uint laneBitsOf(SemanticOperation::Operation operation, const SemanticType& type)
 {
     switch (operation)
@@ -136,10 +136,8 @@ uint laneBitsOf(SemanticOperation::Operation operation, const SemanticType& type
     case SemanticOperation::OP_FLOAT_TO_SIGNED:
         return integerVectorBits(type);
     case SemanticOperation::OP_SELECT:
-    {
-        const uint bits = floatVectorBits(type);
-        return bits ? bits : integerVectorBits(type);
-    }
+        // The integer selects are the packed group's (the mask in the slot bits)
+        return floatVectorBits(type);
     case SemanticOperation::OP_FLOAT_ADD:
     case SemanticOperation::OP_FLOAT_SUBTRACT:
     case SemanticOperation::OP_FLOAT_MULTIPLY:
