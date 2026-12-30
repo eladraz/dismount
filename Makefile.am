@@ -223,6 +223,7 @@ libdismount_la_SOURCES = Source/dismount/DefaultOpcodeDataFormatter.cpp         
                          Source/dismount/proc/riscv/RV64LoweringCore.cpp \
                          Source/dismount/proc/riscv/RV64LoweringMemory.cpp \
                          Source/dismount/proc/riscv/RV64LoweringFloat.cpp \
+                         Source/dismount/proc/riscv/RV64LoweringFloatRules.cpp \
                          Source/dismount/proc/riscv/RV64LoweringConvert.cpp \
                          Source/dismount/proc/riscv/RV64LoweringShift.cpp \
                          Source/dismount/proc/riscv/RV64LoweringModule.cpp \

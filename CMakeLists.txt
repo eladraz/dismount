@@ -251,6 +251,7 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/proc/riscv/RV64LoweringMemory.cpp
 	Source/dismount/proc/riscv/RV64LoweringModule.cpp
 	Source/dismount/proc/riscv/RV64LoweringFloat.cpp
+	Source/dismount/proc/riscv/RV64LoweringFloatRules.cpp
 	Source/dismount/proc/riscv/RV64LoweringConvert.cpp
 	Source/dismount/proc/riscv/RV64LoweringShift.cpp
 	Source/dismount/proc/riscv/RV64LoweringAlu.cpp
