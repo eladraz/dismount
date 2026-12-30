@@ -219,6 +219,7 @@
     <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringBits.cpp" />
     <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringInteger.cpp" />
     <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringWide.cpp" />
+    <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringAtomic.cpp" />
     <ClCompile Include="Source\dismount\proc\riscv\RV64TargetArchitecture.cpp" />
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterInteger.cpp" />
     <ClCompile Include="Source\dismount\assembler\proc\riscv\RV64EmitterConstants.cpp" />
