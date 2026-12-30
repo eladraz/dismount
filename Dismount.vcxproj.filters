@@ -606,7 +606,7 @@
     <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringFloat.cpp">
       <Filter>proc\riscv</Filter>
     </ClCompile>
-    <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringShift.cpp">
+    <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringAlu.cpp">
       <Filter>proc\riscv</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringMemory.cpp">
@@ -706,6 +706,9 @@
       <Filter>proc\riscv</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringConvert.cpp">
+      <Filter>proc\riscv</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringShift.cpp">
       <Filter>proc\riscv</Filter>
     </ClCompile>
   </ItemGroup>

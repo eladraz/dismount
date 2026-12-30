@@ -6,7 +6,7 @@
  *   - the factory returns an RV64Lowering for the RISC-V 64 bit guest, and
  *     refuses the 32 bit one;
  *   - the target description is the 128 bit RISC-V 64 processor, and the
- *     legalizer refuses an RV64I add (no group writes code yet), and
+ *     legalizer refuses a signed divide (no group writes code yet), and
  *     lowerBlock() throws naming RV64, the operation and the guest address;
  *   - the state and memory base must be s1-s11;
  *   - getEntryFrm() for three guests and the four dynamic modes, against the
@@ -76,13 +76,14 @@ SemanticOperand imm(int64 value)
     return SemanticOperand::immediate(value, SemanticType::integer(64));
 }
 
-// A block of one RISC-V guest instruction at 0x1000: an RV64I add of immediates
-void buildRv64iAdd(SemanticBlock& block)
+// A block of one guest instruction at 0x1000: a signed divide of immediates, an
+// operation no group of the lowering writes yet
+void buildUnlowered(SemanticBlock& block)
 {
     const SemanticType type = SemanticType::integer(64);
     block.beginGuestInstruction(ProcessorAddress(
                 ProcessorAddress::PROCESSOR_64, 0x1000), 4);
-    block.append(SemanticInstruction(SemanticOperation::OP_ADD, type,
+    block.append(SemanticInstruction(SemanticOperation::OP_DIVIDE_SIGNED, type,
                                      block.newTemporary(type), imm(1), imm(2)));
 }
 
@@ -131,7 +132,7 @@ public:
         TESTS_ASSERT(target->takesFloatEnvironmentAtEntry());
     }
 
-    // The legalizer refuses an RV64I add for the RV64 target (no group writes
+    // The legalizer refuses a signed divide for the RV64 target (no group writes
     // it yet), and lowerBlock() throws a failure which names RV64, the
     // operation and the guest address
     void testRefusals()
@@ -140,7 +141,7 @@ public:
                                     OpcodeSubsystems::DISASSEMBLER_RISCV_64);
         RV64Lowering lowering;
         SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-        buildRv64iAdd(block);
+        buildUnlowered(block);
 
         SemanticLegalizer legalizer(guest, lowering.getTarget());
         bool refused = false;
@@ -158,7 +159,7 @@ public:
         TESTS_ASSERT(message.find(cString("not supported")) < message.length());
 
         SemanticBlock lowered(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-        buildRv64iAdd(lowered);
+        buildUnlowered(lowered);
         TestRegisterMap map(regId(27), regId(26));
         SemanticLoweredBlock result;
         bool thrown = false;
@@ -182,7 +183,7 @@ public:
     {
         RV64Lowering lowering;
         SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-        buildRv64iAdd(block);
+        buildUnlowered(block);
         SemanticLoweredBlock result;
 
         // s0 (x8) is not a state register; x10 (a0) is not a base register
