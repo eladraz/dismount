@@ -242,22 +242,30 @@ uint IA32IntelNotation::parseOperandAddress(ProcessorAddress& address)
             if (mod != 0)
                 return ia32dis::OPND_NO_OPERAND;
             int64 displacement = (int32)m_opcode->m_displacement;
+            // A 32 bit address size truncates the effective address to 32 bits
+            const bool address32 =
+                (m_opcode->m_addressSize == IntegerEncoding::INTEGER_32BIT);
             if (rm == ia32dis::IA32_GP32_EBP)
             {
                 // [rip + disp32]
                 if (!m_opcode->m_shouldUseAddress)
                     return ia32dis::OPND_NO_OPERAND;
-                address = ProcessorAddress(ProcessorAddress::PROCESSOR_64,
-                                           m_opcode->m_opcodeAddress.getAddress() +
-                                           length + displacement);
+                uint64 target = m_opcode->m_opcodeAddress.getAddress() +
+                                length + displacement;
+                if (address32)
+                    target = (uint32)target;
+                address = ProcessorAddress(ProcessorAddress::PROCESSOR_64, target);
             } else if ((rm == ia32dis::IA32_GP32_ESP) &&
                        (m_opcode->m_sib.m_bits.m_base == ia32dis::IA32_GP32_EBP) &&
                        (m_opcode->m_sib.m_bits.m_index == ia32dis::IA32_GP32_ESP) &&
                        (m_opcode->m_rex.m_bits.x == 0))
             {
-                // [disp32]
-                address = ProcessorAddress(ProcessorAddress::PROCESSOR_64,
-                                           (uint64)displacement);
+                // [disp32]: a 32 bit address is zero extended, a 64 bit
+                // address sign extends the displacement
+                uint64 target = address32 ?
+                    (uint64)(uint32)m_opcode->m_displacement :
+                    (uint64)displacement;
+                address = ProcessorAddress(ProcessorAddress::PROCESSOR_64, target);
             } else
             {
                 return ia32dis::OPND_NO_OPERAND;
@@ -329,51 +337,30 @@ uint IA32IntelNotation::parseOperandAddress(ProcessorAddress& address)
         break;
 
     case ia32dis::OPND_IMMEDIATE_OFFSET_LONG_32:
-        if (m_opcode->m_shouldUseAddress)
-            address = ProcessorAddress(ProcessorAddress::PROCESSOR_32,
-                                       (int32)m_opcode->m_immediate.offset +
-                                       m_opcode->m_opcodeData.getSize() +
-                                       m_opcode->m_opcodeAddress.getAddress());
-        else
-            return ia32dis::OPND_NO_OPERAND;
-        break;
-
     case ia32dis::OPND_IMMEDIATE_OFFSET_SHORT_8:
-        if (m_opcode->m_shouldUseAddress)
-            address = ProcessorAddress(ProcessorAddress::PROCESSOR_32,
-                                       (int8)m_opcode->m_immediate.offset +
-                                       m_opcode->m_opcodeData.getSize() +
-                                       m_opcode->m_opcodeAddress.getAddress());
-        else
-            return ia32dis::OPND_NO_OPERAND;
-        break;
-
     case ia32dis::OPND_IMMEDIATE_OFFSET_DS:
-        switch (m_opcode->m_operandSize)
+        // The relative is measured from the next instruction. A 16 bit
+        // operand size uses a signed rel16. The instruction address keeps
+        // its type, so a 16 bit target wraps and keeps the selector
+        if (m_opcode->m_shouldUseAddress)
         {
-        case IntegerEncoding::INTEGER_16BIT:
-            if (m_opcode->m_shouldUseAddress)
-                address = ProcessorAddress(ProcessorAddress::PROCESSOR_16,
-                                           (int16)m_opcode->m_immediate.offset +
-                                           m_opcode->m_opcodeData.getSize() +
-                                           m_opcode->m_opcodeAddress.getAddress());
+            ProcessorAddress::intAddress relative;
+            if (m_opcode->m_opcode->m_firstOperand ==
+                ia32dis::OPND_IMMEDIATE_OFFSET_SHORT_8)
+                relative = (int8)m_opcode->m_immediate.offset;
+            else if (m_opcode->m_operandSize == IntegerEncoding::INTEGER_16BIT)
+                relative = (int16)m_opcode->m_immediate.offset;
             else
-                return ia32dis::OPND_NO_OPERAND;
-            break;
-
-        case IntegerEncoding::INTEGER_32BIT:
-            if (m_opcode->m_shouldUseAddress)
+                relative = (int32)m_opcode->m_immediate.offset;
+            relative += m_opcode->m_opcodeData.getSize();
+            address = m_opcode->m_opcodeAddress + relative;
+            // In 32 bit code a 16 bit operand size truncates EIP to 16 bits
+            if ((m_opcode->m_operandSize == IntegerEncoding::INTEGER_16BIT) &&
+                (address.getAddressType() == ProcessorAddress::PROCESSOR_32))
                 address = ProcessorAddress(ProcessorAddress::PROCESSOR_32,
-                                           (int32)m_opcode->m_immediate.offset +
-                                           m_opcode->m_opcodeData.getSize() +
-                                           m_opcode->m_opcodeAddress.getAddress());
-            else
-                return ia32dis::OPND_NO_OPERAND;
-            break;
-
-        default:
-            CHECK_FAIL();
-        }
+                                           address.getAddress() & 0xFFFF);
+        } else
+            return ia32dis::OPND_NO_OPERAND;
         break;
     default:
         // Not ready yet!!
@@ -604,12 +591,24 @@ cString IA32IntelNotation::getModrmString64(ia32dis::OperandType type) const
     if (ripRelative)
     {
         // nasm writes the address relative to the rip with [rel $+N], where
-        // $ is the address of the instruction
-        body = cString("rel ") + m_dataFormatter.translateRelativeAddress(
-                    (ProcessorAddress::intAddress)displacement +
-                        m_opcode->m_opcodeData.getSize(),
-                    m_opcode->m_shouldUseAddress,
-                    m_opcode->m_opcodeAddress);
+        // $ is the address of the instruction. A 32 bit address size
+        // truncates that effective address to 32 bits
+        body = cString("rel ");
+        if (m_opcode->m_shouldUseAddress && (addressBits == 32))
+        {
+            uint32 target = (uint32)(m_opcode->m_opcodeAddress.getAddress() +
+                                     displacement +
+                                     m_opcode->m_opcodeData.getSize());
+            body += m_dataFormatter.translateAbsoluteAddress(
+                        ProcessorAddress(ProcessorAddress::PROCESSOR_64, target));
+        } else
+        {
+            body += m_dataFormatter.translateRelativeAddress(
+                        (ProcessorAddress::intAddress)displacement +
+                            m_opcode->m_opcodeData.getSize(),
+                        m_opcode->m_shouldUseAddress,
+                        m_opcode->m_opcodeAddress);
+        }
         ret+= addressKeyword;
     } else if (!hasRegisters)
     {
