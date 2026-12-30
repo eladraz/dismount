@@ -509,9 +509,7 @@ void amd64lowering::BlockLowering::lineX87End(bool raises, uint mask, bool saved
     line(cString("jz ") + ok);
     // The unmasked exception: #MF at the guest instruction (the same exit as
     // OP_TRAP of the fault kind, number 16)
-    snprintf(text, sizeof(text), "mov rax, 0x%llx",
-             (unsigned long long)getGuestAddress(m_index));
-    line(text);
+    loadProgramCounter(getGuestAddress(m_index));
     snprintf(text, sizeof(text), "mov qword [%s+0x%x], rax",
              m_state.getASCIIstring().getBuffer(),
              (unsigned)m_map.getProgramCounterOffset());

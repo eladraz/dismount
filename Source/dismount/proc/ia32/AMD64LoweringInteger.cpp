@@ -139,9 +139,7 @@ void BlockLowering::writeDivideFault()
 {
     // The same exit as OP_TRAP of the fault kind, number 0
     char text[120];
-    snprintf(text, sizeof(text), "mov rax, 0x%llx",
-             (unsigned long long)getGuestAddress(m_index));
-    line(text);
+    loadProgramCounter(getGuestAddress(m_index));
     snprintf(text, sizeof(text), "mov qword [%s+0x%x], rax",
              m_state.getASCIIstring().getBuffer(),
              (unsigned)m_map.getProgramCounterOffset());
