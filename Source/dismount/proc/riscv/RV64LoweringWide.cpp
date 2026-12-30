@@ -215,15 +215,16 @@ bool isSupportedWide(SemanticOperation::Operation operation,
                      const SemanticType& type)
 {
     const bool wide = isWideValue(type);
+    // A copy keeps the bits, so a 128 bit float value is copied as well
+    const bool copy = !type.isScalable() && (type.getTotalBits() == 128);
     switch (operation)
     {
     case SemanticOperation::OP_BITCAST:
         // Any value of 1 to 64 bits (an integer, a float or a vector: its bits are
         // copied), the 128 bit values, and a 128 bit float (its 16 bytes are copied)
-        return wide || isNarrowBits(type.getTotalBits()) ||
-               ((type.getKind() == SemanticType::KIND_FLOAT) && !type.isScalable() &&
-                (type.getTotalBits() == 128));
+        return wide || copy || isNarrowBits(type.getTotalBits());
     case SemanticOperation::OP_MOVE:
+        return wide || copy;
     case SemanticOperation::OP_LOAD:
     case SemanticOperation::OP_STORE:
         return wide;
