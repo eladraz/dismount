@@ -353,7 +353,11 @@ typedef enum {
     // The packed register or memory reference at modrm r/m
     OPND_VEX_SIMD_RM,
     // The scalar xmm register stored at vvvv (the second source of vfmadd ss)
-    OPND_SIMD_VVVV
+    OPND_SIMD_VVVV,
+    // A 32 bit general register or a byte in memory at modrm r/m (pinsrb, pextrb)
+    OPND_MODRM_R32_BYTEPTR,
+    // The packed register or a 16 bit memory reference at modrm r/m (pmovzxbq)
+    OPND_SIMD_RM_WORD
 } OperandType;
 
 /*

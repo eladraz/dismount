@@ -171,7 +171,11 @@ const char* emitLaneMove(const WideContext& c, SemanticOperation::Operation oper
         return "the lane move of vectors of other sizes is not implemented";
     const WideSource& constant = sources[2];
     if (!constant.isConstant)
+    {
+        if (operation == SemanticOperation::OP_SHUFFLE)
+            return emitVariableShuffle(c, type, sources);
         return "the lane indexes or the start are not a constant";
+    }
     loadVector(c, sources[0], 1);
     loadVector(c, sources[1], 2);
     if (operation == SemanticOperation::OP_SHUFFLE)
@@ -241,6 +245,9 @@ bool isSupportedPacked(SemanticOperation::Operation operation,
     case SemanticOperation::OP_NARROW:
     case SemanticOperation::OP_SIGN_MASK:
         return isSupportedConvertPacked(operation, type);
+    case SemanticOperation::OP_PAIRWISE_ADD:
+    case SemanticOperation::OP_MULTIPLY_HIGH_ROUNDING:
+        return isSupportedSsse(operation, type);
     default:
         return isLaneOperation(operation) && isLanes128(type, true);
     }
@@ -270,6 +277,9 @@ const char* emitPacked(const WideContext& c, SemanticOperation::Operation operat
     case SemanticOperation::OP_SIGNED_TO_FLOAT:
     case SemanticOperation::OP_UNSIGNED_TO_FLOAT:
         return emitConvertPacked(c, operation, type, sources, count);
+    case SemanticOperation::OP_PAIRWISE_ADD:
+    case SemanticOperation::OP_MULTIPLY_HIGH_ROUNDING:
+        return emitSsse(c, operation, type, sources, count);
     default:
         if (!isLaneOperation(operation))
             return "the operation is not implemented";

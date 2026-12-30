@@ -569,8 +569,12 @@ IA32DecodedOperand IA32OperandDecoder::decode(const IA32Opcode& instruction,
         return decodeModrm(instruction, GROUP_SIMD, 128, 64);
     case OPND_SIMD_RM_DWORD:
         return decodeModrm(instruction, GROUP_SIMD, 128, 32);
+    case OPND_SIMD_RM_WORD:
+        return decodeModrm(instruction, GROUP_SIMD, 128, 16);
     case OPND_MODRM_R32_WORDPTR:
         return decodeModrm(instruction, GROUP_GENERAL, 32, 16);
+    case OPND_MODRM_R32_BYTEPTR:
+        return decodeModrm(instruction, GROUP_GENERAL, 32, 8);
 
     //////////////////////////////////////////////////////////////////
     // Immediates and branch targets

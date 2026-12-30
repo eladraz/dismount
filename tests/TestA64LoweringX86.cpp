@@ -116,6 +116,7 @@ const CorpusPin kPins[] = {
     { "semantics/corpus/div128_64.asm", 24, 24 },
     { "semantics/corpus/sse_int.asm", 504, 504 },
     { "semantics/corpus/sse_float.asm", 48, 48 },
+    { "semantics/corpus/sse_ssse3.asm", 154, 154 },
     { "semantics/corpus/fma64.asm", 362, 362 },
     { "semantics/corpus/fma64_nan.asm", 96, 96 },
 };

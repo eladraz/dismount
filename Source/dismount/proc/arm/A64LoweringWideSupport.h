@@ -237,6 +237,13 @@ const char* emitConvertPacked(const WideContext& c, SemanticOperation::Operation
 const char* emitPacked(const WideContext& c, SemanticOperation::Operation operation,
                        const SemanticType& type, const WideSource* sources,
                        uint count);
+// The SSSE3 forms (A64LoweringPackedSsse.cpp): the pairwise add and the rounding
+// high multiply, and the shuffle by a vector of indexes (pshufb)
+bool isSupportedSsse(SemanticOperation::Operation operation, const SemanticType& type);
+const char* emitSsse(const WideContext& c, SemanticOperation::Operation operation,
+                     const SemanticType& type, const WideSource* sources, uint count);
+const char* emitVariableShuffle(const WideContext& c, const SemanticType& type,
+                                const WideSource* sources);
 
 // The packed float operations of the 128 bit vectors (A64LoweringFloatPacked.cpp): the
 // square root, the minimum and maximum, and the float to dword conversion.

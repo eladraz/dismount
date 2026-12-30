@@ -109,6 +109,7 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/proc/arm/A64LoweringWide.cpp
 	Source/dismount/proc/arm/A64LoweringPacked.cpp
 	Source/dismount/proc/arm/A64LoweringPackedLanes.cpp
+	Source/dismount/proc/arm/A64LoweringPackedSsse.cpp
 	Source/dismount/proc/arm/A64LoweringPackedConvert.cpp
 	Source/dismount/proc/arm/A64LoweringFloatPacked.cpp
 	Source/dismount/proc/arm/A64LoweringVector.cpp

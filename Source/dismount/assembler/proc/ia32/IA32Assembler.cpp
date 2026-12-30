@@ -1193,10 +1193,24 @@ bool IA32AssemblerStream::matchOpcode(const ia32dis::OpcodeEntry* opcode,
                                             opcode->m_thridOperand };
     const Operand* operands[3] = { &first, &second, &third };
 
+    // blendvps, blendvpd and pblendvb read the mask from xmm0, which nasm
+    // takes as a third operand ('blendvpd xmm1, xmm2, xmm0'). The entry has
+    // no third operand: xmm0 is accepted there and encodes nothing more
+    const bool implicitXmm0 = (enc.m_table == 3) &&
+        ((opcode->m_prefix == 0x10) || (opcode->m_prefix == 0x14) ||
+         (opcode->m_prefix == 0x15)) &&
+        (opcode->m_prefixMask == 0xFF) && (types[2] == ia32dis::OPND_NO_OPERAND) &&
+        (types[1] == ia32dis::OPND_SIMD_RM) &&
+        (third.getKind() == Operand::REGISTER) &&
+        (third.getRegisterClass() == Operand::REG_XMM) &&
+        (third.getReference() == 0);
+
     bool hasImmediate = false;
     bool hasUnsizedMemory = false;
     for (uint i = 0; i < 3; i++)
     {
+        if ((i == 2) && implicitXmm0)
+            continue;
         if (!matchOperand(types[i], *operands[i], relaxed, enc))
             return false;
 
@@ -1216,7 +1230,9 @@ bool IA32AssemblerStream::matchOpcode(const ia32dis::OpcodeEntry* opcode,
             (types[i] != ia32dis::OPND_SIMD_RM) &&
             (types[i] != ia32dis::OPND_SIMD_RM_QWORD) &&
             (types[i] != ia32dis::OPND_SIMD_RM_DWORD) &&
-            (types[i] != ia32dis::OPND_MODRM_R32_WORDPTR))
+            (types[i] != ia32dis::OPND_SIMD_RM_WORD) &&
+            (types[i] != ia32dis::OPND_MODRM_R32_WORDPTR) &&
+            (types[i] != ia32dis::OPND_MODRM_R32_BYTEPTR))
             hasUnsizedMemory = true;
         if ((operands[i]->getKind() == Operand::IMMEDIATE) ||
             (operands[i]->getKind() == Operand::FAR_POINTER))
@@ -1519,15 +1535,31 @@ bool IA32AssemblerStream::matchOperand(ia32dis::OperandType ia32disType,
         case ia32dis::OPND_SIMD_RM:
         case ia32dis::OPND_SIMD_RM_QWORD:
         case ia32dis::OPND_SIMD_RM_DWORD:
+        case ia32dis::OPND_SIMD_RM_WORD:
             if (!isXmm) return false;
             setRmRegister(compilerOperand, enc);
             return true;
 
         // The register is the modrm r/m (mod 3)
         case ia32dis::OPND_MODRM_R32_WORDPTR:
+        case ia32dis::OPND_MODRM_R32_BYTEPTR:
             // pinsrw takes ax and eax alike (and rax in 64 bit mode, which
-            // nasm encodes as eax), and no operand size prefix
-            if (!(is16 || is32 || is64)) return false;
+            // nasm encodes as eax), and no operand size prefix. pinsrb and
+            // pextrb take the same registers, and the byte registers too:
+            // nasm encodes sil as esi (no REX prefix), and r8b as r8d. ah..bh
+            // have no REX encoding, so they are not taken
+            if (!(is16 || is32 || is64 ||
+                  (isByte && !(is8 && (index >= 4)))))
+                return false;
+            if (isByte)
+            {
+                enc.m_hasModrm = true;
+                enc.m_modrm.m_bits.m_mod = 3;
+                enc.m_modrm.m_bits.m_rm = index & 7;
+                if (index >= 8)
+                    useRegister(Operand::REG_32BIT, index, false, enc);
+                return true;
+            }
             setRmRegister(compilerOperand, enc);
             return true;
         case ia32dis::OPND_MODRM_BYTEPTR:
@@ -1757,6 +1789,10 @@ bool IA32AssemblerStream::matchMemory(ia32dis::OperandType ia32disType,
         if ((size != 0) && (size != 16))
             return false;
         break;
+    case ia32dis::OPND_MODRM_R32_BYTEPTR:
+        if ((size != 0) && (size != 8))
+            return false;
+        break;
     case ia32dis::OPND_MODRM_QWORDPTR:
     case ia32dis::OPND_MMX_RM:
         if ((size != 0) && (size != 64))
@@ -1770,6 +1806,10 @@ bool IA32AssemblerStream::matchMemory(ia32dis::OperandType ia32disType,
         break;
     case ia32dis::OPND_SIMD_RM_DWORD:
         if ((size != 0) && (size != 32) && (size != 128))
+            return false;
+        break;
+    case ia32dis::OPND_SIMD_RM_WORD:
+        if ((size != 0) && (size != 16) && (size != 128))
             return false;
         break;
     case ia32dis::OPND_MODRM_TWORDPTR:

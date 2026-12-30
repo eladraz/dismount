@@ -64,6 +64,7 @@
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringWide.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringPacked.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedLanes.cpp" />
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedSsse.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedConvert.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringFloatPacked.cpp" />
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringVector.cpp" />

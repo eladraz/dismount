@@ -905,11 +905,13 @@ cString IA32IntelNotation::stringOperand(ia32dis::OperandType type) const
     case ia32dis::OPND_SIMD_RM:
     case ia32dis::OPND_SIMD_RM_QWORD:
     case ia32dis::OPND_SIMD_RM_DWORD:
+    case ia32dis::OPND_SIMD_RM_WORD:
         if (m_opcode->m_modrm.m_bits.m_mod == 3)
             return is64bit() ? ia32dis::gAmd64SIMDRegisters[rmField].m_name :
                 ia32dis::gIa32SIMDRegisters[m_opcode->m_modrm.m_bits.m_rm].m_name;
         return cString((type == ia32dis::OPND_SIMD_RM) ? "oword ptr " :
                        (type == ia32dis::OPND_SIMD_RM_QWORD) ? "qword ptr " :
+                       (type == ia32dis::OPND_SIMD_RM_WORD) ? "word ptr " :
                                                                "dword ptr ") +
                getModrmString(ia32dis::OPND_MODRM_MEM);
     case ia32dis::OPND_GP_32BIT_MODRM:
@@ -920,6 +922,10 @@ cString IA32IntelNotation::stringOperand(ia32dis::OperandType type) const
         if (m_opcode->m_modrm.m_bits.m_mod == 3)
             return getGeneralRegister(rmField, 32);
         return cString("word ptr ") + getModrmString(ia32dis::OPND_MODRM_MEM);
+    case ia32dis::OPND_MODRM_R32_BYTEPTR:
+        if (m_opcode->m_modrm.m_bits.m_mod == 3)
+            return getGeneralRegister(rmField, 32);
+        return cString("byte ptr ") + getModrmString(ia32dis::OPND_MODRM_MEM);
 
     case ia32dis::OPND_FPU_ST0:
         return "st0";

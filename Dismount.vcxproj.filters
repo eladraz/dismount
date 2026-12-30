@@ -180,6 +180,9 @@
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedLanes.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedSsse.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringPackedConvert.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

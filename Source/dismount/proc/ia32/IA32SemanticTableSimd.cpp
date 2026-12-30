@@ -1222,6 +1222,231 @@ const uint32 FALL           = SemanticFlags::FLAGS_ARITHMETIC;
       { name, NULL, 0, CAT_FLOAT, unit | U_LOAD, P_READ | P_FAULT, 0, 0, 0 }, \
       liftFloatScalar<Op::operation, bits>, data }
 
+/////////////////////////////////////////////////////////////////////////////
+// SSSE3 and SSE4.1 (the 0F 38 and 0F 3A maps)
+/////////////////////////////////////////////////////////////////////////////
+
+// pabsb, pabsw, pabsd: the absolute value of each lane (the smallest negative
+// lane stays negative, as the processor does)
+template <uint ELEMENT_BITS>
+void liftPackedAbsolute(Context& c)
+{
+    const SemanticType type = integerVector(ELEMENT_BITS, vectorBits(c));
+    SemanticOperand source = cast(c, readSimd(c, 1), type);
+    writeSimd(c, 0, c.emit(Op::OP_ABSOLUTE, type, source));
+}
+
+// pmuldq: the signed low dwords of each qword are multiplied into a qword. The
+// low dwords are sign extended by a left and an arithmetic right shift of 32
+void liftMultiplySignedQword(Context& c)
+{
+    const SemanticType type = integerVector(64, vectorBits(c));
+    SemanticOperand counts = c.emit(Op::OP_BROADCAST, type, immediate(c, 32, 64));
+    SemanticOperand source = cast(c, readSimd(c, 1), type);
+    SemanticOperand destination = cast(c, c.read(0), type);
+    SemanticOperand left = c.emit(Op::OP_SHIFT_LEFT, type, destination, counts);
+    SemanticOperand right = c.emit(Op::OP_SHIFT_LEFT, type, source, counts);
+    writeSimd(c, 0, c.emit(Op::OP_MULTIPLY, type,
+        c.emit(Op::OP_SHIFT_RIGHT_ARITHMETIC, type, left, counts),
+        c.emit(Op::OP_SHIFT_RIGHT_ARITHMETIC, type, right, counts)));
+}
+
+// phaddw, phaddd: the sums of the adjacent lanes of the destination, then of
+// the source
+template <uint ELEMENT_BITS>
+void liftPairwiseAdd(Context& c)
+{
+    const SemanticType type = integerVector(ELEMENT_BITS, vectorBits(c));
+    SemanticOperand source = cast(c, readSimd(c, 1), type);
+    SemanticOperand destination = cast(c, c.read(0), type);
+    writeSimd(c, 0, c.emit(Op::OP_PAIRWISE_ADD, type, destination, source));
+}
+
+// One stage of a widening: each lane of 'bits' bits of 'value' (the low half of
+// the lanes is used) becomes a lane of 2 * bits bits. Zero extension interleaves
+// the lanes with zeros; sign extension puts each lane in the high half of a
+// wide lane (the zeros are the low half) and shifts it down arithmetically
+SemanticOperand widenStage(Context& c, const SemanticOperand& value, uint bits,
+                           bool isSigned)
+{
+    const SemanticType narrow = integerVector(bits, 128);
+    const SemanticType wide = integerVector(2 * bits, 128);
+    SemanticOperand lanes = cast(c, value, narrow);
+    SemanticOperand zeros = allZeros(c, narrow);
+    if (!isSigned)
+        return cast(c, c.emit(Op::OP_INTERLEAVE, narrow, lanes, zeros,
+                              immediate(c, 0, 32)), wide);
+    SemanticOperand high = c.emit(Op::OP_INTERLEAVE, narrow, zeros, lanes,
+                                  immediate(c, 0, 32));
+    SemanticOperand counts = c.emit(Op::OP_BROADCAST, wide, immediate(c, bits, 2 * bits));
+    return c.emit(Op::OP_SHIFT_RIGHT_ARITHMETIC, wide, cast(c, high, wide), counts);
+}
+
+// pmovzx, pmovsx: the low lanes of SOURCE_BITS widened to DEST_BITS
+template <uint SOURCE_BITS, uint DEST_BITS, bool IS_SIGNED>
+void liftPackedExtend(Context& c)
+{
+    SemanticOperand value = resize(c, readSimd(c, 1), 128);
+    for (uint bits = SOURCE_BITS; bits < DEST_BITS; bits *= 2)
+        value = widenStage(c, value, bits, IS_SIGNED);
+    writeSimd(c, 0, value);
+}
+
+// psignb, psignw, psignd: the destination lanes negated where the source lane
+// is negative and zeroed where it is zero
+template <uint ELEMENT_BITS>
+void liftPackedSign(Context& c)
+{
+    const SemanticType type = integerVector(ELEMENT_BITS, 128);
+    SemanticOperand zeros = allZeros(c, type);
+    SemanticOperand source = cast(c, readSimd(c, 1), type);
+    SemanticOperand destination = cast(c, c.read(0), type);
+    SemanticOperand isNegative = compareLanes(c, Op::COND_SIGNED_LESS, source, zeros,
+                                              type, false, false);
+    SemanticOperand isZero = compareLanes(c, Op::COND_EQUAL, source, zeros,
+                                          type, false, false);
+    SemanticOperand negated = c.emit(Op::OP_SUBTRACT, type, zeros, destination);
+    SemanticOperand signed_ = c.emit(Op::OP_OR, type,
+        c.emit(Op::OP_AND, type, negated, isNegative),
+        c.emit(Op::OP_AND_NOT, type, isNegative, destination));
+    writeSimd(c, 0, c.emit(Op::OP_AND_NOT, type, isZero, signed_));
+}
+
+// A 1 bit value: true when the 128 bit value is zero (the two qwords are or'ed)
+SemanticOperand isZero128(Context& c, const SemanticOperand& value)
+{
+    const SemanticType qwords = integerVector(64, 128);
+    SemanticOperand lanes = cast(c, value, qwords);
+    SemanticOperand low = c.emit(Op::OP_EXTRACT, integerType(64), lanes, immediate(c, 0, 32));
+    SemanticOperand high = c.emit(Op::OP_EXTRACT, integerType(64), lanes, immediate(c, 1, 32));
+    return compare(c, Op::COND_EQUAL, c.emit(Op::OP_OR, integerType(64), low, high),
+                   immediate(c, 0, 64));
+}
+
+// ptest: ZF = (dst & src) == 0, CF = (~dst & src) == 0; OF, SF, AF and PF are 0
+void liftTest(Context& c)
+{
+    const SemanticType type = integerType(128);
+    SemanticOperand destination = cast(c, c.read(0), type);
+    SemanticOperand source = cast(c, readSimd(c, 1), type);
+    SemanticOperand both = c.emit(Op::OP_AND, type, destination, source);
+    SemanticOperand notDestination = c.emit(Op::OP_AND_NOT, type, destination, source);
+    c.setFlags(SemanticFlags::FLAG_ZERO, isZero128(c, both));
+    c.setFlags(SemanticFlags::FLAG_CARRY, isZero128(c, notDestination));
+    c.setFlags(SemanticFlags::FLAG_OVERFLOW | SemanticFlags::FLAG_SIGN |
+               SemanticFlags::FLAG_ADJUST | SemanticFlags::FLAG_PARITY,
+               immediate(c, 0, 1));
+}
+
+// pshufb: each destination byte is selected by the low nibble of the source
+// byte; a source byte with its top bit set gives 0. The index 16 selects the
+// zero operand of the shuffle
+void liftShuffleBytes(Context& c)
+{
+    const SemanticType type = integerVector(8, 128);
+    SemanticOperand control = cast(c, readSimd(c, 1), type);
+    SemanticOperand destination = cast(c, c.read(0), type);
+    SemanticOperand low = c.emit(Op::OP_AND, type, control,
+                                 c.emit(Op::OP_BROADCAST, type, immediate(c, 0x0F, 8)));
+    SemanticOperand top = c.emit(Op::OP_AND, type,
+        c.emit(Op::OP_SHIFT_RIGHT_LOGICAL, type, control,
+               c.emit(Op::OP_BROADCAST, type, immediate(c, 3, 8))),
+        c.emit(Op::OP_BROADCAST, type, immediate(c, 0x10, 8)));
+    writeSimd(c, 0, c.emit(Op::OP_SHUFFLE, type, destination, allZeros(c, type),
+                           c.emit(Op::OP_OR, type, low, top)));
+}
+
+// palignr: the lanes of (destination:source) starting at the byte count of the
+// immediate; a count of 32 or more gives 0
+void liftAlignRight(Context& c)
+{
+    const SemanticType type = integerVector(8, 128);
+    const uint count = (uint)(c.getOperand(2).m_immediate & 0xFF);
+    SemanticOperand source = cast(c, readSimd(c, 1), type);
+    SemanticOperand zeros = allZeros(c, type);
+    if (count >= 32)
+    {
+        writeSimd(c, 0, zeros);
+        return;
+    }
+    SemanticOperand destination = cast(c, c.read(0), type);
+    if (count < 16)
+        writeSimd(c, 0, c.emit(Op::OP_SLIDE, type, source, destination,
+                               immediate(c, count, 32)));
+    else
+        writeSimd(c, 0, c.emit(Op::OP_SLIDE, type, destination, zeros,
+                               immediate(c, count - 16, 32)));
+}
+
+// blendps, blendpd, pblendw: the lanes whose bit of the immediate is set come
+// from the source, the others from the destination
+template <uint ELEMENT_BITS>
+void liftBlendImmediate(Context& c)
+{
+    const SemanticType type = integerVector(ELEMENT_BITS, 128);
+    const uint lanes = type.getLanes();
+    const uint select = (uint)(c.getOperand(2).m_immediate & 0xFF);
+    uint indexes[8];
+    for (uint i = 0; i < lanes; i++)
+        indexes[i] = (((select >> i) & 1) != 0) ? (lanes + i) : i;
+    SemanticOperand source = cast(c, readSimd(c, 1), type);
+    SemanticOperand destination = cast(c, c.read(0), type);
+    writeSimd(c, 0, c.emit(Op::OP_SHUFFLE, type, destination, source,
+                           laneIndexes(c, indexes, lanes)));
+}
+
+// pblendvb, blendvps, blendvpd: the lanes whose sign bit in xmm0 is set come
+// from the source, the others from the destination
+template <uint ELEMENT_BITS>
+void liftBlendVariable(Context& c)
+{
+    const SemanticType type = integerVector(ELEMENT_BITS, 128);
+    SemanticOperand selector = cast(c, c.getRegister(IA32_REG_XMM0), type);
+    SemanticOperand mask = c.newTemporary(SemanticType::mask(type.getLanes()));
+    SemanticInstruction compare(Op::OP_COMPARE, type, mask, selector,
+                                allZeros(c, type));
+    compare.setCondition(Op::COND_SIGNED_LESS);
+    c.emit(compare);
+    SemanticOperand source = cast(c, readSimd(c, 1), type);
+    SemanticOperand destination = cast(c, c.read(0), type);
+    writeSimd(c, 0, c.emit(Op::OP_SELECT, type, mask, source, destination));
+}
+
+// pinsrb, pinsrd (and pinsrq with REX.W, a 64 bit operand): the low element of
+// the source replaces the lane of the immediate
+template <uint ELEMENT_BITS>
+void liftInsertElement(Context& c)
+{
+    uint element = ELEMENT_BITS;
+    if ((ELEMENT_BITS == 32) && (c.getOperand(1).m_bits == 64))
+        element = 64;
+    const SemanticType type = integerVector(element, vectorBits(c));
+    SemanticOperand value = isMemoryOperand(c, 1) ?
+        c.load(c.getAddress(1), integerType(element)) :
+        resize(c, c.read(1), element);
+    SemanticOperand lane = immediate(c, c.getOperand(2).m_immediate &
+                                        (type.getLanes() - 1), 32);
+    writeSimd(c, 0, c.emit(Op::OP_INSERT, type, cast(c, c.read(0), type), value, lane));
+}
+
+// pextrb, pextrd (and pextrq with REX.W), extractps: the lane of the immediate
+// to the register (zero extended) or the memory
+template <uint ELEMENT_BITS>
+void liftExtractElement(Context& c)
+{
+    uint element = ELEMENT_BITS;
+    if ((ELEMENT_BITS == 32) && (c.getOperand(0).m_bits == 64))
+        element = 64;
+    const SemanticType type = integerVector(element, vectorBits(c));
+    SemanticOperand lane = immediate(c, c.getOperand(2).m_immediate &
+                                        (type.getLanes() - 1), 32);
+    SemanticOperand value = c.emit(Op::OP_EXTRACT, integerType(element),
+                                   cast(c, c.read(1), type), lane);
+    if ((element == 8) && !isMemoryOperand(c, 0))
+        value = c.emit(Op::OP_ZERO_EXTEND, integerType(32), value);
+    c.write(0, value);
+}
+
 } // namespace
 
 const IA32SemanticEntry gIa32SimdSemanticTable[] = {
@@ -1424,6 +1649,59 @@ const IA32SemanticEntry gIa32SimdSemanticTable[] = {
     SIMD("aesdeclast",  (liftAesRound<true, true>),   CAT_CRYPTO, U_CRYPTO | U_LOAD, P_READ | P_FAULT, DATA_INT(8)),
     SIMD("aesimc",      liftAesInverseMixColumns,     CAT_CRYPTO, U_CRYPTO | U_LOAD, P_READ | P_FAULT, DATA_INT(8)),
     SIMD("aeskeygenassist", liftAesKeyGenerationAssist, CAT_CRYPTO, U_CRYPTO | U_LOAD, P_READ | P_FAULT, DATA_INT(32)),
+
+    //////////////////////////////////////////////////////////////////////////
+    // SSSE3 and SSE4.1
+    //////////////////////////////////////////////////////////////////////////
+    ENTRY("ptest",   liftTest,                  CAT_COMPARE, U_VINT | U_LOAD, P_READ, 0, FALL, 0, DATA_INT(64)),
+    SIMD("pshufb",      liftShuffleBytes,            CAT_PERMUTE, U_PERMUTE | U_LOAD, P_READ, DATA_INT(8)),
+    SIMD("palignr",     liftAlignRight,              CAT_PERMUTE, U_PERMUTE | U_LOAD, P_READ, DATA_INT(8)),
+    SIMD("phaddw",      (liftPairwiseAdd<16>),       CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(16)),
+    SIMD("phaddd",      (liftPairwiseAdd<32>),       CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(32)),
+    SIMD("psignb",      (liftPackedSign<8>),         CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(8)),
+    SIMD("psignw",      (liftPackedSign<16>),        CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(16)),
+    SIMD("psignd",      (liftPackedSign<32>),        CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(32)),
+    PACKED_MULTIPLY("pmulhrsw", OP_MULTIPLY_HIGH_ROUNDING, 16),
+    SIMD("pabsb",       (liftPackedAbsolute<8>),     CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(8)),
+    SIMD("pabsw",       (liftPackedAbsolute<16>),    CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(16)),
+    SIMD("pabsd",       (liftPackedAbsolute<32>),    CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(32)),
+    PACKED("pminsb",  OP_MINIMUM_SIGNED, 8),
+    PACKED("pminsd",  OP_MINIMUM_SIGNED, 32),
+    PACKED("pminuw",  OP_MINIMUM_UNSIGNED, 16),
+    PACKED("pminud",  OP_MINIMUM_UNSIGNED, 32),
+    PACKED("pmaxsb",  OP_MAXIMUM_SIGNED, 8),
+    PACKED("pmaxsd",  OP_MAXIMUM_SIGNED, 32),
+    PACKED("pmaxuw",  OP_MAXIMUM_UNSIGNED, 16),
+    PACKED("pmaxud",  OP_MAXIMUM_UNSIGNED, 32),
+    COMPARE("pcmpeqq", COND_EQUAL, 64),
+    COMPARE("pcmpgtq", COND_SIGNED_GREATER, 64),
+    PACKED_MULTIPLY("pmulld", OP_MULTIPLY, 32),
+    SIMD("pmuldq", liftMultiplySignedQword, CAT_MULTIPLY, U_VINT | U_MULTIPLY | U_LOAD, P_READ, DATA_INT(64)),
+    PACK("packusdw", 32, true),
+    SIMD("movntdqa", liftMove<false>, CAT_MOVE, U_VINT | U_MEMORY, P_READ | P_FAULT, DATA_INT(64)),
+    SIMD("pmovzxbw", (liftPackedExtend<8, 16, false>),  CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(8)),
+    SIMD("pmovzxbd", (liftPackedExtend<8, 32, false>),  CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(8)),
+    SIMD("pmovzxbq", (liftPackedExtend<8, 64, false>),  CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(8)),
+    SIMD("pmovzxwd", (liftPackedExtend<16, 32, false>), CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(16)),
+    SIMD("pmovzxwq", (liftPackedExtend<16, 64, false>), CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(16)),
+    SIMD("pmovzxdq", (liftPackedExtend<32, 64, false>), CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(32)),
+    SIMD("pmovsxbw", (liftPackedExtend<8, 16, true>),   CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(8)),
+    SIMD("pmovsxbd", (liftPackedExtend<8, 32, true>),   CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(8)),
+    SIMD("pmovsxbq", (liftPackedExtend<8, 64, true>),   CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(8)),
+    SIMD("pmovsxwd", (liftPackedExtend<16, 32, true>),  CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(16)),
+    SIMD("pmovsxwq", (liftPackedExtend<16, 64, true>),  CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(16)),
+    SIMD("pmovsxdq", (liftPackedExtend<32, 64, true>),  CAT_VINT, U_VINT | U_LOAD, P_READ, DATA_INT(32)),
+    SIMD("pblendvb",  (liftBlendVariable<8>),    CAT_PERMUTE, U_PERMUTE | U_LOAD, P_READ, DATA_INT(8)),
+    SIMD("blendvps",  (liftBlendVariable<32>),   CAT_PERMUTE, U_PERMUTE | U_LOAD, P_READ, DATA_INT(32)),
+    SIMD("blendvpd",  (liftBlendVariable<64>),   CAT_PERMUTE, U_PERMUTE | U_LOAD, P_READ, DATA_INT(64)),
+    SIMD("blendps",   (liftBlendImmediate<32>),  CAT_PERMUTE, U_PERMUTE | U_LOAD, P_READ, DATA_INT(32)),
+    SIMD("blendpd",   (liftBlendImmediate<64>),  CAT_PERMUTE, U_PERMUTE | U_LOAD, P_READ, DATA_INT(64)),
+    SIMD("pblendw",   (liftBlendImmediate<16>),  CAT_PERMUTE, U_PERMUTE | U_LOAD, P_READ, DATA_INT(16)),
+    SIMD("pinsrb",    (liftInsertElement<8>),    CAT_PERMUTE, U_PERMUTE | U_ALU | U_LOAD, P_READ, DATA_INT(8)),
+    SIMD("pinsrd",    (liftInsertElement<32>),   CAT_PERMUTE, U_PERMUTE | U_ALU | U_LOAD, P_READ, DATA_INT(32)),
+    SIMD("pextrb",    (liftExtractElement<8>),   CAT_PERMUTE, U_PERMUTE | U_ALU | U_STORE, P_WRITE, DATA_INT(8)),
+    SIMD("pextrd",    (liftExtractElement<32>),  CAT_PERMUTE, U_PERMUTE | U_ALU | U_STORE, P_WRITE, DATA_INT(32)),
+    SIMD("extractps", (liftExtractElement<32>),  CAT_PERMUTE, U_PERMUTE | U_ALU | U_STORE, P_WRITE, DATA_INT(32)),
 
     //////////////////////////////////////////////////////////////////////////
     // State, fences and the cache
