@@ -79,7 +79,6 @@ void lowerOnce(const SemanticBlock& block, const SemanticRegisterMap& registerMa
 namespace rv64lowering {
 
 // The coverage of the groups which are not written yet answers false
-bool isSupportedWide(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedLanes(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedVector(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedAtomic(SemanticOperation::Operation, const SemanticType&) { return false; }
@@ -199,7 +198,6 @@ bool RV64BlockLowering::lowerOperation(const SemanticInstruction& instruction)
 
 // The group methods: each answers false until its group file is written. The
 // group file defines the method and removes the stub from this file
-bool RV64BlockLowering::lowerWide(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerLanes(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerVector(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerAtomic(const SemanticInstruction&) { return false; }

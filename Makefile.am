@@ -230,6 +230,7 @@ libdismount_la_SOURCES = Source/dismount/DefaultOpcodeDataFormatter.cpp         
                          Source/dismount/proc/riscv/RV64LoweringAlu.cpp \
                          Source/dismount/proc/riscv/RV64LoweringBits.cpp \
                          Source/dismount/proc/riscv/RV64LoweringInteger.cpp \
+                         Source/dismount/proc/riscv/RV64LoweringWide.cpp \
                          Source/dismount/proc/riscv/RV64TargetArchitecture.cpp \
                          Source/dismount/assembler/proc/riscv/RV64EmitterAtomic.cpp \
                          Source/dismount/assembler/proc/riscv/RV64EmitterInteger.cpp \

@@ -490,12 +490,13 @@ public:
         TESTS_ASSERT(!rv64lowering::isSupportedMemory(SemanticOperation::OP_ZERO_EXTEND, i128));
         TESTS_ASSERT(!rv64lowering::isSupportedMemory(SemanticOperation::OP_ADD, i64));
 
-        // A 128 bit load is refused
+        // A 16 bit float load is refused (the 128 bit loads are the wide group's)
         {
             SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
             SemanticOperand address = block.newTemporary(i64);
-            SemanticOperand dst = block.newTemporary(i128);
-            append(block, SemanticInstruction(SemanticOperation::OP_LOAD, i128, dst, address));
+            const SemanticType f16 = SemanticType::floating(SemanticType::FLOAT_HALF);
+            SemanticOperand dst = block.newTemporary(f16);
+            append(block, SemanticInstruction(SemanticOperation::OP_LOAD, f16, dst, address));
             TESTS_ASSERT(refused(block));
         }
         // A truncation to a wider type, and an extension to a narrower one
