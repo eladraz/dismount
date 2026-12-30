@@ -339,6 +339,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestRV64LoweringBits.cpp
 		tests/TestRV64LoweringInteger.cpp
 		tests/TestRV64LoweringWide.cpp
+		tests/TestRV64LoweringLanes.cpp
 		tests/TestRV64LoweringAtomic.cpp
 		tests/TestRV64EmitterAtomic.cpp
 		tests/TestRV64EmitterConstants.cpp

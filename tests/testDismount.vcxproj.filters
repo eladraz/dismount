@@ -342,6 +342,9 @@
     <ClCompile Include="TestRV64LoweringSyntheticFloat.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestRV64LoweringLanes.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestRV64LoweringBits.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

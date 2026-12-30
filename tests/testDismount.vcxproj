@@ -193,6 +193,7 @@
     <ClCompile Include="TestRV64LoweringBits.cpp" />
     <ClCompile Include="TestRV64LoweringInteger.cpp" />
     <ClCompile Include="TestRV64LoweringWide.cpp" />
+    <ClCompile Include="TestRV64LoweringLanes.cpp" />
     <ClCompile Include="TestRV64LoweringAtomic.cpp" />
     <ClCompile Include="TestRV64EmitterAtomic.cpp" />
     <ClCompile Include="TestRV64EmitterConstants.cpp" />

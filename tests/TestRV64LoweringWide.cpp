@@ -70,8 +70,8 @@ namespace {
 // The entries the native run must pass on a riscv64 host, and the entries the
 // lift-back must pass on every host. Each lowering group that covers more of the
 // table raises its constant to the new passed count, so a drop of the count fails
-const uint kRequireNativeWideEntries = 1430;
-const uint kRequireLiftBackWideEntries = 1430;
+const uint kRequireNativeWideEntries = 1622;
+const uint kRequireLiftBackWideEntries = 1622;
 
 // The state of a run (see the file comment)
 const uint STATE_WORDS = 0x400;
