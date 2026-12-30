@@ -12,21 +12,35 @@
  *     base set and at the Zba and Zbb set, against RiscvAssemblerStream (the
  *     oracle) of the text written here. The masked loops of the other forms are
  *     checked by their instruction fields: the LR and SC count, their aq and rl
- *     bits, no AMO, and the fence of a sequential order;
+ *     bits, no AMO, and the fences of the acquire and sequential orders;
  *   - the behaviour: each form on its own block is run through the
  *     SemanticInterpreter (the oracle) and through the lowered code, on the
  *     native backend (riscv64 Linux only; elsewhere it prints SKIP) and on the
  *     lift-back backend (every host), at the base and the hardware feature set.
  *     The old value and the window must match. The counts are asserted.
  *
- * The stress of the atomics across harts and the litmus tests are not part of
- * this suite: they are a separate one.
+ *   - the stress: four host threads run the lowered forms on one window, each
+ *     thread adding to its own field (the threads of a word share it), by the
+ *     read-modify-write or by a compare-exchange loop. The final fields are
+ *     exact after every round, and the bytes between them are untouched. Native
+ *     only (SKIP elsewhere);
+ *   - the odd-address trap: a 16 bit atomic at an odd address is misaligned and
+ *     traps (SIGBUS on riscv64 Linux). It runs in a forked child, and the even
+ *     address is the control. Native only.
+ *
+ * The litmus tests (the memory ordering of the fences and the atomics) are a
+ * separate suite, TestRV64LoweringLitmus.cpp.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
+#if defined(__riscv) && (__riscv_xlen == 64) && defined(__linux__)
+#include <unistd.h>
+#include <signal.h>
+#include <sys/wait.h>
+#endif
 #include "xStl/types.h"
 #include "xStl/data/string.h"
 #include "xStl/exceptions.h"
@@ -38,6 +52,8 @@
 #include "dismount/proc/riscv/RiscvFeatures.h"
 #include "dismount/proc/riscv/RiscvInstructionSet.h"
 #include "dismount/proc/riscv/RV64Lowering.h"
+#include "xStl/os/atomic.h"
+#include "xStl/os/thread.h"
 #include "../Source/dismount/proc/riscv/RV64BlockLowering.h"
 #include "dismount/semantics/ArchitectureDescription.h"
 #include "dismount/semantics/SemanticBlock.h"
@@ -134,8 +150,8 @@ public:
     virtual uint getExitReasonOffset() const { return 0x408; }
 };
 
-// The guest registers of the behaviour runs (x5 address, x6 value, x7 expected,
-// x28 replacement, x10 result)
+// The guest registers of the behaviour runs (x5 address, x6 value or expected
+// value, x28 replacement, x10 result)
 uint guestRegister(uint n)
 {
     return (uint)riscvdis::RISCV_REG_X0 + n;
@@ -384,6 +400,8 @@ uint expectedWideLines(const Form& form, char text[][80], const char** lines)
         snprintf(text[2], 80, "%s a1, -1248(s11)", loadOf(bits));
         n = 3;
         snprintf(text[n++], 80, "add a0, s10, a0");
+        if (form.m_order == SemanticOperation::ORDER_ACQUIRE)
+            snprintf(text[n++], 80, "fence w, r");
         if (bits == 32)
             snprintf(text[n++], 80, "addiw a3, a3, 0");
         const uint loop = n;
@@ -401,6 +419,8 @@ uint expectedWideLines(const Form& form, char text[][80], const char** lines)
     } else
     {
         snprintf(text[n++], 80, "add a0, s10, a0");
+        if (form.m_order == SemanticOperation::ORDER_ACQUIRE)
+            snprintf(text[n++], 80, "fence w, r");
         if (form.m_kind == KIND_RMW && form.m_combine == SemanticOperation::OP_SUBTRACT)
             snprintf(text[n++], 80, "neg a1, a1");
         if (form.m_kind == KIND_RMW && form.m_combine == SemanticOperation::OP_AND_NOT)
@@ -423,9 +443,9 @@ uint expectedByteExchangeLines(char text[][80], const char** lines)
         "andi t0, a0, -4", "andi t1, a0, 3", "slli t1, t1, 3",
         "addi a7, zero, 255", "sll a7, a7, t1", "not a7, a7",
         "lr.w t3, (t0)", "srl a2, t3, t1", "andi a2, a2, 255",
-        "mv a6, a1", "andi a6, a6, 255", "sll a6, a6, t1",
+        "mv a6, a1", "sll a6, a6, t1",
         "and t4, t3, a7", "or t4, t4, a6", "sc.w a5, t4, (t0)",
-        "bne a5, zero, -36", "sb a2, -1248(s11)" };
+        "bne a5, zero, -32", "sb a2, -1248(s11)" };
     const uint n = sizeof(table) / sizeof(table[0]);
     for (uint i = 0; i < n; i++)
     {
@@ -540,8 +560,8 @@ public:
 
 private:
     // The fields of a masked form: one LR and one SC, no AMO, the aq bit of the LR
-    // and the rl bit of the SC as the order, and a fence rw,rw only after a
-    // sequential order
+    // and the rl bit of the SC as the order, a fence w,r ahead of the loop for an
+    // acquire, and a fence rw,rw only after a sequential order
     void checkMaskedFields(const Form& form)
     {
         const SemanticLoweredBlock result = lowerForm(form, baseFeatures());
@@ -550,6 +570,7 @@ private:
         uint scs = 0;
         uint amos = 0;
         uint fences = 0;
+        uint acquireFences = 0;
         bool lrAq = false;
         bool scRl = false;
         for (uint i = 0; i < words; i++)
@@ -572,6 +593,9 @@ private:
             } else if (isFenceOpcode(word) && (((word >> 20) & 0xFF) == 0x33))
             {
                 fences++;
+            } else if (isFenceOpcode(word) && (((word >> 20) & 0xFF) == 0x12))
+            {
+                acquireFences++;
             }
         }
         const SemanticOperation::MemoryOrder order = form.m_order;
@@ -609,6 +633,8 @@ private:
         TESTS_ASSERT(lrAq == acquire);
         TESTS_ASSERT(scRl == release);
         TESTS_ASSERT(fences == (sequential ? 1U : 0U));
+        // ACQUIRE: one 'fence w, r' (0x12) ahead of the loop, not in it
+        TESTS_ASSERT(acquireFences == ((order == SemanticOperation::ORDER_ACQUIRE) ? 1U : 0U));
     }
 
     uint m_checked;
@@ -651,6 +677,12 @@ uint8 gStateRaw[STATE_BUFFER_SIZE + 16];
 uint8* alignedState()
 {
     return reinterpret_cast<uint8*>((((uintptr_t)gStateRaw) + 15) & ~(uintptr_t)15);
+}
+
+// The aligned part of a state buffer of its own
+uint8* alignedStateOf(uint8* raw)
+{
+    return reinterpret_cast<uint8*>((((uintptr_t)raw) + 15) & ~(uintptr_t)15);
 }
 
 // The next value of a xorshift generator
@@ -729,18 +761,19 @@ private:
             0x8000000000000000ULL, 0xFFFFFFFFFFFFFFFFULL };
         const uint64 value = maskOf((sample < DIRECTED) ? directed[sample] :
                                     nextRandom(seed), bits);
-        // The compare-exchange: half of the samples match the memory
+        // The compare-exchange: half of the samples match the memory. The IR reads
+        // the expected value from its second source (x6), the replacement from x28
         uint64 expected = maskOf(nextRandom(seed), bits);
         if ((form.m_kind == KIND_COMPARE) && ((sample % 2) == 0))
             expected = current;
         const uint64 replacement = maskOf(nextRandom(seed), bits);
+        const uint64 operand = (form.m_kind == KIND_COMPARE) ? expected : value;
 
         // The interpreter (the oracle)
         WindowMemory memory(window);
         SemanticInterpreter interpreter(m_guest, memory);
         interpreter.setRegister(guestRegister(5), SemanticValue(address));
-        interpreter.setRegister(guestRegister(6), SemanticValue(value));
-        interpreter.setRegister(guestRegister(7), SemanticValue(expected));
+        interpreter.setRegister(guestRegister(6), SemanticValue(operand));
         interpreter.setRegister(guestRegister(28), SemanticValue(replacement));
         interpreter.setRegister(guestRegister(10), SemanticValue(0));
         m_run++;
@@ -754,9 +787,9 @@ private:
         // The lowered code: the state holds the operands, the window is a copy
         uint8* state = alignedState();
         memset(state, 0, STATE_CLEAR_SIZE);
-        const uint64 values[5] = { address, value, expected, replacement, 0 };
-        const uint numbers[5] = { 5, 6, 7, 28, 10 };
-        for (uint r = 0; r < 5; r++)
+        const uint64 values[4] = { address, operand, replacement, 0 };
+        const uint numbers[4] = { 5, 6, 28, 10 };
+        for (uint r = 0; r < 4; r++)
             memcpy(state + m_layout.getStateOffset(guestRegister(numbers[r])), &values[r], 8);
         uint8 copy[ATOMIC_WINDOW];
         memcpy(copy, window, ATOMIC_WINDOW);
@@ -815,6 +848,334 @@ void runBackend(loweringdiff::LoweringBackend& backend, const char* label)
     TESTS_ASSERT(behaviour.getRun() == REQUIRED_CASES);
 }
 
+// The stress and the trap run natively only: they need the riscv64 Linux host
+#if defined(__riscv) && (__riscv_xlen == 64) && defined(__linux__)
+#define RV64_ATOMIC_HOST_FORK 1
+#endif
+
+// The stress: four host threads, each with its own backend (the code is linked
+// on the main thread before the threads start), share one window of guest memory
+const uint STRESS_THREADS = 4;
+const uint STRESS_ROUNDS = 5;
+const uint STRESS_ITERATIONS = 200000;
+const uint64 STRESS_BASE = 0x4000;
+const uint STRESS_WINDOW = 0x40;
+// A compare-exchange that keeps failing is a broken run, not a slow one
+const uint STRESS_RETRY_LIMIT = 1000000;
+
+// The window is 8 byte aligned (the atomic loads of the checks read it in place)
+uint64 gStressStorage[STRESS_WINDOW / 8];
+uint8 gStressStateRaw[STRESS_THREADS][STATE_BUFFER_SIZE + 16];
+
+uint8* stressWindow()
+{
+    return reinterpret_cast<uint8*>(gStressStorage);
+}
+
+// The value of the field at a guest address, read in place (acquire loads). An
+// 8 or 16 bit field is read from the aligned word which holds it
+uint64 readField(uint64 address, uint bits)
+{
+    const uint64 offset = address - STRESS_BASE;
+    if (bits == 64)
+        return cAtomic::load(reinterpret_cast<volatile uint64*>(stressWindow() + offset));
+    if (bits == 32)
+        return cAtomic::load(reinterpret_cast<volatile uint32*>(stressWindow() + offset));
+    const uint32 word = cAtomic::load(reinterpret_cast<volatile uint32*>(
+                                          stressWindow() + (offset & ~(uint64)3)));
+    return maskOf((uint64)word >> (8 * (offset & 3)), bits);
+}
+
+// One thread of the stress: its lowered form, its backend, its state and its field
+struct StressThread {
+    loweringdiff::RV64NativeBackend* m_backend;
+    const SemanticLoweredBlock* m_code;
+    uint8* m_state;
+    uint64 m_address;
+    uint m_bits;
+    bool m_compare;
+    bool m_failed;
+};
+
+void setGuestRegister(uint8* state, const loweringdiff::RiscvRv64StateLayout& layout,
+                      uint n, uint64 value)
+{
+    memcpy(state + layout.getStateOffset(guestRegister(n)), &value, 8);
+}
+
+// One add of the thread to the field at 'address'. A read-modify-write is one run;
+// a compare-exchange is read, compare-exchange, and a retry until the old value
+// is the one read (a success). Return false on a failed run or a broken retry
+bool stressAdd(StressThread& thread, uint64 address)
+{
+    const loweringdiff::RiscvRv64StateLayout layout;
+    loweringdiff::RowMemory memory(stressWindow(), STRESS_WINDOW, STRESS_BASE);
+    const uint64 mask = maskOf(~(uint64)0, thread.m_bits);
+    for (uint attempt = 0; attempt < STRESS_RETRY_LIMIT; attempt++)
+    {
+        uint64 expected = 0;
+        if (thread.m_compare)
+            expected = readField(address, thread.m_bits);
+        setGuestRegister(thread.m_state, layout, 5, address);
+        setGuestRegister(thread.m_state, layout, 6, thread.m_compare ? expected : 1);
+        setGuestRegister(thread.m_state, layout, 28, (expected + 1) & mask);
+        const loweringdiff::RunResult result =
+            thread.m_backend->run(*thread.m_code, thread.m_state, memory);
+        if (!result.m_ran || (result.m_error != NULL))
+            return false;
+        if (!thread.m_compare)
+            return true;
+        uint64 old = 0;
+        memcpy(&old, thread.m_state + layout.getStateOffset(guestRegister(10)), 8);
+        if (maskOf(old, thread.m_bits) == expected)
+            return true;
+    }
+    return false;
+}
+
+void* stressRoutine(void* argument)
+{
+    StressThread& thread = *static_cast<StressThread*>(argument);
+    for (uint i = 0; (i < STRESS_ITERATIONS) && !thread.m_failed; i++)
+    {
+        if (!stressAdd(thread, thread.m_address))
+            thread.m_failed = true;
+    }
+    return NULL;
+}
+
+// The stress of one form: the threads of field t / 2 (8 and 16 bits: two fields
+// in one word, two threads each) or of the one word (32 and 64 bits: four threads)
+void runStress(const char* label, const Form& form, const RiscvFeatureSet& features)
+{
+    const uint bits = form.m_bits;
+    const uint width = bits / 8;
+    const bool sharedWord = (bits >= 32);
+    const uint fields = sharedWord ? 1 : 2;
+    const uint perField = STRESS_THREADS / fields;
+
+    // The lowering and the guest register writes share one register map
+    const loweringdiff::RiscvRv64StateLayout layout;
+    loweringdiff::RV64NativeBackend backends[STRESS_THREADS];
+    SemanticLoweredBlock codes[STRESS_THREADS];
+    StressThread threads[STRESS_THREADS];
+    const SemanticBlock block = formBlock(form, true);
+    for (uint t = 0; t < STRESS_THREADS; t++)
+    {
+        backends[t].setFeatures(features);
+        SemanticBlock legalized(block);
+        ArchitectureDescriptionPtr guest(new RiscvArchitecture(RiscvInstructionSet::RISCV_RV64, 128, false));
+        SemanticLegalizer legalizer(guest, backends[t].target());
+        legalizer.legalize(legalized);
+        cString refusal;
+        TESTS_ASSERT(backends[t].lower(legalized, layout, codes[t], refusal));
+        threads[t].m_backend = &backends[t];
+        threads[t].m_code = &codes[t];
+        threads[t].m_state = alignedStateOf(gStressStateRaw[t]);
+        threads[t].m_address = STRESS_BASE + (sharedWord ? 0 : (t / perField) * width);
+        threads[t].m_bits = bits;
+        threads[t].m_compare = (form.m_kind == KIND_COMPARE);
+        threads[t].m_failed = false;
+        // Link the code on this thread, on a scratch field outside the counted ones
+        memset(threads[t].m_state, 0, STATE_CLEAR_SIZE);
+        TESTS_ASSERT(stressAdd(threads[t], STRESS_BASE + 0x20));
+    }
+    memset(stressWindow(), 0, STRESS_WINDOW);
+
+    for (uint round = 1; round <= STRESS_ROUNDS; round++)
+    {
+        cThread workers[STRESS_THREADS];
+        for (uint t = 0; t < STRESS_THREADS; t++)
+            workers[t].execute(stressRoutine, &threads[t]);
+        for (uint t = 0; t < STRESS_THREADS; t++)
+            workers[t].wait();
+        for (uint t = 0; t < STRESS_THREADS; t++)
+            TESTS_ASSERT(!threads[t].m_failed);
+
+        // After each round every field holds the count of its adds, modulo the width
+        const uint64 mask = maskOf(~(uint64)0, bits);
+        const uint64 expected = (uint64)perField * STRESS_ITERATIONS * round;
+        for (uint f = 0; f < fields; f++)
+        {
+            const uint64 value = readField(STRESS_BASE + f * width, bits);
+            if (value != (expected & mask))
+            {
+                fprintf(stderr, "TestRV64LoweringAtomic: %s: round %llu field %llu: 0x%llx, "
+                        "expected 0x%llx\n", label, (unsigned long long)round,
+                        (unsigned long long)f, (unsigned long long)value,
+                        (unsigned long long)(expected & mask));
+            }
+            TESTS_ASSERT(value == (expected & mask));
+        }
+        // The bytes outside the fields are untouched
+        for (uint64 b = fields * width; b < STRESS_WINDOW; b++)
+            TESTS_ASSERT(stressWindow()[b] == 0);
+    }
+    printf("%s: %llu threads, %llu rounds of %llu adds each: exact\n", label,
+           (unsigned long long)STRESS_THREADS, (unsigned long long)STRESS_ROUNDS,
+           (unsigned long long)STRESS_ITERATIONS);
+}
+
+// The odd address trap. A 16 bit atomic at an odd address is misaligned: its check
+// runs a load-reserved on it, which traps (SIGBUS here). The lowered form runs in a
+// forked child, so the trap ends the child only; the even address is the control
+#ifdef RV64_ATOMIC_HOST_FORK
+// Run the lowered block at a guest address in a forked child. Return the wait status
+int runAtAddressInChild(loweringdiff::RV64NativeBackend& backend,
+                        const SemanticLoweredBlock& code, uint64 address)
+{
+    fflush(stdout);
+    fflush(stderr);
+    const pid_t pid = fork();
+    TESTS_ASSERT(pid >= 0);
+    if (pid == 0)
+    {
+        uint8* state = alignedState();
+        memset(state, 0, STATE_CLEAR_SIZE);
+        const loweringdiff::RiscvRv64StateLayout layout;
+        setGuestRegister(state, layout, 5, address);
+        setGuestRegister(state, layout, 6, 0x1234);
+        uint8 window[ATOMIC_WINDOW];
+        memset(window, 0, ATOMIC_WINDOW);
+        loweringdiff::RowMemory memory(window, ATOMIC_WINDOW, ATOMIC_BASE);
+        const loweringdiff::RunResult result = backend.run(code, state, memory);
+        _exit((result.m_ran && (result.m_error == NULL)) ? 0 : 3);
+    }
+    int status = 0;
+    TESTS_ASSERT(waitpid(pid, &status, 0) == pid);
+    return status;
+}
+
+void runOddAddressTrap(const char* label, const RiscvFeatureSet& features)
+{
+    const Form forms[3] = {
+        { KIND_EXCHANGE, SemanticOperation::OP_ADD, 16, SemanticOperation::ORDER_RELAXED },
+        { KIND_RMW, SemanticOperation::OP_ADD, 16, SemanticOperation::ORDER_SEQUENTIAL },
+        { KIND_COMPARE, SemanticOperation::OP_ADD, 16, SemanticOperation::ORDER_ACQUIRE } };
+    for (uint i = 0; i < 3; i++)
+    {
+        loweringdiff::RV64NativeBackend backend;
+        backend.setFeatures(features);
+        const SemanticBlock block = formBlock(forms[i], true);
+        SemanticLoweredBlock code;
+        cString refusal;
+        TESTS_ASSERT(backend.lower(block, loweringdiff::RiscvRv64StateLayout(), code, refusal));
+        // The parent links the code first: the children run the linked copy
+        uint8 window[ATOMIC_WINDOW];
+        memset(window, 0, ATOMIC_WINDOW);
+        loweringdiff::RowMemory memory(window, ATOMIC_WINDOW, ATOMIC_BASE);
+        uint8* state = alignedState();
+        memset(state, 0, STATE_CLEAR_SIZE);
+        TESTS_ASSERT(backend.run(code, state, memory).m_ran);
+
+        const int even = runAtAddressInChild(backend, code, ATOMIC_BASE + 2);
+        TESTS_ASSERT(WIFEXITED(even) && (WEXITSTATUS(even) == 0));
+        const int odd = runAtAddressInChild(backend, code, ATOMIC_BASE + 1);
+        if (!(WIFSIGNALED(odd) && (WTERMSIG(odd) == SIGBUS)))
+            fprintf(stderr, "TestRV64LoweringAtomic: %s: form %u at an odd address did not "
+                    "trap with SIGBUS (status 0x%x)\n", label, i, (unsigned)odd);
+        TESTS_ASSERT(WIFSIGNALED(odd) && (WTERMSIG(odd) == SIGBUS));
+    }
+    printf("%s: the 16 bit forms trap at an odd address (3 forms), the even address runs\n",
+           label);
+}
+#endif
+
+// The shape of every LR/SC loop: a constrained loop of the A extension, at most
+// 16 instructions from the lr to the branch back, with base instructions only
+// between the lr and the sc. The forms of the table, at both feature sets
+class AtomicLoopShape {
+public:
+    void run()
+    {
+        uint loops = 0;
+        for (uint f = 0; f < 2; f++)
+        for (uint w = 0; w < WIDTHS; w++)
+        for (uint o = 0; o < ORDERS; o++)
+        for (uint k = 0; k < KINDS; k++)
+        {
+            // The kinds of the table: the ten combine operations, then the
+            // exchange and the compare-exchange
+            Form form;
+            form.m_kind = (k < 10) ? KIND_RMW : ((k == 10) ? KIND_EXCHANGE : KIND_COMPARE);
+            form.m_combine = kCombines[(k < 10) ? k : 0];
+            form.m_bits = kWidths[w];
+            form.m_order = kOrders[o];
+            const SemanticLoweredBlock lowered =
+                lowerForm(form, f ? baseFeatures() : zbbFeatures());
+            loops += scan(lowered.m_code);
+        }
+        // Every byte and halfword form and every compare-exchange has a loop
+        TESTS_ASSERT(loops >= 2 * ORDERS * (2 * KINDS + 2));
+    }
+
+private:
+    static bool isLoadReserved(uint32 w) { return isAmoOpcode(w) && (funct5Of(w) == 0x02); }
+    static bool isStoreConditional(uint32 w) { return isAmoOpcode(w) && (funct5Of(w) == 0x03); }
+
+    static int branchOffset(uint32 w)
+    {
+        int offset = (int)((((w >> 31) & 1) << 12) | (((w >> 7) & 1) << 11) |
+                           (((w >> 25) & 0x3F) << 5) | (((w >> 8) & 0xF) << 1));
+        return (offset & 0x1000) ? (offset - 0x2000) : offset;
+    }
+
+    // An integer operation of the base set, or a forward branch
+    static bool isAllowedBetween(uint32 w)
+    {
+        const uint opcode = w & 0x7F;
+        const uint funct3 = (w >> 12) & 7;
+        const uint funct7 = w >> 25;
+        const bool isShift = (funct3 == 1) || (funct3 == 5);
+        switch (opcode)
+        {
+        case 0x13:
+            return !isShift || ((w >> 26) == 0) || ((w >> 26) == 0x10);
+        case 0x1B:
+            return !isShift || (funct7 == 0) || (funct7 == 0x20);
+        case 0x33:
+        case 0x3B:
+            return (funct7 == 0) || ((funct7 == 0x20) && ((funct3 == 0) || (funct3 == 5)));
+        case 0x37:
+        case 0x17:
+            return true;
+        case 0x63:
+            return branchOffset(w) > 0;
+        default:
+            return false;
+        }
+    }
+
+    // The loops of a block, each checked; the count of loops
+    static uint scan(const cBuffer& code)
+    {
+        const uint count = code.getSize() / 4;
+        uint loops = 0;
+        for (uint lr = 0; lr < count; lr++)
+        {
+            if (!isLoadReserved(wordAt(code, lr)))
+                continue;
+            // The lr of the misaligned halfword check has no sc: skip it
+            uint sc = lr + 1;
+            while ((sc < count) && !isStoreConditional(wordAt(code, sc)) &&
+                   !isLoadReserved(wordAt(code, sc)))
+                sc++;
+            if ((sc >= count) || isLoadReserved(wordAt(code, sc)))
+                continue;
+            for (uint i = lr + 1; i < sc; i++)
+                TESTS_ASSERT(isAllowedBetween(wordAt(code, i)));
+            // The branch back to the lr follows the sc
+            const uint retry = sc + 1;
+            TESTS_ASSERT(retry < count);
+            TESTS_ASSERT((wordAt(code, retry) & 0x7F) == 0x63);
+            TESTS_ASSERT(branchOffset(wordAt(code, retry)) == -(int)(4 * (retry - lr)));
+            TESTS_ASSERT(retry - lr + 1 <= 16);
+            loops++;
+        }
+        return loops;
+    }
+};
+
 class TestObjectTestRV64LoweringAtomic : public cTestObject {
 public:
     virtual void test()
@@ -823,6 +1184,8 @@ public:
         coverage.run();
         AtomicWords words;
         words.run();
+        AtomicLoopShape shape;
+        shape.run();
 
         loweringdiff::RV64NativeBackend native;
         native.setFeatures(zbbFeatures());
@@ -835,6 +1198,48 @@ public:
         runBackend(liftBack, "atomic rv64 lift-back");
         liftBack.setFeatures(baseFeatures());
         runBackend(liftBack, "atomic rv64-base lift-back");
+
+        // The stress and the trap: native only
+        loweringdiff::RV64NativeBackend probe;
+        cString whyNot;
+        if (!probe.available(whyNot))
+        {
+            cSArray<char> message = whyNot.getASCIIstring();
+            printf("atomic rv64 stress: SKIP: %s\n", message.getBuffer());
+            printf("atomic rv64 odd address trap: SKIP: %s\n", message.getBuffer());
+        } else
+        {
+            const RiscvFeatureSet sets[2] = { zbbFeatures(), baseFeatures() };
+            const char* setNames[2] = { "rv64", "rv64-base" };
+            const Form stressForms[3] = {
+                { KIND_RMW, SemanticOperation::OP_ADD, 8, SemanticOperation::ORDER_RELAXED },
+                { KIND_RMW, SemanticOperation::OP_ADD, 8, SemanticOperation::ORDER_SEQUENTIAL },
+                { KIND_COMPARE, SemanticOperation::OP_ADD, 8, SemanticOperation::ORDER_SEQUENTIAL } };
+            for (uint s = 0; s < 2; s++)
+            {
+                for (uint w = 0; w < 4; w++)
+                {
+                    for (uint f = 0; f < 3; f++)
+                    {
+                        Form form = stressForms[f];
+                        form.m_bits = kWidths[w];
+                        char label[96];
+                        snprintf(label, sizeof(label), "atomic %s stress %u bit %s %s",
+                                 setNames[s], (unsigned)form.m_bits,
+                                 (form.m_kind == KIND_COMPARE) ? "compare-exchange" : "add",
+                                 (form.m_order == SemanticOperation::ORDER_RELAXED) ?
+                                     "relaxed" : "sequential");
+                        runStress(label, form, sets[s]);
+                    }
+                }
+            }
+#ifdef RV64_ATOMIC_HOST_FORK
+            runOddAddressTrap("atomic rv64 odd address trap", zbbFeatures());
+            runOddAddressTrap("atomic rv64-base odd address trap", baseFeatures());
+#else
+            printf("atomic rv64 odd address trap: SKIP: the forked trap needs riscv64 Linux\n");
+#endif
+        }
         printf("RV64 lowering atomic tests passed\n");
     }
 
