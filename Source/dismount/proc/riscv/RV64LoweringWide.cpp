@@ -16,22 +16,30 @@
  *   ---------------------------------  -----  -------------------------------
  *   OP_MOVE                            DONE   128 bits to 128 bits (two copies)
  *   OP_BITCAST                         DONE   any width of 1, 8, 16, 32, 64 or 128 bits: the
- *                                             bits are copied (an integer, a float or a vector)
+ *                                             bits are copied (an integer, a float or a vector);
+ *                                             a 128 bit float is copied as its 16 bytes
  *   OP_LOAD OP_STORE                   DONE   128 bits: two 64 bit accesses at the host
  *                                             address and 8 bytes after it; the orders
  *                                             are the memory group's fences
  *   OP_ZERO_EXTEND                     DONE   scalar 128 bits from 1, 8, 16, 32, 64 or 128 bits
- *   OP_CONCAT                          DONE   128 bits from two parts of 64 bits (low first)
+ *   OP_CONCAT                          DONE   128 bits from two parts of 64 bits (low first); an
+ *                                             integer of 8, 16, 32 or 64 bits from two parts whose
+ *                                             widths add up to it (bit by bit)
  *   OP_EXTRACT                         DONE   constant position (a lane index for a vector
  *                                             source). Into 1..64 bits from 1..128 bits; into
  *                                             128 bits at position 0 of a 128 bit value, or past
  *                                             its end (zero)
  *   OP_INSERT                          DONE   into 128 bits: a whole number of bytes (8..64 bits)
  *                                             at a byte position that fits; a 128 bit value at 0
- *                                             (a copy); a position past the end (a copy)
- *   OP_BROADCAST                       DONE   vectors of 64 or 128 bits of 8..64 bit lanes
- *   OP_AND OP_OR OP_XOR OP_NOT OP_AND_NOT  DONE  128 bits (scalar or vector)
- *   OP_BITWISE_SELECT                  DONE   128 bits (scalar or vector)
+ *                                             (a copy); a position past the end (a copy). Into an
+ *                                             integer of 8, 16, 32 or 64 bits, or a 64 bit vector
+ *                                             (a lane): the field at the bit position, the bits
+ *                                             past the end dropped; a position past the end (a copy)
+ *   OP_BROADCAST                       DONE   vectors of 64 or 128 bits of 8..64 bit lanes, and
+ *                                             of 32 or 64 bit floats (the bits are copied)
+ *   OP_AND OP_OR OP_XOR OP_NOT OP_AND_NOT  DONE  128 bits (scalar or vector), and 64 bit
+ *                                             vectors (the scalar 64 bit forms are the ALU's)
+ *   OP_BITWISE_SELECT                  DONE   128 bits, and 64 bit vectors
  *   OP_TRUNCATE                        memory group: the low bits of the source
  *   other operations and widths        refused (the lanes group, or not implemented)
  *
@@ -80,15 +88,35 @@ bool isNarrowBits(uint bits)
     return (bits == 1) || (bits == 8) || (bits == 16) || (bits == 32) || (bits == 64);
 }
 
-// An integer vector of 8..64 bit lanes, of 64 or 128 bits (the broadcast result)
+// An integer of 8, 16, 32 or 64 bits (scalar or vector): the narrow forms of the
+// insert and the concatenation, which work on the bits of the value
+bool isNarrowInteger(const SemanticType& type)
+{
+    if ((type.getKind() != SemanticType::KIND_INTEGER) || type.isScalable())
+        return false;
+    const uint bits = type.getTotalBits();
+    return (bits == 8) || (bits == 16) || (bits == 32) || (bits == 64);
+}
+
+// The 64 bit logic: an integer vector of 64 bits (the scalar forms are the ALU's)
+bool isLogic64Vector(const SemanticType& type)
+{
+    return type.isVector() && isNarrowInteger(type) && (type.getTotalBits() == 64);
+}
+
+// A vector of 64 or 128 bits with 8..64 bit integer lanes, or 16, 32 and 64 bit
+// float lanes (the broadcast result, whose lanes are the scalar's bits)
 bool isBroadcastVector(const SemanticType& type)
 {
-    if ((type.getKind() != SemanticType::KIND_INTEGER) || !type.isVector() ||
-        type.isScalable())
+    if (!type.isVector() || type.isScalable())
         return false;
     const uint lane = type.getElementBits();
     const uint bits = type.getTotalBits();
-    return ((bits == 64) || (bits == 128)) &&
+    if ((bits != 64) && (bits != 128))
+        return false;
+    if (type.getKind() == SemanticType::KIND_FLOAT)
+        return (lane == 16) || (lane == 32) || (lane == 64);
+    return (type.getKind() == SemanticType::KIND_INTEGER) &&
            ((lane == 8) || (lane == 16) || (lane == 32) || (lane == 64));
 }
 
@@ -109,6 +137,7 @@ rv64::Width widthOfBits(uint bits)
 // immediate and its sign) or the slot of a value (the offset of its low qword)
 struct WideOperand {
     bool isConstant;
+    bool isModule;
     uint64 low;
     uint64 high;
     uint offset;
@@ -190,20 +219,24 @@ bool isSupportedWide(SemanticOperation::Operation operation,
     {
     case SemanticOperation::OP_BITCAST:
         // Any value of 1 to 64 bits (an integer, a float or a vector: its bits are
-        // copied) and the 128 bit values
-        return wide || isNarrowBits(type.getTotalBits());
+        // copied), the 128 bit values, and a 128 bit float (its 16 bytes are copied)
+        return wide || isNarrowBits(type.getTotalBits()) ||
+               ((type.getKind() == SemanticType::KIND_FLOAT) && !type.isScalable() &&
+                (type.getTotalBits() == 128));
     case SemanticOperation::OP_MOVE:
     case SemanticOperation::OP_LOAD:
     case SemanticOperation::OP_STORE:
+        return wide;
     case SemanticOperation::OP_CONCAT:
     case SemanticOperation::OP_INSERT:
+        return wide || isNarrowInteger(type);
     case SemanticOperation::OP_AND:
     case SemanticOperation::OP_OR:
     case SemanticOperation::OP_XOR:
     case SemanticOperation::OP_NOT:
     case SemanticOperation::OP_AND_NOT:
     case SemanticOperation::OP_BITWISE_SELECT:
-        return wide;
+        return wide || isLogic64Vector(type);
     case SemanticOperation::OP_ZERO_EXTEND:
         return wide && !type.isVector();
     case SemanticOperation::OP_EXTRACT:
@@ -243,14 +276,21 @@ bool RV64BlockLowering::lowerWide(const SemanticInstruction& instruction)
         const SemanticOperand& operand = instruction.getSource(i);
         WideOperand& w = operands[i];
         w.isConstant = isConstant(operand);
+        w.isModule = isModuleRelative(operand);
         w.low = (uint64)operand.getValue();
         w.high = (operand.getValue() < 0) ? ~(uint64)0 : 0;
         w.offset = 0;
-        if (operand.getType().getTotalBits() != 128)
-            continue;
-        if (isModuleRelative(operand))
-            fail("a module relative operand of 128 bits is not implemented");
-        w.offset = w.isConstant ? 0 : getSlotOffset(operand);
+        const uint operandBits = operand.getType().getTotalBits();
+        if (operandBits == 128)
+        {
+            if (w.isModule)
+                fail("a module relative operand of 128 bits is not implemented");
+            w.offset = w.isConstant ? 0 : getSlotOffset(operand);
+        } else if ((operandBits == 64) && !w.isConstant && !w.isModule)
+        {
+            // A 64 bit operand is read as one half, by the logic of 64 bit vectors
+            w.offset = getSlotOffset(operand);
+        }
     }
 
     switch (operation)
@@ -333,6 +373,21 @@ bool RV64BlockLowering::lowerWide(const SemanticInstruction& instruction)
     case SemanticOperation::OP_CONCAT:
     {
         // The result is high:low, the low part is the first source
+        if (bits <= 64)
+        {
+            // A narrow result: the high part shifted above the low part (the low
+            // part is at least one bit, so the shift is below 64)
+            const uint lowBits = instruction.getSource(0).getType().getTotalBits();
+            const uint highBits = instruction.getSource(1).getType().getTotalBits();
+            if (lowBits + highBits != bits)
+                fail("a narrow concatenation is of two parts whose widths add up to it");
+            loadOperand(instruction.getSource(0), rv64::T0, lowBits);
+            loadOperand(instruction.getSource(1), rv64::T1, highBits);
+            e.shiftImm(rv64::ShiftOp::SLLI, rv64::T1, rv64::T1, lowBits);
+            e.op(rv64::RegOp::OR, rv64::T0, rv64::T0, rv64::T1);
+            storeDestination(rv64::T0, bits);
+            break;
+        }
         if ((instruction.getSource(0).getType().getTotalBits() != 64) ||
             (instruction.getSource(1).getType().getTotalBits() != 64))
             fail("a concatenation of 128 bits is two parts of 64 bits");
@@ -422,6 +477,31 @@ bool RV64BlockLowering::lowerWide(const SemanticInstruction& instruction)
         const uint scale = (type.isVector() && !inserted.getType().isVector()) ?
                            type.getElementBits() : 1;
         const uint64 at = getConstant(position, 64) * scale;
+        if (bits <= 64)
+        {
+            // The bits of the result: the base, with the field of the inserted value
+            // at the bit position (the bits past the end are dropped)
+            if (insertedBits > 64)
+                fail("an insertion into a value of 64 bits or less is of 64 bits or less");
+            loadOperand(instruction.getSource(0), rv64::T0, bits);
+            if (at < bits)
+            {
+                const uint field = (at + insertedBits > bits) ? (uint)(bits - at) :
+                                   insertedBits;
+                loadOperand(inserted, rv64::T1, insertedBits);
+                if (field < insertedBits)
+                    maskBits(e, rv64::T1, field);
+                if (at > 0)
+                    e.shiftImm(rv64::ShiftOp::SLLI, rv64::T1, rv64::T1, (uint)at);
+                // t2 is the complement of the field's bits in the result
+                const uint64 ones = (field == 64) ? ~(uint64)0 : (((uint64)1 << field) - 1);
+                e.moveImmediate(rv64::T2, ~(ones << at));
+                e.op(rv64::RegOp::AND, rv64::T0, rv64::T0, rv64::T2);
+                e.op(rv64::RegOp::OR, rv64::T0, rv64::T0, rv64::T1);
+            }
+            storeDestination(rv64::T0, bits);
+            break;
+        }
         if ((insertedBits == 128) && (at == 0))
         {
             copyWide(frame, operands[1]);
@@ -476,7 +556,13 @@ bool RV64BlockLowering::lowerWide(const SemanticInstruction& instruction)
     case SemanticOperation::OP_AND_NOT:
     case SemanticOperation::OP_BITWISE_SELECT:
         // Each half is independent: the bit operation on the halves of the sources
-        for (uint i = 0; i < 2; i++)
+        // (a 64 bit vector has one half)
+        for (uint s = 0; s < count; s++)
+        {
+            if (operands[s].isModule)
+                fail("a module relative operand of the logic is not implemented");
+        }
+        for (uint i = 0; i < ((bits == 128) ? 2u : 1u); i++)
         {
             loadHalf(frame, operands[0], i, rv64::T0);
             if (operation == SemanticOperation::OP_NOT)
