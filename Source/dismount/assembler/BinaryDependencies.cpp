@@ -9,9 +9,8 @@
  */
 #include "xStl/types.h"
 
-uint32 BinaryDependencies::m_extraBlocks = 0;
-
-BinaryDependencies::BinaryDependencies()
+BinaryDependencies::BinaryDependencies() :
+    m_extraBlocks(0)
 {
 }
 

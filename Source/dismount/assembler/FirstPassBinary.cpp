@@ -162,12 +162,14 @@ void FirstPassBinary::deleteBlock(
 void FirstPassBinary::appendBuffer(const cBuffer& data)
 {
     CHECK(!m_isSeal);
+    ASSERT(m_currentBlock != m_data.end());
     (*m_currentBlock).m_data+= data;
 }
 
 void FirstPassBinary::appendBuffer(const uint8* data, uint size)
 {
     CHECK(!m_isSeal);
+    ASSERT(m_currentBlock != m_data.end());
     uint oldSize = (*m_currentBlock).m_data.getSize();
     (*m_currentBlock).m_data.changeSize(oldSize + size);
     cOS::memcpy((*m_currentBlock).m_data.getBuffer() + oldSize, data, size);
@@ -176,11 +178,13 @@ void FirstPassBinary::appendBuffer(const uint8* data, uint size)
 void FirstPassBinary::appendUint8(uint8 data)
 {
     CHECK(!m_isSeal);
+    ASSERT(m_currentBlock != m_data.end());
     (*m_currentBlock).m_data+= data;
 }
 
 BinaryDependencies& FirstPassBinary::getCurrentDependecies()
 {
+    ASSERT(m_currentBlock != m_data.end());
     return (*m_currentBlock).m_dependecies;
 }
 

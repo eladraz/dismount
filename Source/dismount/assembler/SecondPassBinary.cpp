@@ -28,6 +28,11 @@
 #endif
 
 #define CHECK_RELOCATION_RANGE(distance, max_relocation) { if (distance >= (max_relocation))  XSTL_THROW(DependencyException, dependency, distance); }
+// A signed field of 'bits' bits holds [-2^(bits-1), 2^(bits-1) - 1]
+#define CHECK_SIGNED_RELOCATION_RANGE(distance, bits) { \
+    const ProcessorAddress::intAddress limit = ((ProcessorAddress::intAddress)1) << ((bits) - 1); \
+    if (((distance) < -limit) || ((distance) >= limit)) \
+        XSTL_THROW(DependencyException, dependency, distance); }
 
 const uint SecondPassBinary::gMethodPage = 1024;
 
@@ -118,7 +123,7 @@ SecondPassBinary::SecondPassBinary(FirstPassBinary& firstPass, uint blockNumber,
                     length, type);
                 // Check symbol compatibility
                 ASSERT(type == (*x).m_type);
-                ASSERT(length == length);
+                ASSERT(length == (*x).m_length);
 
                 // Replace the relocation
                 switch((*x).m_type)
@@ -391,8 +396,7 @@ void SecondPassBinary::resolveDependency(BinaryDependencies::DependencyObject& d
                 distance >>= dependency.m_shiftRightCount;
 
             // Making sure we are not overflowing
-            CHECK_RELOCATION_RANGE(t_abs(distance), 0x100);
-            // CHECK(t_abs(distance) < (1 << (8 + dependency.m_shiftRightCount - 1)));
+            CHECK_SIGNED_RELOCATION_RANGE(distance, 8);
 
             m_data[dataStartAddress + dependency.m_position] = ((int8)(distance));
             break;
@@ -413,8 +417,7 @@ void SecondPassBinary::resolveDependency(BinaryDependencies::DependencyObject& d
                     distance = dependencyAddress;
 
                 // Making sure we are not overflowing
-                CHECK_RELOCATION_RANGE(t_abs(distance), 0x800);
-                // CHECK(t_abs(distance) < (1 << (11 + dependency.m_shiftRightCount - 1)));
+                CHECK_SIGNED_RELOCATION_RANGE(distance, 11);
 
                 oldValue = (uint16)((oldValue & ~0x7FF) | (distance & 0x7FF));
 
@@ -440,8 +443,7 @@ void SecondPassBinary::resolveDependency(BinaryDependencies::DependencyObject& d
                     distance = dependencyAddress;
 
                 // Making sure we are not overflowing
-                CHECK_RELOCATION_RANGE(t_abs(distance), 0x1000);
-                // CHECK(t_abs(distance) < (1 << (12 + dependency.m_shiftRightCount - 1)));
+                CHECK_SIGNED_RELOCATION_RANGE(distance, 12);
 
                 oldValue = (uint16)((oldValue & ~0xFFF) | (distance & 0xFFF));
 
@@ -471,8 +473,7 @@ void SecondPassBinary::resolveDependency(BinaryDependencies::DependencyObject& d
                     distance = dependencyAddress;
 
                 // Making sure we are not overflowing
-                CHECK_RELOCATION_RANGE(t_abs(distance), 0x80000);
-                //CHECK(t_abs(distance) < (1 << (19 + dependency.m_shiftRightCount - 1)));
+                CHECK_SIGNED_RELOCATION_RANGE(distance, 19);
 
                 oldValue = (uint32)((oldValue & ~0x2FFF003F) | // Clearing out old value
                                     (((distance >> 0) & 0x7FF) << 16) |
@@ -501,8 +502,7 @@ void SecondPassBinary::resolveDependency(BinaryDependencies::DependencyObject& d
                     distance = dependencyAddress;
 
                 // Making sure we are not overflowing
-                CHECK_RELOCATION_RANGE(t_abs(distance), 0x400000);
-                //CHECK(t_abs(distance) < (1 << (22 + dependency.m_shiftRightCount - 1)));
+                CHECK_SIGNED_RELOCATION_RANGE(distance, 22);
 
                 oldValue = (oldValue & ~0x07FF07FF) | (((uint32)distance & 0x7FF)  << 16) | (((uint32)distance >> 11) & 0x7FF);
 
@@ -527,7 +527,7 @@ void SecondPassBinary::resolveDependency(BinaryDependencies::DependencyObject& d
                     distance = dependencyAddress;
 
                 // Making sure we are not overflowing
-                CHECK_RELOCATION_RANGE(t_abs(distance), 0x1000000);
+                CHECK_SIGNED_RELOCATION_RANGE(distance, 24);
 
                 oldValue = (uint32)((oldValue & 0xFF000000) + (distance & 0xFFFFFF));
 

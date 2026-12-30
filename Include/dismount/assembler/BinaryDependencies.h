@@ -169,7 +169,7 @@ private:
     DependencyObjectList m_dependency;
 
     // Number of extra blocks used
-    static uint32 m_extraBlocks;
+    uint32 m_extraBlocks;
 };
 
 #endif // __TBA_DISMOUNT_ASSEMBLER_BINARYDEPENDECIES_H

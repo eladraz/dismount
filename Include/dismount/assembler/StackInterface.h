@@ -23,7 +23,7 @@ typedef union
     struct
     {
         int reg    : 24;
-        int flags  : 8;
+        unsigned int flags  : 8;
     } u;
 } StackLocation;
 #pragma pack(pop)
@@ -48,7 +48,8 @@ enum {
 
     // Mark this Stack location is invalid
     STACK_LOCATION_NO_MEMORY         = 128,
-    STACK_LOCATION_EMPTY             = 256,
+    // Fits in the 8 bit flags field of StackLocation (256 does not)
+    STACK_LOCATION_EMPTY             = 64,
 };
 
 // Non-volatile register is one that must be preserved by functions

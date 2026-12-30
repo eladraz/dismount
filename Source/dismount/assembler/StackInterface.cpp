@@ -94,14 +94,17 @@ StackLocation StackInterface::allocateTemporaryStackBuffer(uint size)
     // TODO! Improve the algorithm
     if (m_shouldAlignStack)
     {
+        CHECK(m_stackAlignmentSize != 0);
         size = (size + m_stackAlignmentSize - 1) / m_stackAlignmentSize;
         size = size * m_stackAlignmentSize;
     }
 
-    // Try to find an empty space at the stack
+    // Try to find an empty space at the stack. The last start is
+    // getSize() - size, so the hole of 'size' bytes at the end is reused
     uint jump = m_shouldAlignStack ? m_stackAlignmentSize : 1;
     for (int i = 0;
-         i < ((int)m_allocatedTemporaryStack.getSize()) - (int)size;
+         (size <= m_allocatedTemporaryStack.getSize()) &&
+         (i <= ((int)m_allocatedTemporaryStack.getSize()) - (int)size);
          i+= jump)
     {
         bool found = true;
