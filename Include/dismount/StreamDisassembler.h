@@ -53,11 +53,13 @@ public:
      * It also sets the current memory address variable.
      *
      * address - Contains the memory address to jump to
-     * rawAddress - If specified, the raw offset in the stream to
-     *              seek to
+     * rawAddress - The raw offset in the stream to seek to. A value of 0
+     *              is a relative seek unless absoluteRaw is true
+     * absoluteRaw - Seek to rawAddress even when it is 0
      */
     virtual void jumpToAddress(ProcessorAddress address,
-                               uint rawAddress = 0) = 0;
+                               uint rawAddress = 0,
+                               bool absoluteRaw = false) = 0;
 
     /*
      * Seeks the stream to a given memory location, and returns the next opcode instruction.

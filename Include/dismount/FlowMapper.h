@@ -169,7 +169,7 @@ private:
         OpcodePtr m_callingOpcode;
         ProcessorAddress m_forcedEndAddress;
 
-        // False when the branch destination could not be parsed. Address 0
+        // True when the branch destination could not be parsed. Address 0
         // is a valid destination, so it cannot mark an unknown target
         bool m_isUnknownDestination;
 

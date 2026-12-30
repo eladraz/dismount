@@ -420,11 +420,13 @@ OpcodePtr RiscvStreamDisassembler::next()
     return OpcodePtr(opcode);
 }
 
-void RiscvStreamDisassembler::jumpToAddress(ProcessorAddress address, uint rawAddress)
+void RiscvStreamDisassembler::jumpToAddress(ProcessorAddress address, uint rawAddress,
+                                            bool absoluteRaw)
 {
     // Seek the stream to either the absolute raw offset or the calculated
-    // difference
-    if (0 != rawAddress)
+    // difference. Raw offset 0 is a valid absolute seek when the caller asks
+    // for it
+    if (absoluteRaw || (0 != rawAddress))
         m_stream->seek(rawAddress, basicInput::IO_SEEK_SET);
     else
         m_stream->seek((int)(address.getAddress() - m_address.getAddress()),

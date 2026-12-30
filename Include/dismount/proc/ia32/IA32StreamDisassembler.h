@@ -78,7 +78,8 @@ public:
      * See StreamDisassembler::jumpToAddress
      */
     virtual void jumpToAddress(ProcessorAddress address,
-                               uint rawAddress = 0);
+                               uint rawAddress = 0,
+                               bool absoluteRaw = false);
 
     /*
      * See StreamDisassembler::jumpToAddressAndNext

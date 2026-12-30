@@ -485,10 +485,12 @@ OpcodePtr IA32StreamDisassembler::next()
     return ret;
 }
 
-void IA32StreamDisassembler::jumpToAddress(ProcessorAddress address, uint rawAddress)
+void IA32StreamDisassembler::jumpToAddress(ProcessorAddress address, uint rawAddress,
+                                           bool absoluteRaw)
 {
-    // Seek the stream to either the absolute raw offset or the calculated difference
-    if (0 != rawAddress)
+    // Seek the stream to either the absolute raw offset or the calculated difference.
+    // Raw offset 0 is a valid absolute seek when the caller asks for it
+    if (absoluteRaw || (0 != rawAddress))
         m_stream->seek(rawAddress, basicInput::IO_SEEK_SET);
     else
         m_stream->seek((uint)(address.getAddress() - m_streamAddress.getAddress()), basicInput::IO_SEEK_CUR);

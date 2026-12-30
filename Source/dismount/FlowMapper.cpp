@@ -380,19 +380,16 @@ uint FlowMapper::map(const ProcessorAddress::uintAddress start,
                                            dummyAddress);
         m_walkStack.pop(currWalkParameters);
 
-        // Jump to the start address for the walk. Address 0 is a valid start.
-        // jumpToAddress treats a raw offset of 0 as a relative seek, so a
-        // mapping of virtual 0 to raw 0 is done by address
+        // Jump to the start address for the walk. Address 0 is a valid start,
+        // and a section can map a virtual address to raw offset 0
         if (!currWalkParameters.m_isUnknownDestination)
         {
-            uint rawAddress =
-                m_memoryInterface->virtualToRawAddress(currWalkParameters.m_jmpAddress.getAddress());
-            if (0 != rawAddress)
-                m_disassembler->jumpToAddress(currWalkParameters.m_jmpAddress, rawAddress);
-            else if (0 == currWalkParameters.m_jmpAddress.getAddress())
-                m_disassembler->jumpToAddress(currWalkParameters.m_jmpAddress);
-            else
+            uint rawAddress = 0;
+            if (!m_memoryInterface->virtualToRawAddress(
+                    currWalkParameters.m_jmpAddress.getAddress(), rawAddress))
                 continue;
+            m_disassembler->jumpToAddress(currWalkParameters.m_jmpAddress,
+                                          rawAddress, true);
         }
 
         // Perform the walk

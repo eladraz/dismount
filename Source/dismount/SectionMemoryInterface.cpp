@@ -67,17 +67,29 @@ bool SectionMemoryInterface::checkAddress(ProcessorAddress::uintAddress address,
     return true;
 }
 
-uint SectionMemoryInterface::virtualToRawAddress(ProcessorAddress::uintAddress virtualAddress)
+bool SectionMemoryInterface::virtualToRawAddress(ProcessorAddress::uintAddress virtualAddress,
+                                                 uint& rawAddress)
 {
     // Enumerate the sections to find the section the address belongs to
     cList<SectionMemoryInterface::GeneralSection>::iterator i = m_sectionList.begin();
     for (; i != m_sectionList.end(); ++i)
     {
         if ((virtualAddress >= (*i).m_start) && (virtualAddress < (*i).m_end))
-            return (uint)(virtualAddress - (*i).m_start + (*i).m_rawDataAddress);
+        {
+            rawAddress = (uint)(virtualAddress - (*i).m_start + (*i).m_rawDataAddress);
+            return true;
+        }
     }
 
-    return 0;
+    return false;
+}
+
+uint SectionMemoryInterface::virtualToRawAddress(ProcessorAddress::uintAddress virtualAddress)
+{
+    uint rawAddress = 0;
+    if (!virtualToRawAddress(virtualAddress, rawAddress))
+        return 0;
+    return rawAddress;
 }
 
 SectionMemoryInterface::SectionMemoryInterface(ProcessorAddress::uintAddress moduleBaseAddress,

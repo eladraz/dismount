@@ -80,6 +80,13 @@ ProcessorAddress::intAddress ProcessorAddress::castRelativeAddress() const
 
 ProcessorAddress ProcessorAddress::operator + (const intAddress& relative) const
 {
+    // A 16 bit instruction pointer wraps and keeps the selector
+    if (m_type == PROCESSOR_20)
+    {
+        uint32 packed = m_value.m_32bitProcessorAddress;
+        uint16 ip = (uint16)((packed & 0xFFFF) + relative);
+        return ProcessorAddress(PROCESSOR_20, (packed & 0xFFFF0000) | ip);
+    }
     return ProcessorAddress(m_type, getAddress() + relative);
 }
 

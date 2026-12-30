@@ -67,7 +67,8 @@ public:
 
     // See StreamDisassembler
     virtual OpcodePtr next();
-    virtual void jumpToAddress(ProcessorAddress address, uint rawAddress = 0);
+    virtual void jumpToAddress(ProcessorAddress address, uint rawAddress = 0,
+                               bool absoluteRaw = false);
     virtual OpcodePtr jumpToAddressAndNext(ProcessorAddress address);
     virtual bool isEndOfStream();
     virtual bool getNextOpcodeLocation(ProcessorAddress& address);

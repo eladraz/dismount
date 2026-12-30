@@ -83,10 +83,24 @@ public:
      * to raw addresses in the PE input file.
      *
      * virtualAddress - The input address
+     * rawAddress - Filled with the translated address when the virtual
+     *              address is inside a PE section
+     *
+     * Returns true if the virtual address was found. A raw address of 0
+     * is a valid mapping, so a miss cannot be reported as 0.
+     */
+    bool virtualToRawAddress(ProcessorAddress::uintAddress virtualAddress,
+                             uint& rawAddress);
+
+    /*
+     * Translates virtual addresses (pointed to from inside the PE code)
+     * to raw addresses in the PE input file.
+     *
+     * virtualAddress - The input address
      *
      * Returns the translated address, if found inside the PE sections.
-     * 0 otherwise.
-     *
+     * 0 otherwise. A mapping to raw address 0 is indistinguishable from
+     * a miss; use the overload that returns whether the address was found.
      */
     uint virtualToRawAddress(ProcessorAddress::uintAddress virtualAddress);
 
