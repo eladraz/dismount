@@ -70,8 +70,8 @@ namespace {
 // The entries the native run must pass on a riscv64 host, and the entries the
 // lift-back must pass on every host. Each lowering group that covers more of the
 // table raises its constant to the new passed count, so a drop of the count fails
-const uint kRequireNativeWideEntries = 1622;
-const uint kRequireLiftBackWideEntries = 1622;
+const uint kRequireNativeWideEntries = 1991;
+const uint kRequireLiftBackWideEntries = 1991;
 
 // The state of a run (see the file comment)
 const uint STATE_WORDS = 0x400;
@@ -207,13 +207,16 @@ void lowerBlock(const SemanticBlock& block, SemanticLoweredBlock& result)
 }
 
 // The exact words of the group: a 128 bit move, a zero extension of 8 bits to 128
-// bits, and a bit cast of 32 bits. The temporaries are at 0x200 and 0x210, so the
-// displacements from s11 (whose bias is 2048) are -1536 and -1520
+// bits, a bit cast of 32 bits, a concatenation of two bytes, and the AND of two 64
+// bit vectors. The temporaries are at 0x200, 0x210 and 0x220, so the displacements
+// from s11 (whose bias is 2048) are -1536, -1520 and -1504
 void testExactWords()
 {
     const SemanticType i128 = SemanticType::integer(128);
+    const SemanticType i16 = SemanticType::integer(16);
     const SemanticType i8 = SemanticType::integer(8);
     const SemanticType i32 = SemanticType::integer(32);
+    const SemanticType v8x8 = SemanticType::vector(SemanticType::integer(8), 8);
     {
         const char* lines[] = { "ld t0, -1536(s11)", "sd t0, -1520(s11)",
                                 "ld t0, -1528(s11)", "sd t0, -1512(s11)" };
@@ -245,6 +248,30 @@ void testExactWords()
         SemanticLoweredBlock result;
         lowerBlock(block, result);
         TESTS_ASSERT(sameAsText(result, lines, 2));
+    }
+    {
+        const char* lines[] = { "lbu t0, -1536(s11)", "lbu t1, -1520(s11)",
+                                "slli t1, t1, 8", "or t0, t0, t1", "sh t0, -1504(s11)" };
+        SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        SemanticOperand low = block.newTemporary(i8);
+        SemanticOperand high = block.newTemporary(i8);
+        SemanticOperand dst = block.newTemporary(i16);
+        append(block, SemanticInstruction(SemanticOperation::OP_CONCAT, i16, dst, low, high));
+        SemanticLoweredBlock result;
+        lowerBlock(block, result);
+        TESTS_ASSERT(sameAsText(result, lines, 5));
+    }
+    {
+        const char* lines[] = { "ld t0, -1536(s11)", "ld t1, -1520(s11)", "and t0, t0, t1",
+                                "sd t0, -1504(s11)" };
+        SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        SemanticOperand a = block.newTemporary(v8x8);
+        SemanticOperand b = block.newTemporary(v8x8);
+        SemanticOperand dst = block.newTemporary(v8x8);
+        append(block, SemanticInstruction(SemanticOperation::OP_AND, v8x8, dst, a, b));
+        SemanticLoweredBlock result;
+        lowerBlock(block, result);
+        TESTS_ASSERT(sameAsText(result, lines, 4));
     }
 }
 
