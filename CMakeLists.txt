@@ -326,6 +326,8 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestRV64LoweringConvert.cpp
 		tests/TestRV64LoweringShift.cpp
 		tests/TestRV64LoweringAlu.cpp
+		tests/TestRV64LoweringSynthetic.cpp
+		tests/TestRV64LoweringCarry.cpp
 		tests/TestRV64EmitterAtomic.cpp
 		tests/TestRV64EmitterConstants.cpp
 		tests/TestRiscvDisassembler.cpp
