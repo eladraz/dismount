@@ -549,7 +549,7 @@ private:
                      OpcodeSubsystems::DISASSEMBLER_AMD_64);
         // The other processors have no lowering
         TESTS_EXCEPTION(SemanticLoweringFactory::getLowering(
-                                    OpcodeSubsystems::DISASSEMBLER_ARM_64_LE));
+                                    OpcodeSubsystems::DISASSEMBLER_RISCV_64));
         TESTS_ASSERT(AMD64Lowering::getBlockLabel(0x140001000ULL) ==
                      cString("B_140001000"));
     }

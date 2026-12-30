@@ -36,9 +36,22 @@ jobs:
         with:
           path: dismount
 
+      # xStl is taken from the branch of the same name when it exists (a change
+      # spanning both repositories), else from its default branch
+      - name: Select the xStl branch
+        shell: bash
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          if git ls-remote --exit-code --heads https://github.com/eladraz/xStl "$branch" >/dev/null 2>&1; then
+            echo "XSTL_REF=$branch" >> "$GITHUB_ENV"
+          else
+            echo "XSTL_REF=" >> "$GITHUB_ENV"
+          fi
+
       - uses: actions/checkout@v5
         with:
           repository: eladraz/xStl
+          ref: ${{ env.XSTL_REF }}
           path: xStl
 
       - name: Select clang
@@ -106,9 +119,22 @@ jobs:
         with:
           path: dismount
 
+      # xStl is taken from the branch of the same name when it exists (a change
+      # spanning both repositories), else from its default branch
+      - name: Select the xStl branch
+        shell: bash
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          if git ls-remote --exit-code --heads https://github.com/eladraz/xStl "$branch" >/dev/null 2>&1; then
+            echo "XSTL_REF=$branch" >> "$GITHUB_ENV"
+          else
+            echo "XSTL_REF=" >> "$GITHUB_ENV"
+          fi
+
       - uses: actions/checkout@v5
         with:
           repository: eladraz/xStl
+          ref: ${{ env.XSTL_REF }}
           path: xStl
 
       - name: Select clang
@@ -195,9 +221,22 @@ jobs:
         with:
           path: dismount
 
+      # xStl is taken from the branch of the same name when it exists (a change
+      # spanning both repositories), else from its default branch
+      - name: Select the xStl branch
+        shell: bash
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          if git ls-remote --exit-code --heads https://github.com/eladraz/xStl "$branch" >/dev/null 2>&1; then
+            echo "XSTL_REF=$branch" >> "$GITHUB_ENV"
+          else
+            echo "XSTL_REF=" >> "$GITHUB_ENV"
+          fi
+
       - uses: actions/checkout@v5
         with:
           repository: eladraz/xStl
+          ref: ${{ env.XSTL_REF }}
           path: xStl
 
       - uses: microsoft/setup-msbuild@v2
@@ -260,9 +299,22 @@ jobs:
         with:
           path: dismount
 
+      # xStl is taken from the branch of the same name when it exists (a change
+      # spanning both repositories), else from its default branch
+      - name: Select the xStl branch
+        shell: bash
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          if git ls-remote --exit-code --heads https://github.com/eladraz/xStl "$branch" >/dev/null 2>&1; then
+            echo "XSTL_REF=$branch" >> "$GITHUB_ENV"
+          else
+            echo "XSTL_REF=" >> "$GITHUB_ENV"
+          fi
+
       - uses: actions/checkout@v5
         with:
           repository: eladraz/xStl
+          ref: ${{ env.XSTL_REF }}
           path: xStl
 
       - name: Check token

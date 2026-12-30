@@ -99,6 +99,9 @@
     <ClCompile Include="TestSemanticLowering.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestSemanticLoweringSupport.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestSemanticLegalizerArm64.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -132,6 +135,27 @@
     <ClCompile Include="TestSemanticLoweringGolden.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestA64Lowering.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="LoweringDifferential.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringCore.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringMemory.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringModule.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringArm64.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringRiscv.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestSemanticFloatRiscv.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -162,6 +186,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="arm\A64EmitterVectors.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LoweringDifferential.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(XSTL_PATH)\tests\tests.h">

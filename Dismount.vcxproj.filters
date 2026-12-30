@@ -135,6 +135,42 @@
     <ClCompile Include="Source\dismount\proc\arm\Arm64Architecture.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64Lowering.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64TargetArchitecture.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringModule.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringMemory.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringAlu.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringInteger.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringFloat.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringConvert.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringFloatRules.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringWide.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringVector.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringAtomic.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\riscv\RiscvArchitecture.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -534,6 +570,12 @@
     <ClCompile Include="Source\dismount\semantics\SemanticLowering.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\semantics\SemanticLoweredBlock.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\semantics\SemanticLoweringSupport.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\StreamDisassemblerFactory.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -749,6 +791,15 @@
     <ClInclude Include="Include\dismount\proc\arm\Arm64Architecture.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="Include\dismount\proc\arm\A64Lowering.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Include\dismount\proc\arm\A64TargetArchitecture.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\dismount\proc\arm\A64BlockLowering.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="Include\dismount\proc\arm\ArmSemantics.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -804,6 +855,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Include\dismount\semantics\SemanticLowering.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Include\dismount\semantics\SemanticLoweredBlock.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Include\dismount\semantics\SemanticLoweringSupport.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Include\dismount\semantics\SemanticOperand.h">

@@ -49,6 +49,8 @@ libdismount_la_SOURCES = Source/dismount/DefaultOpcodeDataFormatter.cpp         
                          Source/dismount/semantics/SemanticLegalizerSubRegisters.cpp \
                          Source/dismount/semantics/SemanticPrinter.cpp          \
                          Source/dismount/semantics/SemanticLowering.cpp         \
+                         Source/dismount/semantics/SemanticLoweredBlock.cpp     \
+                         Source/dismount/semantics/SemanticLoweringSupport.cpp  \
                          Source/dismount/proc/ia32/AMD64Lowering.cpp            \
                          Source/dismount/proc/ia32/AMD64LoweringWide.cpp        \
                          Source/dismount/proc/ia32/AMD64LoweringInteger.cpp     \
@@ -66,6 +68,18 @@ libdismount_la_SOURCES = Source/dismount/DefaultOpcodeDataFormatter.cpp         
                          Source/dismount/proc/ia32/IA32SemanticTableSimd.cpp \
                          Source/dismount/proc/arm/ArmArchitecture.cpp           \
                          Source/dismount/proc/arm/Arm64Architecture.cpp \
+                         Source/dismount/proc/arm/A64Lowering.cpp \
+                         Source/dismount/proc/arm/A64TargetArchitecture.cpp \
+                         Source/dismount/proc/arm/A64LoweringModule.cpp \
+                         Source/dismount/proc/arm/A64LoweringMemory.cpp \
+                         Source/dismount/proc/arm/A64LoweringAlu.cpp \
+                         Source/dismount/proc/arm/A64LoweringInteger.cpp \
+                         Source/dismount/proc/arm/A64LoweringFloat.cpp \
+                         Source/dismount/proc/arm/A64LoweringConvert.cpp \
+                         Source/dismount/proc/arm/A64LoweringFloatRules.cpp \
+                         Source/dismount/proc/arm/A64LoweringWide.cpp \
+                         Source/dismount/proc/arm/A64LoweringVector.cpp \
+                         Source/dismount/proc/arm/A64LoweringAtomic.cpp \
                          Source/dismount/proc/riscv/RiscvArchitecture.cpp \
                          Source/dismount/proc/riscv/RiscvSemantics.cpp \
                          Source/dismount/proc/riscv/RiscvSemanticTable.cpp \

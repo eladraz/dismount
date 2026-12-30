@@ -71,13 +71,17 @@ uint64 rotateRight(uint64 x, uint rot, uint e)
     return ((x >> rot) | (x << (e - rot))) & lowBits(e);
 }
 
-// The element of e bits repeated across size bits
-uint64 replicate(uint64 element, uint e, uint size)
+// The number of zero bits below the lowest one bit of x (x is not zero): a binary search over the halves
+uint countTrailingZeros64(uint64 x)
 {
-    uint64 result = 0;
-    for (uint k = 0; k < size; k += e)
-        result |= element << k;
-    return result;
+    uint count = 0;
+    if ((x & 0xFFFFFFFFu) == 0) { count += 32; x >>= 32; }
+    if ((x & 0xFFFFu) == 0)     { count += 16; x >>= 16; }
+    if ((x & 0xFFu) == 0)       { count += 8;  x >>= 8; }
+    if ((x & 0xFu) == 0)        { count += 4;  x >>= 4; }
+    if ((x & 0x3u) == 0)        { count += 2;  x >>= 2; }
+    if ((x & 0x1u) == 0)        { count += 1; }
+    return count;
 }
 
 // Throw when a shift amount is not below the data size of the width
@@ -276,9 +280,12 @@ bool A64Emitter::logicImm(LogicOp op, Width width, Reg rd, Reg rn, uint64 value)
     return true;
 }
 
-// The bitmask immediate of the Arm ARM (DecodeBitMasks inverted): every element size e (2..datasize) whose
-// element is a run of 1..e-1 ones rotated right by 0..e-1, replicated over the data size. N is set for e = 64,
-// imms holds the run length minus one below the marker bits of the element size, and immr is the rotation
+// The bitmask immediate of the Arm ARM (DecodeBitMasks inverted, DDI 0487, chapter C6): an
+// element of e bits, a single run of ones rotated right by rot, replicated over the data size. The element size e
+// is the smallest power of two over which the value repeats: if a larger size repeats a pattern with two or more
+// runs, that pattern repeats too, so the element at the smallest size decides. The run is found from its start (a
+// one whose lower neighbour is zero, circularly), which also handles a run that wraps around bit 0. N is set for
+// e = 64, imms holds the run length minus one below the marker bits of the element size, and immr is the rotation
 bool A64Emitter::encodeBitmask(uint64 value, Width width, uint32& fields)
 {
     const uint size = dataSize(width);
@@ -286,27 +293,22 @@ bool A64Emitter::encodeBitmask(uint64 value, Width width, uint32& fields)
         return false;
     if (value == 0 || value == lowBits(size))
         return false;
-    uint len = 1;
-    for (uint e = 2; e <= size; e *= 2, len++)
-    {
-        const uint64 element = value & lowBits(e);
-        if (replicate(element, e, size) != value)
-            continue;
-        for (uint run = 1; run < e; run++)
-        {
-            for (uint rot = 0; rot < e; rot++)
-            {
-                if (rotateRight(lowBits(run), rot, e) != element)
-                    continue;
-                const uint32 n = (e == 64) ? 1 : 0;
-                // imms: the bits above the element size marker are ones, the marker bit is zero (see DecodeBitMasks)
-                const uint32 imms = ((0x3Fu << (len + 1)) & 0x3F) | (uint32)(run - 1);
-                fields = (n << 12) | ((uint32)rot << 6) | imms;
-                return true;
-            }
-        }
-    }
-    return false;
+    uint e = 2;
+    while (e < size && ((((value >> e) ^ value) & lowBits(size - e)) != 0))
+        e *= 2;
+    // The element is neither zero nor all ones (value is not, and e is the smallest period), so a start exists
+    const uint64 element = value & lowBits(e);
+    const uint start = countTrailingZeros64(element & ~rotateRight(element, e - 1, e));
+    const uint run = countTrailingZeros64(~rotateRight(element, start, e));
+    const uint rot = (e - start) % e;
+    if (rotateRight(lowBits(run), rot, e) != element)
+        return false;
+    const uint32 n = (e == 64) ? 1 : 0;
+    // imms: the bits above the element size marker are ones, the marker bit is zero (log2 of e, see DecodeBitMasks)
+    const uint len = countTrailingZeros64(e);
+    const uint32 imms = ((0x3Fu << (len + 1)) & 0x3F) | (uint32)(run - 1);
+    fields = (n << 12) | ((uint32)rot << 6) | imms;
+    return true;
 }
 
 // ---- Wide moves ----

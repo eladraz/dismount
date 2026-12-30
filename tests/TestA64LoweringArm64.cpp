@@ -1,0 +1,93 @@
+/*
+ * TestA64LoweringArm64.cpp
+ *
+ * The ARM64 -> ARM64 identity rows through the A64 lowering. The rows and their
+ * row source are the ones of TestSemanticLoweringArm64.cpp (included here with
+ * LOWERING_ROWS_ONLY, so its AMD64 suite does not run twice). Each row is lowered
+ * for the A64 target, and run on two backends, each printing its own line:
+ *   - "arm64 a64 native": the lowered code runs on the host (arm64 Linux and
+ *     Apple). Elsewhere the backend is unavailable and says why;
+ *   - "arm64 a64 lift-back": the words are decoded and lifted by the A64 lifter
+ *     and interpreted (every host). It is never counted as a native run.
+ * A row the A64 lowering refuses is skipped with the refusal text, and the report
+ * counts the skips by reason. The native run must pass kRequireNativeRows rows on
+ * an arm64 host, and the lift-back run must pass as many on every host.
+ *
+ * Author: Elad Raz <e@eladraz.com>
+ */
+#define LOWERING_ROWS_ONLY 1
+#include "TestSemanticLoweringArm64.cpp"
+
+namespace {
+
+// The rows the native run must pass on an arm64 host, and the rows the lift-back run
+// must pass on every host. Each lowering group that covers more rows raises the
+// constant to the new passed count, so a drop of the count fails the test
+const uint kRequireNativeRows = 107;
+
+// The ARM64 rows for the A64 target: the state is x28 and the memory base x27
+// (the lowering contract). A row the lowering refuses is a skip with its reason
+class A64ArmRowSource : public ArmRowSource {
+public:
+    virtual const SemanticRegisterMap& registerMap() const { return m_a64Layout; }
+
+    virtual bool refusalSkip(const loweringdiff::RowDesc& row, const cString& refusal,
+                             cString& reason) const
+    {
+        (void)row;
+        reason = refusal;
+        return true;
+    }
+
+private:
+    loweringdiff::ArmA64StateLayout m_a64Layout;
+};
+
+loweringdiff::SuiteConfig a64ArmSuiteConfig(const char* label)
+{
+    loweringdiff::SuiteConfig config;
+    config.m_tag = "TestA64LoweringArm64";
+    config.m_rowsLabel = label;
+    config.m_unavailableLabel = label;
+    config.m_label = label;
+    config.m_passedLine = "A64 lowering arm64 tests passed";
+    config.m_mnemonics = MNEMONICS;
+    config.m_mnemonicCount = MNEMONIC_COUNT;
+    config.m_countsRoundingRefusals = false;
+    config.m_partialLowering = true;
+    return config;
+}
+
+// Run the rows on one backend. An unavailable backend prints its line and runs
+// nothing. The run asserts that the rows ran and that at least requiredPassed of
+// them passed
+void runOn(loweringdiff::LoweringBackend& backend, const char* label, uint requiredPassed)
+{
+    A64ArmRowSource source;
+    const loweringdiff::SuiteConfig config = a64ArmSuiteConfig(label);
+    loweringdiff::LoweringSuite suite(config, source, backend);
+    if (!suite.available())
+        return;
+    considerAll(suite);
+    suite.report();
+    TESTS_ASSERT(suite.passedRows() >= requiredPassed);
+}
+
+} // namespace
+
+// Instance test object
+class TestObjectTestA64LoweringArm64 : public cTestObject {
+public:
+    virtual void test()
+    {
+        loweringdiff::A64NativeBackend native;
+        runOn(native, "arm64 a64 native", kRequireNativeRows);
+        loweringdiff::A64LiftBackBackend liftBack;
+        runOn(liftBack, "arm64 a64 lift-back", kRequireNativeRows);
+    }
+
+    // Return the name of the module
+    virtual cString getName() { return __FILE__; }
+};
+
+TestObjectTestA64LoweringArm64 g_globalTestA64LoweringArm64;

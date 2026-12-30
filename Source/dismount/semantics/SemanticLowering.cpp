@@ -11,6 +11,7 @@
 #include "xStl/exceptions.h"
 #include "dismount/semantics/SemanticLowering.h"
 #include "dismount/proc/ia32/AMD64Lowering.h"
+#include "dismount/proc/arm/A64Lowering.h"
 
 SemanticLoweringPtr SemanticLoweringFactory::getLowering(
                                 OpcodeSubsystems::DisassemblerType target)
@@ -19,6 +20,8 @@ SemanticLoweringPtr SemanticLoweringFactory::getLowering(
     {
     case OpcodeSubsystems::DISASSEMBLER_AMD_64:
         return SemanticLoweringPtr(new AMD64Lowering());
+    case OpcodeSubsystems::DISASSEMBLER_ARM_64_LE:
+        return SemanticLoweringPtr(new A64Lowering());
     default:
         // No lowering for this processor
         XSTL_THROW(cException,

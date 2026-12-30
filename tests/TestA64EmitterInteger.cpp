@@ -584,10 +584,56 @@ public:
         }
     }
 
+    // Timing guard: 200000 random values that do not encode, through logicImm. The values are drawn and checked
+    // before the clock starts, so only the rejections are timed. The bound is loose: the bit search this guards
+    // against took several microseconds per value, the closed form takes tens of nanoseconds. The bound applies to
+    // optimized builds only, and to the best of three passes
+    void testRejectedTiming()
+    {
+        cArray<uint64> set64;
+        buildBitmaskSet(64, set64);
+        uint64 state = 0x2026122902ULL;
+        cArray<uint64> values;
+        while (values.getSize() < 200000)
+        {
+            const uint64 value = nextRandom(state);
+            if (!isMember(set64, value))
+                values.append(value);
+        }
+        // The best of a few passes: a loaded or unoptimized runner makes a pass slow, never fast
+        a64::A64Emitter emitter;
+        uint rejected = 0;
+        uint64 elapsed = 0;
+        for (uint pass = 0; pass < 3; pass++)
+        {
+            rejected = 0;
+            const uint64 start = cOS::getMonotonicNanoseconds();
+            for (uint i = 0; i < values.getSize(); i++)
+            {
+                if (!emitter.logicImm(a64::LogicOp::AND, a64::Width::X, a64::X0, a64::X1, values[i]))
+                    rejected++;
+            }
+            const uint64 passTime = cOS::getMonotonicNanoseconds() - start;
+            if (pass == 0 || passTime < elapsed)
+                elapsed = passTime;
+        }
+        printf("A64Emitter bitmask rejected: %u values in %u us (%u ns each)\n", (unsigned)rejected,
+               (unsigned)(elapsed / 1000), (unsigned)(elapsed / values.getSize()));
+        TESTS_ASSERT(rejected == values.getSize());
+        TESTS_ASSERT(emitter.getOffset() == 0);
+#ifdef NDEBUG
+        // Only an optimized build is timed: an unoptimized build runs the closed form about ten times slower
+        TESTS_ASSERT(elapsed < 200000000ULL);
+#else
+        printf("A64Emitter bitmask rejected: the timing bound applies to optimized builds only\n");
+#endif
+    }
+
     virtual void test()
     {
         testBitmaskSets();
         testBitmaskRandom();
+        testRejectedTiming();
         testLogicImmReturns();
         testMoveImmediate();
         testNegative();

@@ -73,6 +73,8 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/semantics/SemanticLegalizerSubRegisters.cpp
 	Source/dismount/semantics/SemanticPrinter.cpp
 	Source/dismount/semantics/SemanticLowering.cpp
+	Source/dismount/semantics/SemanticLoweredBlock.cpp
+	Source/dismount/semantics/SemanticLoweringSupport.cpp
 	Source/dismount/proc/ia32/AMD64Lowering.cpp
 	Source/dismount/proc/ia32/AMD64LoweringWide.cpp
 	Source/dismount/proc/ia32/AMD64LoweringInteger.cpp
@@ -91,6 +93,18 @@ list(APPEND DISMOUNT_LIB_FILES
 	# ARM: the architecture descriptions of the semantic layer
 	Source/dismount/proc/arm/ArmArchitecture.cpp
 	Source/dismount/proc/arm/Arm64Architecture.cpp
+	Source/dismount/proc/arm/A64Lowering.cpp
+	Source/dismount/proc/arm/A64TargetArchitecture.cpp
+	Source/dismount/proc/arm/A64LoweringModule.cpp
+	Source/dismount/proc/arm/A64LoweringMemory.cpp
+	Source/dismount/proc/arm/A64LoweringAlu.cpp
+	Source/dismount/proc/arm/A64LoweringInteger.cpp
+	Source/dismount/proc/arm/A64LoweringFloat.cpp
+	Source/dismount/proc/arm/A64LoweringConvert.cpp
+	Source/dismount/proc/arm/A64LoweringFloatRules.cpp
+	Source/dismount/proc/arm/A64LoweringWide.cpp
+	Source/dismount/proc/arm/A64LoweringVector.cpp
+	Source/dismount/proc/arm/A64LoweringAtomic.cpp
 	Source/dismount/proc/arm/ArmSemantics.cpp
 	Source/dismount/proc/arm/ArmSemanticTable.cpp
 	Source/dismount/proc/arm/ArmSemanticLift32.cpp
@@ -274,6 +288,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestRiscvSemanticsVector.cpp
 		tests/TestSemanticPrinter.cpp
 		tests/TestSemanticLowering.cpp
+		tests/TestSemanticLoweringSupport.cpp
 		tests/TestSemanticLegalizerArm64.cpp
 		tests/TestSemanticLegalizerIA32SubRegisters.cpp
 		tests/TestSemanticLoweringFloat.cpp
@@ -283,6 +298,13 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestSemanticLoweringArm64.cpp
 		tests/TestSemanticLoweringRiscv.cpp
 		tests/TestSemanticLoweringGolden.cpp
+		tests/TestA64Lowering.cpp
+		tests/LoweringDifferential.cpp
+		tests/TestA64LoweringCore.cpp
+		tests/TestA64LoweringMemory.cpp
+		tests/TestA64LoweringModule.cpp
+		tests/TestA64LoweringArm64.cpp
+		tests/TestA64LoweringRiscv.cpp
 		tests/TestSemanticFloatRiscv.cpp
 		tests/TestArm64Semantics.cpp
 		tests/TestArm64SemanticsSve.cpp

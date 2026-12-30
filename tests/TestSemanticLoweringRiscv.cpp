@@ -57,17 +57,16 @@
  * The native runs need an executable mapping and an x86-64 Linux host; the
  * other hosts only print that the rows did not run.
  *
+ * The rows, their lift and the guest side of the suite are here; the driver,
+ * the backend and the report are in LoweringDifferential.h/.cpp (shared with the
+ * other lowering suites).
+ *
  * Author: Elad Raz <e@eladraz.com>
  */
-#if defined(__linux__) && defined(__x86_64__)
-#include <sys/mman.h>
-#include <stdint.h>
-#define LOWERING_RISCV_NATIVE 1
-#endif
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <stddef.h>
+#include <stdint.h>
 #include "xStl/types.h"
 #include "xStl/data/string.h"
 #include "xStl/data/smartptr.h"
@@ -89,21 +88,15 @@
 #include "dismount/semantics/SemanticLowering.h"
 #include "dismount/semantics/SemanticLegalizer.h"
 #include "dismount/semantics/SemanticInterpreter.h"
-#include "dismount/assembler/FirstPassBinary.h"
-#include "dismount/assembler/StackInterface.h"
-#include "dismount/assembler/AssemblingFactory.h"
-#include "dismount/assembler/proc/ia32/IA32Assembler.h"
-#include "dismount/proc/ia32/AMD64Architecture.h"
-#include "dismount/proc/ia32/AMD64Lowering.h"
 #include "dismount/proc/riscv/RiscvInstructionSet.h"
 #include "dismount/proc/riscv/RiscvFeatures.h"
 #include "dismount/proc/riscv/RiscvOpcode.h"
 #include "dismount/proc/riscv/RiscvStreamDisassembler.h"
 #include "dismount/proc/riscv/RiscvArchitecture.h"
 #include "dismount/proc/riscv/RiscvSemantics.h"
+#include "LoweringDifferential.h"
 
 using namespace riscvdis;
-
 // The rows: { code bytes (hex, memory order), text, setup, expected }. The
 // expected text is not used: the oracle is the interpreter
 struct RiscvRow {
@@ -113,8 +106,11 @@ struct RiscvRow {
     const char* m_expected;
 };
 #include "riscv/RiscvSemanticRows64.inc"
-
 namespace {
+
+using loweringdiff::CASES_PER_ROW;
+using loweringdiff::STATE_BUFFER_SIZE;
+using loweringdiff::STATE_CLEAR_SIZE;
 
 // The rows of call and tail: two instructions each (auipc and jalr through
 // the same register), which the row table doesn't have as one row
@@ -183,7 +179,6 @@ const RiscvRow ATOMIC_ROWS[] = {
     { "2fb50516afb6c51e", "lr.d.aqrl a0, (a1) ; sc.d.aqrl a3, a2, (a1)", "x11=80102400 x12=5e526f88c3a1d20b x10=dd8fd7d584e129cd x13=2a", "" },
     { "2fb50516afb6c51e2fb7c51e", "lr.d.aqrl a0, (a1) ; sc.d.aqrl a3, a2, (a1) ; sc.d.aqrl a4, a2, (a1)", "x11=80102400 x12=5e526f88c3a1d20b x10=ef7c x13=fffffffffffffffe x14=2a", "" },
 };
-
 // The mnemonics of the test: the 95 of the Lua 5.4.7 RV64GC census (the
 // assembly mnemonics, call and tail included), the 4 mnemonics of
 // a private test program, and the base instructions of pseudo-instructions
@@ -259,7 +254,6 @@ const char* const MNEMONICS[] = {
     "amocas.h.aqrl"
 };
 const uint MNEMONIC_COUNT = sizeof(MNEMONICS) / sizeof(MNEMONICS[0]);
-
 // The module mode runs every row at these bases (the first one is 0, where the
 // module code is the absolute code). They are page aligned
 const uint64 MODULE_BASES[] = { 0, 0x70000000000ULL, 0x7F1234500000ULL };
@@ -297,29 +291,6 @@ const RiscvRow MODULE_ROWS[] = {
     // auipc a0,1; auipc a2,1; srl a1,a2,a0: a pc shifted right by a pc
     { "1715000017160000b355a600", "auipc a0, 0x1 ; auipc a2, 0x1 ; srl a1, a2, a0", "", "" },
 };
-
-// The guest state: the layout of the tests of TestSemanticLowering (x at 0,
-// the program counter at 0x100, the exit reason at 0x110, the temporaries at
-// 0x200, the other registers at 0x1000 + 8 * id)
-class RiscvStateMap : public SemanticRegisterMap {
-public:
-    virtual bool getTargetRegister(uint, uint&) const { return false; }
-    virtual uint getStateOffset(uint guestRegister) const
-    {
-        if ((guestRegister >= RISCV_REG_X0) && (guestRegister <= RISCV_REG_X31))
-            return (guestRegister - RISCV_REG_X0) * 8;
-        return 0x1000 + guestRegister * 8;
-    }
-    virtual uint getStateRegister() const { return ia32dis::AMD64_REG_R15; }
-    virtual uint getTemporaryOffset(uint temporary) const
-    {
-        return 0x200 + temporary * 16;
-    }
-    virtual uint getMemoryBaseRegister() const { return ia32dis::AMD64_REG_R14; }
-    virtual uint getProgramCounterOffset() const { return 0x100; }
-    virtual uint getExitReasonOffset() const { return 0x110; }
-};
-
 // The guest memory window of the rows, and the base the memory rows use
 const uint64 WINDOW_BASE = 0x80100000ULL;
 const uint WINDOW_SIZE = 0x4000;
@@ -327,24 +298,6 @@ const uint64 WINDOW_DEFAULT_BASE = WINDOW_BASE + 0x2000;
 
 // The guest address of the rows
 const uint64 ROW_ADDRESS = 0x80001000ULL;
-
-// The number of cases of a row: the setup (or zeros) and the random inputs
-const uint CASES_PER_ROW = 8;
-
-// The label stubs of the native code store this reason (not an exit reason of
-// the lowering, which are 1-4)
-const uint64 REASON_LABEL = 0x1000ULL;
-
-// The pseudo random numbers of the tests (xorshift64, fixed seed)
-uint64 gRandom = 0x9E3779B97F4A7C15ULL;
-uint64 nextRandom()
-{
-    gRandom ^= gRandom << 13;
-    gRandom ^= gRandom >> 7;
-    gRandom ^= gRandom << 17;
-    return gRandom;
-}
-
 // The values the random inputs take one time in four
 const uint64 EDGE_VALUES[] = {
     0, 1, 2, 3, ~(uint64)0, 0x8000000000000000ULL, 0x7FFFFFFFFFFFFFFFULL,
@@ -356,14 +309,9 @@ const uint64 EDGE_VALUES[] = {
 };
 const uint EDGE_COUNT = sizeof(EDGE_VALUES) / sizeof(EDGE_VALUES[0]);
 
-uint64 randomWord()
-{
-    const uint64 r = nextRandom();
-    if ((r & 3) == 0)
-        return EDGE_VALUES[(r >> 8) % EDGE_COUNT];
-    return nextRandom();
-}
-
+// The pseudo random numbers of the suites of this file (one stream for all
+// of them, in their order)
+loweringdiff::EdgeRandom gRandom(EDGE_VALUES, EDGE_COUNT);
 // The value of a hex digit, or -1
 int hexDigit(char c)
 {
@@ -384,15 +332,6 @@ uint64 parseHex64(const char* text, const char* end)
         value = (value << 4) | (uint64)hexDigit(*p);
     return value;
 }
-
-// The inputs of one case: x1-x31, f0-f31 and the window
-struct CaseState
-{
-    uint64 m_x[32];
-    uint64 m_f[32];
-    uint8 m_window[WINDOW_SIZE];
-};
-
 // The setup of a row, parsed from its text ("x10=ffff mem=80100100:0a0b")
 struct RowSetup
 {
@@ -409,7 +348,6 @@ struct RowSetup
     // The name of a key the parser doesn't know ("" when all are known)
     const char* m_unknown;
 };
-
 // Parse the setup text of a row. Return false on a key the parser doesn't know
 bool parseSetup(const char* text, RowSetup& setup, int rebase, uint64 delta)
 {
@@ -506,7 +444,6 @@ bool parseSetup(const char* text, RowSetup& setup, int rebase, uint64 delta)
     }
     return true;
 }
-
 // The ABI name of a register ("a0", "sp", "fp"...) or its number ("x10"), or -1
 int abiRegister(const char* name, uint length)
 {
@@ -594,7 +531,6 @@ int rowMnemonic(const char* text)
     }
     return -1;
 }
-
 // The exit a row takes at its last instruction
 enum RowExit { EXIT_LABEL, EXIT_INDIRECT_BRANCH, EXIT_INDIRECT_CALL, EXIT_INDIRECT_RETURN };
 
@@ -668,7 +604,6 @@ RowExit lastExit(const RowWords& words)
     }
     return EXIT_LABEL;
 }
-
 // Is the row a memory access: a load or store (4 byte: opcodes 03, 07, 23,
 // 27; 2 byte: the loads and stores of quadrants 0 and 2)
 bool isMemoryRow(const RowWords& words)
@@ -722,803 +657,6 @@ bool hasStaticRounding(const RowWords& words)
     }
     return false;
 }
-
-// Is a 64 bit value a NaN (double precision)
-bool isNaN64(uint64 v)
-{
-    return ((v & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL) &&
-           ((v & 0x000FFFFFFFFFFFFFULL) != 0);
-}
-
-// Is a 64 bit value a single precision NaN in its NaN box (upper word all ones)
-bool isBoxedNaN32(uint64 v)
-{
-    const uint32 low = (uint32)v;
-    return ((v >> 32) == 0xFFFFFFFFULL) &&
-           ((low & 0x7F800000U) == 0x7F800000U) && ((low & 0x7FFFFFU) != 0);
-}
-
-// Two floating point register values agree when they are equal, or both NaNs
-// of the same format (the NaN sign and payload are the documented deviation)
-bool agreeFloat(uint64 actual, uint64 expected)
-{
-    if (actual == expected)
-        return true;
-    return (isNaN64(actual) && isNaN64(expected)) ||
-           (isBoxedNaN32(actual) && isBoxedNaN32(expected));
-}
-
-#ifdef LOWERING_RISCV_NATIVE
-// ----------------------------------------------------------------------
-// The native runs: the state in r15, the guest memory window through the bias
-// in r14, and the exit reason in the state slot of the lowering contract
-// ----------------------------------------------------------------------
-const uint STATE_SIZE = 0x20000;
-const uint STATE_CLEAR = 0x10000;
-
-// The guest state of the native runs (f0 is 8 byte aligned, the map is 8 bytes)
-uint64 gState[STATE_SIZE / 8] __attribute__((aligned(16)));
-uint8 gHostWindow[WINDOW_SIZE] __attribute__((aligned(16)));
-// The module mode: the base slot of the lowered
-// code (buildNative), the module base of the run that the slot holds, and the
-// guest address of the memory window of the run. A label exit of the lowered
-// code stores the offset, which is the interpreter's address minus the base
-uint64* gModuleSlot = NULL;
-uint64 gModuleBase = 0;
-uint64 gWindowBase = WINDOW_BASE;
-bool gModuleMode = false;
-
-// The stack of the first pass binary of the assembler of the tests
-class RiscvLoweringStack : public StackInterface {
-public:
-    RiscvLoweringStack(FirstPassBinaryPtr& binary) :
-        StackInterface(*binary, true, 4) {}
-    virtual uint getStackType() { return 4; }
-    virtual uint getRegisterSize() { return 4; }
-    virtual RegisterAllocationTable& getRegistersTable() { return m_registers; }
-    virtual const RegisterAllocationTable& getRegistersTable() const { return m_registers; }
-    virtual StackLocation replaceRegisterToStackVariable(StackLocation source)
-    {
-        return source;
-    }
-    RegisterAllocationTable m_registers;
-};
-
-// The native function: the state in rdi, the memory bias in rsi
-typedef void (*NativeFunction)(void* state, void* bias);
-
-// The prologue and the epilogue of the native function (the exit label)
-const char* const PROLOGUE =
-    "push rbx\npush rbp\npush r12\npush r13\npush r14\npush r15\n"
-    "mov r15, rdi\nmov r14, rsi\n";
-const char* const EPILOGUE =
-    "pop r15\npop r14\npop r13\npop r12\npop rbp\npop rbx\nret\n";
-
-// Assemble a text into bytes. Return false on an assembler error
-bool assembleBytes(const char* text, cBuffer& code)
-{
-    FirstPassBinaryPtr binary(new FirstPassBinary(
-                            OpcodeSubsystems::DISASSEMBLER_AMD_64, false));
-    binary->createNewBlockWithoutChange(0,
-            StackInterfacePtr(new RiscvLoweringStack(binary)));
-    binary->changeBasicBlock(0);
-    AssemblerInterfacePtr assembler = AssemblingFactory::generateAssembler(
-                            binary, OpcodeSubsystems::DISASSEMBLER_AMD_64);
-    cStringerStreamPtr stream = assembler->getAssembler();
-    *stream << cString(text);
-    IA32AssemblerStream* assembly =
-                dynamic_cast<IA32AssemblerStream*>(stream.getPointer());
-    if (assembly == NULL)
-        return false;
-    XSTL_TRY
-    {
-        assembly->assemble();
-    }
-    XSTL_CATCH(cException&)
-    {
-        return false;
-    }
-    const cBuffer& data = binary->getCurrentBlockData();
-    code = cBuffer(data.getSize());
-    for (uint i = 0; i < data.getSize(); i++)
-        code[i] = data[i];
-    return true;
-}
-
-// Write a 32 bit little endian value at 'offset'
-void patch32(cBuffer& code, uint offset, int32 value)
-{
-    for (uint b = 0; b < 4; b++)
-        code[offset + b] = (uint8)((uint32)value >> (8 * b));
-}
-
-// Lower a legalized block and link it into executable memory: the prologue,
-// the lowered code, a stub for each guest label the block leaves to (the next
-// program counter, the reason REASON_LABEL, then a jump to the epilogue) and
-// the epilogue. Return false when the host won't map executable memory
-bool buildNative(const SemanticBlock& block, const SemanticRegisterMap& registerMap,
-                 NativeFunction& function, void*& memory, uint& memorySize,
-                 bool isModule = false)
-{
-    AMD64Lowering lowering;
-    lowering.setModuleRelative(isModule);
-    AMD64Lowering::LoweredBlock lowered;
-    lowering.lowerBlock(block, registerMap, lowered);
-    // The module base slot: an 8 byte word after the epilogue (the lowered
-    // code refers to it by its symbol)
-    const cSArray<char> baseSymbol = lowering.getModuleBaseSymbol().getASCIIstring();
-
-    cBuffer prologue, epilogue;
-    if (!assembleBytes(PROLOGUE, prologue) || !assembleBytes(EPILOGUE, epilogue))
-        return false;
-
-    // The stubs, one for each guest label the block refers to
-    cList<cString> names;
-    for (cList<AMD64Lowering::LabelDependency>::iterator d =
-            lowered.m_dependencies.begin();
-         d != lowered.m_dependencies.end(); d++)
-    {
-        bool isKnown = (*d).m_name == AMD64Lowering::getExitLabel() ||
-                       (*d).m_name == lowering.getModuleBaseSymbol();
-        for (cList<cString>::iterator n = names.begin(); n != names.end(); n++)
-            isKnown = isKnown || (*n == (*d).m_name);
-        if (!isKnown)
-            names.append((*d).m_name);
-    }
-    const uint codeOffset = prologue.getSize();
-    uint offset = codeOffset + lowered.m_code.getSize();
-    cList<uint> stubOffsets;
-    cList<cBuffer> stubs;
-    for (cList<cString>::iterator n = names.begin(); n != names.end(); n++)
-    {
-        // The name is B_<hex>: the next program counter, then the label reason
-        cSArray<char> label = (*n).getASCIIstring();
-        char text[300];
-        snprintf(text, sizeof(text),
-                 "mov rax, 0x%s\nmov qword [r15+0x100], rax\n"
-                 "mov qword [r15+0x110], 0x%llx\n", label.getBuffer() + 2,
-                 (unsigned long long)REASON_LABEL);
-        cBuffer stub;
-        if (!assembleBytes(text, stub))
-            return false;
-        stubOffsets.append(offset);
-        stubs.append(stub);
-        offset += stub.getSize() + 5;
-    }
-    const uint epilogueOffset = offset;
-    const uint slotOffset = (epilogueOffset + epilogue.getSize() + 7) & ~(uint)7;
-
-    const uint size = slotOffset + 8;
-    cBuffer code(size);
-    for (uint i = 0; i < codeOffset; i++)
-        code[i] = prologue[i];
-    for (uint i = 0; i < lowered.m_code.getSize(); i++)
-        code[codeOffset + i] = lowered.m_code[i];
-    cList<uint>::iterator so = stubOffsets.begin();
-    for (cList<cBuffer>::iterator s = stubs.begin(); s != stubs.end(); s++, so++)
-    {
-        for (uint i = 0; i < (*s).getSize(); i++)
-            code[*so + i] = (*s)[i];
-        // jmp epilogue
-        const uint jump = *so + (*s).getSize();
-        code[jump] = 0xE9;
-        patch32(code, jump + 1, (int32)(epilogueOffset - (jump + 5)));
-    }
-    for (uint i = 0; i < epilogue.getSize(); i++)
-        code[epilogueOffset + i] = epilogue[i];
-
-    // Resolve the references of the lowered code
-    for (cList<AMD64Lowering::LabelDependency>::iterator d =
-            lowered.m_dependencies.begin();
-         d != lowered.m_dependencies.end(); d++)
-    {
-        uint target = epilogueOffset;
-        if ((*d).m_name == lowering.getModuleBaseSymbol())
-            target = slotOffset;
-        else if (!((*d).m_name == AMD64Lowering::getExitLabel()))
-        {
-            target = 0;
-            cList<uint>::iterator so2 = stubOffsets.begin();
-            for (cList<cString>::iterator n = names.begin(); n != names.end();
-                 n++, so2++)
-            {
-                if (*n == (*d).m_name)
-                    target = *so2;
-            }
-        }
-        const uint field = codeOffset + (*d).m_offset;
-        patch32(code, field, (int32)(target - (field + 4)));
-    }
-
-    memory = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC,
-                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (memory == MAP_FAILED)
-    {
-        memory = NULL;
-        return false;
-    }
-    memorySize = size;
-    for (uint i = 0; i < size; i++)
-        ((uint8*)memory)[i] = code[i];
-    gModuleSlot = reinterpret_cast<uint64*>((uint8*)memory + slotOffset);
-    function = reinterpret_cast<NativeFunction>(memory);
-    return true;
-}
-
-// The guest memory of the interpreter: the window only (any other address
-// is a memory fault, which the rows must not reach)
-class WindowMemory : public SemanticMemory {
-public:
-    WindowMemory(const uint8* window) : m_base(gWindowBase)
-    {
-        memcpy(m_bytes, window, WINDOW_SIZE);
-    }
-    virtual bool read(uint64 address, uint8* buffer, uint size)
-    {
-        if (!inWindow(address, size))
-            return false;
-        memcpy(buffer, m_bytes + (address - m_base), size);
-        return true;
-    }
-    virtual bool write(uint64 address, const uint8* buffer, uint size)
-    {
-        if (!inWindow(address, size))
-            return false;
-        memcpy(m_bytes + (address - m_base), buffer, size);
-        return true;
-    }
-    uint8 m_bytes[WINDOW_SIZE];
-private:
-    bool inWindow(uint64 address, uint size) const
-    {
-        return (address >= m_base) &&
-               (address - m_base + size <= WINDOW_SIZE);
-    }
-    // The guest address of the window of the run
-    uint64 m_base;
-};
-
-// The outcome of one row
-enum RowStatus { ROW_PASSED, ROW_FAILED, ROW_SKIPPED };
-
-class TestObjectTestSemanticLoweringRiscv : public cTestObject {
-public:
-    // isModule: the position independent mode (the lifter marks the module
-    // addresses, the lowering uses the base slot), see MODULE_BASES
-    TestObjectTestSemanticLoweringRiscv(bool isModule = false) :
-        m_isModule(isModule), m_run(0), m_failed(0), m_skipped(0)
-    {
-        for (uint i = 0; i < MNEMONIC_COUNT; i++)
-        {
-            m_passed[i] = 0;
-            m_rowSkipped[i] = 0;
-            m_rowRoundSkipped[i] = 0;
-            m_rows[i] = 0;
-        }
-    }
-
-    virtual void test()
-    {
-        m_guest = ArchitectureDescriptionPtr(new RiscvArchitecture(
-                RiscvInstructionSet::RISCV_RV64, 128, false));
-        m_oracleGuest = ArchitectureDescriptionPtr(new RiscvArchitecture(
-                RiscvInstructionSet::RISCV_RV64, 128, false));
-        if (m_isModule)
-            static_cast<RiscvArchitecture*>(m_guest.getPointer())->setModuleRelative(true);
-        m_target = ArchitectureDescriptionFactory::getArchitecture(
-                                    OpcodeSubsystems::DISASSEMBLER_AMD_64);
-
-        // The rows of the table of the mnemonic set
-        // (the table ends with a { NULL, NULL, NULL, NULL } sentinel)
-        static const RiscvRow rows[] = { RISCV64_SEMANTIC_ROWS };
-        for (uint i = 0; (i < sizeof(rows) / sizeof(rows[0])) && (rows[i].m_text != NULL); i++)
-            considerRow(rows[i]);
-        for (uint i = 0; i < sizeof(CALL_ROWS) / sizeof(CALL_ROWS[0]); i++)
-            considerRow(CALL_ROWS[i]);
-        for (uint i = 0; i < sizeof(ATOMIC_ROWS) / sizeof(ATOMIC_ROWS[0]); i++)
-            considerRow(ATOMIC_ROWS[i]);
-        for (uint i = 0; i < sizeof(FUSED_ROWS) / sizeof(FUSED_ROWS[0]); i++)
-            considerRow(FUSED_ROWS[i]);
-        if (m_isModule)
-        {
-            for (uint i = 0; i < sizeof(MODULE_ROWS) / sizeof(MODULE_ROWS[0]); i++)
-                considerModuleRow(MODULE_ROWS[i]);
-        }
-
-        cout << (m_isModule ? "riscv module rows: " : "riscv rows: ") << m_run
-             << " run, " << m_failed << " failed, " << m_skipped << " skipped" << endl;
-        for (uint i = 0; i < MNEMONIC_COUNT; i++)
-        {
-            cout << "riscv coverage: " << MNEMONICS[i] << " " << m_passed[i]
-                 << " passed, " << m_rowSkipped[i] << " skipped";
-            if (m_rowRoundSkipped[i] != 0)
-                cout << " (" << m_rowRoundSkipped[i] << " rounding refused)";
-            cout << endl;
-        }
-        TESTS_ASSERT(m_failed == 0);
-        for (uint i = 0; i < MNEMONIC_COUNT; i++)
-        {
-            if (m_passed[i] == 0)
-                fprintf(stderr, "TestSemanticLoweringRiscv: no passing row of %s\n",
-                        MNEMONICS[i]);
-            TESTS_ASSERT(m_passed[i] != 0);
-        }
-        cout << "Semantic lowering riscv tests passed" << endl;
-    }
-
-    // Return the name of the module
-    virtual cString getName()
-    {
-        return m_isModule ? cString("TestSemanticLoweringRiscv rv64-module") :
-                            cString(__FILE__);
-    }
-
-private:
-    struct RowInfo
-    {
-        const RiscvRow* m_row;
-        uint m_index;
-        // The row with rm = 0 in place of the dynamic rm (7)
-        bool m_rneCopy;
-        // A row of MODULE_ROWS (its window is at the module address)
-        bool m_isModuleRow;
-    };
-
-    // A row of MODULE_ROWS (module mode only)
-    void considerModuleRow(const RiscvRow& row)
-    {
-        const int index = rowMnemonic(row.m_text);
-        if (index < 0)
-            return;
-        RowInfo info;
-        info.m_row = &row;
-        info.m_index = (uint)index;
-        info.m_rneCopy = false;
-        info.m_isModuleRow = true;
-        m_rows[index]++;
-        runRow(info);
-    }
-
-    // A row of the table: when its mnemonic is in the set, run it
-    void considerRow(const RiscvRow& row)
-    {
-        const int index = rowMnemonic(row.m_text);
-        if (index < 0)
-            return;
-        RowInfo info;
-        info.m_row = &row;
-        info.m_index = (uint)index;
-        info.m_rneCopy = false;
-        info.m_isModuleRow = false;
-        m_rows[index]++;
-        runRow(info);
-        // A dynamic rounding row also runs as a copy with its rm field set to
-        // 0 (RNE): the interpreter reads frm = 0 (fcsr is 0), so the copy is
-        // the same instruction with the rounding the lowering implements
-        if (isDynamicRounding(splitWords(row.m_code)))
-        {
-            info.m_rneCopy = true;
-            runRow(info);
-        }
-    }
-
-    // Lift the words of a row at 'address' into the block (the next instruction
-    // after each one). Return NULL, or the reason of the refusal
-    static const char* liftRow(const RowWords& words,
-                               const ArchitectureDescriptionPtr& guest,
-                               uint64 address, SemanticBlock& block)
-    {
-        RiscvSemanticLifter lifter(OpcodeSubsystems::DISASSEMBLER_RISCV_64, guest);
-        uint64 pc = address;
-        for (uint i = 0; i < words.m_count; i++)
-        {
-            RiscvOpcodePtr decoded = RiscvStreamDisassembler::decode(
-                    RiscvInstructionSet::RISCV_RV64, words.m_words[i],
-                    words.m_sizes[i], pc, RiscvFeatureSet::all());
-            if (decoded.getPointer() == NULL)
-                return "the word doesn't decode";
-            OpcodePtr opcode((Opcode*)decoded.getPointer(), SMARTPTR_DESTRUCT_NONE);
-            if (!lifter.lift(opcode, block))
-                return "the word doesn't lift";
-            pc += words.m_sizes[i];
-        }
-        block.setFallThroughAddress(ProcessorAddress(
-                ProcessorAddress::PROCESSOR_64, address + words.m_total));
-        return NULL;
-    }
-
-    // The memory window of a run: the module rows have their window at the
-    // module address of their first auipc plus 0x1000
-    static uint64 windowBase(const RowInfo& info, uint64 moduleBase)
-    {
-        if (!info.m_isModuleRow)
-            return WINDOW_BASE;
-        return ROW_ADDRESS + moduleBase + 0x1000;
-    }
-
-    // Lift, legalize, lower and run one row. Count the outcome
-    void runRow(const RowInfo& info)
-    {
-        const char* skipReason = NULL;
-        RowStatus status = checkRow(info, skipReason);
-        if (status == ROW_SKIPPED)
-        {
-            m_skipped++;
-            m_rowSkipped[info.m_index]++;
-            if (strncmp(skipReason, "static rounding", 15) == 0)
-                m_rowRoundSkipped[info.m_index]++;
-            cout << "riscv skip: " << info.m_row->m_text << ": " << skipReason << endl;
-            return;
-        }
-        m_run++;
-        if (status == ROW_PASSED)
-            m_passed[info.m_index]++;
-        else
-            m_failed++;
-    }
-
-    // The check of a row. A skipped row sets reason
-    RowStatus checkRow(const RowInfo& info, const char*& skipReason)
-    {
-        const RiscvRow& row = *info.m_row;
-        RowWords words = splitWords(row.m_code);
-        if (words.m_count == 0)
-            return reportFailure(row, "the row has no instruction");
-        // A CSR instruction (SYSTEM with funct3 != 0) reads or writes fcsr. The
-        // lowering doesn't maintain fflags (documented, as FPSR on A64)
-        for (uint i = 0; i < words.m_count; i++)
-        {
-            if ((words.m_sizes[i] == 4) && ((words.m_words[i] & 0x7F) == 0x73) &&
-                (((words.m_words[i] >> 12) & 7) != 0))
-            {
-                skipReason = "fflags: a CSR read of fcsr, not maintained by the lowering (documented)";
-                return ROW_SKIPPED;
-            }
-        }
-        if (info.m_rneCopy)
-        {
-            // rm = 7 (dynamic) becomes rm = 0 (RNE) in every FP instruction
-            for (uint i = 0; i < words.m_count; i++)
-            {
-                if ((words.m_sizes[i] == 4) && ((words.m_words[i] & 0x7F) == 0x53) &&
-                    (((words.m_words[i] >> 12) & 7) == 7))
-                    words.m_words[i] &= ~(uint32)(7u << 12);
-            }
-        }
-
-        // The memory rows: the base of the setup is moved into the window
-        // (keeping its low 12 bits), with the memory of the setup, when the
-        // setup's base is outside it. The instruction only uses base + offset
-        RowSetup setup;
-        const bool memoryRow = isMemoryRow(words);
-        int base = memoryRow ? memoryBase(row.m_text) : -1;
-        if (memoryRow && (base < 0))
-            return reportFailure(row, "a memory row without a base register");
-        if (!parseSetup(row.m_setup, setup, -1, 0))
-        {
-            fprintf(stderr, "TestSemanticLoweringRiscv: %s: %s\n", row.m_text,
-                    setup.m_unknown);
-            return ROW_FAILED;
-        }
-        // A base outside the safe range of the window (0x800 bytes from each
-        // end, see below) is moved to the default base, with the memory of
-        // the setup: the access is the same relative to the base
-        if ((base >= 0) && setup.m_hasX[base] &&
-            ((setup.m_x[base] < WINDOW_BASE + 0x800) ||
-             (setup.m_x[base] >= WINDOW_BASE + WINDOW_SIZE - 0x800)))
-        {
-            const uint64 newBase = WINDOW_DEFAULT_BASE + (setup.m_x[base] & 0xFFF);
-            const uint64 delta = newBase - setup.m_x[base];
-            parseSetup(row.m_setup, setup, base, delta);
-        }
-        if (setup.m_cfi && (strstr(row.m_expected, "trap:") != NULL))
-        {
-            skipReason = "a CFI trap row (shadow stack): the test runs the guest without CFI";
-            return ROW_SKIPPED;
-        }
-        // (a CFI row on the non-CFI guest doesn't touch its shadow stack, the
-        // memory outside the window, so that memory is not needed)
-        if (setup.m_memOutside && !setup.m_cfi)
-        {
-            skipReason = "the setup memory is outside the guest memory window";
-            return ROW_SKIPPED;
-        }
-        if ((base >= 0) && setup.m_hasX[base] &&
-            ((setup.m_x[base] < WINDOW_BASE + 0x800) ||
-             (setup.m_x[base] >= WINDOW_BASE + WINDOW_SIZE - 0x800)))
-        {
-            skipReason = "the setup base register is outside the guest memory window";
-            return ROW_SKIPPED;
-        }
-
-        // The lift of the words (at the guest address, the next instruction
-        // after each one), for the lowering (m_guest: the module mode when set)
-        SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-        const char* liftFailure = liftRow(words, m_guest, ROW_ADDRESS, block);
-        if (liftFailure != NULL)
-            return reportFailure(row, liftFailure);
-
-        // The legalized copy, lowered and linked. A static rounding mode the
-        // lowering refuses (the arithmetic and the float to float conversions
-        // implement the nearest even rounding only) is a skip, with the refusal
-        // as its reason; any other refusal is a failure
-        SemanticBlock legalized(block);
-        RiscvStateMap registerMap;
-        NativeFunction function = NULL;
-        void* memory = NULL;
-        uint memorySize = 0;
-        try
-        {
-            SemanticLegalizer legalizer(m_guest, m_target);
-            legalizer.legalize(legalized);
-            if (!buildNative(legalized, registerMap, function, memory, memorySize,
-                             m_isModule))
-            {
-                skipReason = "no executable memory (the host won't map it)";
-                return ROW_SKIPPED;
-            }
-        } catch (cException& exception)
-        {
-            cSArray<char> message = cString(exception.getMessage()).getASCIIstring();
-            if (hasStaticRounding(words) && (strstr(message.getBuffer(), "is implemented") != NULL))
-            {
-                snprintf(m_reason, sizeof(m_reason), "static rounding mode refused by the lowering%s: %s",
-                         info.m_rneCopy ? " (RNE copy of a dyn row)" : "", message.getBuffer());
-                skipReason = m_reason;
-                return ROW_SKIPPED;
-            }
-            return reportFailure(row, message.getBuffer());
-        }
-
-        // The cases: the setup first, then the random inputs. Each base of the
-        // run has its own oracle: the absolute interpretation at the real
-        // address (base + link address), which is the value a run at that base
-        // computes. The native code is the same for every base, and the slot
-        // holds the base
-        const RowExit exit = lastExit(words);
-        bool isPassed = true;
-        const uint baseCount = m_isModule ? (sizeof(MODULE_BASES) / sizeof(MODULE_BASES[0])) : 1;
-        gModuleMode = m_isModule;
-        for (uint b = 0; (b < baseCount) && isPassed; b++)
-        {
-            const uint64 moduleBase = m_isModule ? MODULE_BASES[b] : 0;
-            SemanticBlock oracle(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-            liftFailure = liftRow(words, m_oracleGuest, ROW_ADDRESS + moduleBase, oracle);
-            if (liftFailure != NULL)
-            {
-                reportFailure(row, liftFailure);
-                isPassed = false;
-                break;
-            }
-            gModuleBase = moduleBase;
-            gWindowBase = windowBase(info, moduleBase);
-            for (uint c = 0; (c < CASES_PER_ROW) && isPassed; c++)
-            {
-                CaseState state;
-                makeCase(setup, base, addressMask(row.m_text), c, state);
-                if (!compareCase(row, oracle, function, exit, words.m_total, state))
-                    isPassed = false;
-            }
-        }
-        gModuleBase = 0;
-        gWindowBase = WINDOW_BASE;
-        gModuleMode = false;
-        munmap(memory, memorySize);
-        return isPassed ? ROW_PASSED : ROW_FAILED;
-    }
-
-    RowStatus reportFailure(const RiscvRow& row, const char* message)
-    {
-        fprintf(stderr, "TestSemanticLoweringRiscv: %s: %s\n", row.m_text, message);
-        return ROW_FAILED;
-    }
-
-    // The inputs of one case. Case 0 is the setup (zeros where it has no
-    // value). The others are random; the base register of a memory row is
-    // the window base, and any other register that addresses memory is a
-    // window address (the 'addresses' mask of addressMask())
-    void makeCase(const RowSetup& setup, int base, uint32 addresses, uint c,
-                  CaseState& state)
-    {
-        const bool random = (c != 0);
-        for (uint i = 1; i < 32; i++)
-        {
-            if (!random && setup.m_hasX[i])
-                state.m_x[i] = setup.m_x[i];
-            else if ((int)i == base)
-                state.m_x[i] = WINDOW_DEFAULT_BASE;
-            else if (random && ((addresses >> i) & 1))
-                state.m_x[i] = WINDOW_DEFAULT_BASE + (randomWord() & 0xFF8);
-            else
-                state.m_x[i] = random ? randomWord() : 0;
-        }
-        state.m_x[0] = 0;
-        for (uint i = 0; i < 32; i++)
-        {
-            if (!random && setup.m_hasF[i])
-                state.m_f[i] = setup.m_f[i];
-            else
-                state.m_f[i] = random ? randomWord() : 0;
-        }
-        for (uint i = 0; i < WINDOW_SIZE; i++)
-        {
-            if (random)
-                state.m_window[i] = (uint8)nextRandom();
-            else
-                state.m_window[i] = setup.m_hasMem[i] ? setup.m_mem[i] : 0;
-        }
-    }
-
-    // Run one case in both: the interpreter on the lifted block, the native
-    // code on the lowered one. Compare the outcomes
-    bool compareCase(const RiscvRow& row, const SemanticBlock& block,
-                     NativeFunction function, RowExit exit, uint totalSize,
-                     const CaseState& state)
-    {
-        char message[512];
-        RiscvStateMap registerMap;
-        WindowMemory memory(state.m_window);
-        SemanticInterpreter interpreter(m_guest, memory);
-        for (uint i = 1; i < 32; i++)
-            interpreter.setRegister(RISCV_REG_X0 + i, SemanticValue(state.m_x[i]));
-        for (uint i = 0; i < 32; i++)
-            interpreter.setRegister(RISCV_REG_F0 + i, SemanticValue(state.m_f[i]));
-        interpreter.setRegister(RISCV_REG_FCSR, SemanticValue((uint64)0));
-        const SemanticInterpreter::ExitReason reason = interpreter.run(block);
-
-        // The native state
-        memset(gState, 0, STATE_CLEAR);
-        uint8* bytes = reinterpret_cast<uint8*>(gState);
-        for (uint i = 1; i < 32; i++)
-            memcpy(bytes + registerMap.getStateOffset(RISCV_REG_X0 + i), &state.m_x[i], 8);
-        for (uint i = 0; i < 32; i++)
-            memcpy(bytes + registerMap.getStateOffset(RISCV_REG_F0 + i), &state.m_f[i], 8);
-        memcpy(gHostWindow, state.m_window, WINDOW_SIZE);
-        const void* bias = reinterpret_cast<const void*>(
-                (uintptr_t)gHostWindow - (uintptr_t)gWindowBase);
-        if (gModuleSlot != NULL)
-            *gModuleSlot = gModuleBase;
-        function(gState, const_cast<void*>(bias));
-
-        // The exit of the native run
-        const uint64 exitReason = *(uint64*)(bytes + registerMap.getExitReasonOffset());
-        const uint64 exitPc = *(uint64*)(bytes + registerMap.getProgramCounterOffset());
-        if (!compareExit(row, exit, reason, interpreter, exitReason, exitPc))
-            return false;
-        (void)totalSize;
-
-        // The integer registers
-        for (uint i = 1; i < 32; i++)
-        {
-            const uint64 actual = *(uint64*)(bytes + registerMap.getStateOffset(RISCV_REG_X0 + i));
-            const uint64 expected = interpreter.getRegister(RISCV_REG_X0 + i).getWord(0);
-            if (actual != expected)
-            {
-                snprintf(message, sizeof(message), "x%u differs: native 0x%llx interpreter 0x%llx",
-                         i, (unsigned long long)actual, (unsigned long long)expected);
-                return reportCase(row, message);
-            }
-        }
-
-        // The floating point registers: the NaN class of a result
-        for (uint i = 0; i < 32; i++)
-        {
-            const uint64 actual = *(uint64*)(bytes + registerMap.getStateOffset(RISCV_REG_F0 + i));
-            const uint64 expected = interpreter.getRegister(RISCV_REG_F0 + i).getWord(0);
-            if (!agreeFloat(actual, expected))
-            {
-                snprintf(message, sizeof(message),
-                         "f%u differs: native 0x%016llx interpreter 0x%016llx"
-                         " (inputs x1 0x%llx x2 0x%llx f1 0x%016llx f2 0x%016llx)",
-                         i, (unsigned long long)actual, (unsigned long long)expected,
-                         (unsigned long long)state.m_x[1], (unsigned long long)state.m_x[2],
-                         (unsigned long long)state.m_f[1], (unsigned long long)state.m_f[2]);
-                return reportCase(row, message);
-            }
-        }
-
-        // The memory window
-        if (memcmp(gHostWindow, memory.m_bytes, WINDOW_SIZE) != 0)
-            return reportCase(row, "the memory window differs");
-        return true;
-    }
-
-    // The exits of the two runs. A jump to a label (LABEL) is the label stub's
-    // reason, with the interpreter's next address. An indirect exit is the
-    // lowering's call, return or branch reason, with the interpreter's branch
-    bool compareExit(const RiscvRow& row, RowExit exit,
-                     SemanticInterpreter::ExitReason reason,
-                     const SemanticInterpreter& interpreter, uint64 exitReason,
-                     uint64 exitPc)
-    {
-        const uint64 interpreterNext = interpreter.getNextAddress();
-        // A trap (an OP_TRAP of the lifter: a misaligned atomic or sc.d, for
-        // one): the lowering exits with EXIT_TRAP, the kind and the number in
-        // the reason, and the trapping instruction in the pc
-        if (reason == SemanticInterpreter::EXIT_TRAP)
-        {
-            const uint64 expectedReason = AMD64Lowering::EXIT_TRAP |
-                ((uint64)interpreter.getTrapKind() << AMD64Lowering::EXIT_TRAP_KIND_SHIFT) |
-                (interpreter.getTrapNumber() << AMD64Lowering::EXIT_TRAP_NUMBER_SHIFT);
-            if ((exitReason != expectedReason) || (exitPc != interpreterNext))
-            {
-                fprintf(stderr, "TestSemanticLoweringRiscv: %s: the trap exit (reason %llu, "
-                        "pc 0x%llx) differs from the interpreter (reason %llu, next 0x%llx)\n",
-                        row.m_text, (unsigned long long)exitReason,
-                        (unsigned long long)exitPc, (unsigned long long)expectedReason,
-                        (unsigned long long)interpreterNext);
-                return false;
-            }
-            return true;
-        }
-        if (exit == EXIT_LABEL)
-        {
-            if ((exitReason != REASON_LABEL) ||
-                (((reason != SemanticInterpreter::EXIT_FALL_THROUGH) &&
-                  (reason != SemanticInterpreter::EXIT_BRANCH)) ||
-                 (exitPc + gModuleBase != interpreterNext)))
-            {
-                fprintf(stderr, "TestSemanticLoweringRiscv: %s: the label exit (reason %llu, "
-                        "pc 0x%llx) differs from the interpreter (reason %d, next 0x%llx)\n",
-                        row.m_text, (unsigned long long)exitReason,
-                        (unsigned long long)exitPc, (int)reason,
-                        (unsigned long long)interpreterNext);
-                return false;
-            }
-            return true;
-        }
-        const uint64 expected = (exit == EXIT_INDIRECT_CALL) ? AMD64Lowering::EXIT_CALL :
-            (exit == EXIT_INDIRECT_RETURN) ? AMD64Lowering::EXIT_RETURN :
-            AMD64Lowering::EXIT_BRANCH;
-        // The module mode: an indirect jump whose target is a flagged constant
-        // (an auipc + jalr to the module) is a direct jump to the label of the
-        // target, as the lifter folds it, so the exit is the label stub
-        if (gModuleMode && (exitReason == REASON_LABEL) &&
-            (reason == SemanticInterpreter::EXIT_BRANCH) &&
-            (exitPc + gModuleBase == interpreterNext))
-            return true;
-        if ((exitReason != expected) || (reason != SemanticInterpreter::EXIT_BRANCH) ||
-            (exitPc != interpreterNext))
-        {
-            fprintf(stderr, "TestSemanticLoweringRiscv: %s: the indirect exit (reason %llu, "
-                    "expected %llu, pc 0x%llx) differs from the interpreter (reason %d, "
-                    "next 0x%llx)\n", row.m_text, (unsigned long long)exitReason,
-                    (unsigned long long)expected, (unsigned long long)exitPc, (int)reason,
-                    (unsigned long long)interpreterNext);
-            return false;
-        }
-        return true;
-    }
-
-    // Report a difference of a case
-    bool reportCase(const RiscvRow& row, const char* message)
-    {
-        fprintf(stderr, "TestSemanticLoweringRiscv: %s: %s\n", row.m_text, message);
-        return false;
-    }
-
-    // The guest and the target of the rows. m_guest lifts the rows for the
-    // lowering (the module mode when m_isModule); m_oracleGuest is always the
-    // absolute guest, which the oracle interprets at the real address
-    ArchitectureDescriptionPtr m_guest;
-    ArchitectureDescriptionPtr m_oracleGuest;
-    ArchitectureDescriptionPtr m_target;
-    // The module mode (see the constructor)
-    bool m_isModule;
-    // The rows that ran, failed and were skipped
-    uint m_run;
-    uint m_failed;
-    uint m_skipped;
-    // The rows of each mnemonic, its passing rows, its skipped rows and the
-    // rows skipped for a rounding mode the lowering refuses
-    uint m_rows[MNEMONIC_COUNT];
-    uint m_passed[MNEMONIC_COUNT];
-    uint m_rowSkipped[MNEMONIC_COUNT];
-    uint m_rowRoundSkipped[MNEMONIC_COUNT];
-    // The reason of a skip that is built from a lowering message
-    char m_reason[320];
-};
-
 // ----------------------------------------------------------------------
 // lr / sc as a compare and swap. Sequences of the atomic instructions
 // run through the interpreter (the oracle) and the lowered code, and their
@@ -1544,7 +682,6 @@ const uint RETRY_SUCCESSES = 1000;
 const uint STRESS_INCREMENTS = 100000;
 const uint STRESS_THREADS = 2;
 const uint STRESS_REPEATS = 5;
-
 // The inputs and the outputs of one attempt: the integer registers, the
 // reservation (address, size, loaded value) and the window
 struct AtomicState
@@ -1579,7 +716,6 @@ uint32 encodeStore(bool word, uint rs2, uint rs1)
 {
     return (rs2 << 20) | (rs1 << 15) | ((word ? 2u : 3u) << 12) | 0x23;
 }
-
 // The words of sequence s; the sequences are described in SEQUENCE_NAMES
 uint buildSequence(uint s, uint32* w)
 {
@@ -1655,21 +791,18 @@ uint buildSequence(uint s, uint32* w)
         return 3;
     }
 }
-
 const char* const SEQUENCE_NAMES[] = {
     "lr.w; sc.w", "lr.d; sc.d", "lr.w; sw; sc.w", "lr.d; sd; sc.d",
     "sc.w without lr", "lr.w; sc.w to another address", "lr.w; sc.d",
     "lr.d; sc.w", "lr.w.aq; addi; sc.w.rl", "lr.d.aqrl; sc.d.aqrl",
     "lr.w; sc.w; sc.w", "lr.w; lr.w other; sc.w", "lr.w; sw; sw loaded; sc.w",
     "lr.w; addi; sc.w", "lr.d; addi; sc.d" };
-
 uint64 windowWord(const uint8* window, uint64 address, uint size)
 {
     uint64 value = 0;
     memcpy(&value, window + (address - WINDOW_BASE), size);
     return value;
 }
-
 // The directed inputs: a0 = A, a3 = B, a1 = the sc value, a2 = the other
 // value, the words at A and B, and no reservation
 void setDirected(AtomicState& in)
@@ -1682,26 +815,24 @@ void setDirected(AtomicState& in)
     memcpy(in.m_window + (ATOMIC_A - WINDOW_BASE), &ATOMIC_MEMORY_A, 8);
     memcpy(in.m_window + (ATOMIC_B - WINDOW_BASE), &ATOMIC_MEMORY_B, 8);
 }
-
 // A random case: random registers and memory, the addresses A or B, a random
 // reservation (none, another address or size, or a value that memory may hold)
 void makeRandom(AtomicState& in, uint c)
 {
     for (uint i = 1; i < 32; i++)
-        in.m_x[i] = randomWord();
-    in.m_x[REG_A0] = (randomWord() & 1) ? ATOMIC_A : ATOMIC_B;
-    in.m_x[REG_A3] = (randomWord() & 1) ? ATOMIC_A : ATOMIC_B;
+        in.m_x[i] = gRandom.word();
+    in.m_x[REG_A0] = (gRandom.word() & 1) ? ATOMIC_A : ATOMIC_B;
+    in.m_x[REG_A3] = (gRandom.word() & 1) ? ATOMIC_A : ATOMIC_B;
     if (c & 1)
         in.m_x[REG_A2] = ATOMIC_MEMORY_A;
     for (uint i = 0; i < WINDOW_SIZE; i++)
-        in.m_window[i] = (uint8)randomWord();
-    in.m_reservation[0] = (randomWord() & 1) ? ATOMIC_A : ATOMIC_B;
-    if (randomWord() % 4 == 0)
-        in.m_reservation[0] = randomWord() & 0xFFFF;
-    in.m_reservation[1] = RANDOM_SIZES[randomWord() % 3];
-    in.m_reservation[2] = (randomWord() & 1) ? ATOMIC_MEMORY_A : randomWord();
+        in.m_window[i] = (uint8)gRandom.word();
+    in.m_reservation[0] = (gRandom.word() & 1) ? ATOMIC_A : ATOMIC_B;
+    if (gRandom.word() % 4 == 0)
+        in.m_reservation[0] = gRandom.word() & 0xFFFF;
+    in.m_reservation[1] = RANDOM_SIZES[gRandom.word() % 3];
+    in.m_reservation[2] = (gRandom.word() & 1) ? ATOMIC_MEMORY_A : gRandom.word();
 }
-
 // The results the specification gives for the directed inputs of sequence s
 bool checkDirected(uint s, const AtomicState& out, const char* name)
 {
@@ -1738,36 +869,439 @@ bool checkDirected(uint s, const AtomicState& out, const char* name)
                 (unsigned long long)x[REG_T1]);
     return ok;
 }
+// The variants of a row: the row as it is, the row with rm = 0 in place of the
+// dynamic rm (7), and a row of the module suite's module rows
+const uint VARIANT_NORMAL = 0;
+const uint VARIANT_RNE = 1;
+const uint VARIANT_MODULE = 2;
 
-// The shared counter and the state of each stress thread (the window and the
-// state are the host memory of the lowered code)
-uint64 gStressStates[STRESS_THREADS][STATE_SIZE / 8] __attribute__((aligned(16)));
-uint8 gStressWindow[WINDOW_SIZE] __attribute__((aligned(16)));
 
-struct StressJob
+// The words of a row: the bytes of the row, with rm = 0 for the RNE variant
+RowWords rowWords(const loweringdiff::RowDesc& row)
 {
-    NativeFunction m_function;
-    uint m_index;
-    uint64 m_retries;
+    const RiscvRow& data = *static_cast<const RiscvRow*>(row.m_data);
+    RowWords words = splitWords(data.m_code);
+    if (row.m_variant == VARIANT_RNE)
+    {
+        // rm = 7 (dynamic) becomes rm = 0 (RNE) in every FP instruction
+        for (uint i = 0; i < words.m_count; i++)
+        {
+            if ((words.m_sizes[i] == 4) && ((words.m_words[i] & 0x7F) == 0x53) &&
+                (((words.m_words[i] >> 12) & 7) == 7))
+                words.m_words[i] &= ~(uint32)(7u << 12);
+        }
+    }
+    return words;
+}
+
+// The guest side of the suites: the rows of the RV64GC guest. The module suite
+// lowers module-relative code (its guest is module-relative) and interprets the
+// rows at each module base; the other suite is absolute
+class RiscvRowSource : public loweringdiff::RowSource {
+public:
+    RiscvRowSource(bool isModule) :
+        m_isModule(isModule),
+        m_guest(new RiscvArchitecture(RiscvInstructionSet::RISCV_RV64, 128, false)),
+        m_oracleGuest(new RiscvArchitecture(RiscvInstructionSet::RISCV_RV64, 128, false)),
+        m_base(-1), m_addresses(0)
+    {
+        if (isModule)
+            static_cast<RiscvArchitecture*>(m_guest.getPointer())->setModuleRelative(true);
+    }
+
+    virtual ArchitectureDescriptionPtr guest(bool forLowering) const
+    {
+        return forLowering ? m_guest : m_oracleGuest;
+    }
+    virtual OpcodeSubsystems::DisassemblerType blockArchitecture() const
+    {
+        return OpcodeSubsystems::DISASSEMBLER_RISCV_64;
+    }
+    virtual bool moduleRelative() const { return m_isModule; }
+    virtual uint moduleBaseCount() const
+    {
+        return m_isModule ? (sizeof(MODULE_BASES) / sizeof(MODULE_BASES[0])) : 1;
+    }
+    virtual uint64 moduleBase(uint index) const
+    {
+        return m_isModule ? MODULE_BASES[index] : 0;
+    }
+    virtual uint64 rowAddress() const { return ROW_ADDRESS; }
+    virtual uint windowSize() const { return WINDOW_SIZE; }
+    // The module rows have their window at the module address of their first
+    // auipc plus 0x1000 (see MODULE_ROWS)
+    virtual uint64 windowBase(const loweringdiff::RowDesc& row, uint64 moduleBase) const
+    {
+        if (row.m_variant != VARIANT_MODULE)
+            return WINDOW_BASE;
+        return ROW_ADDRESS + moduleBase + 0x1000;
+    }
+    virtual const SemanticRegisterMap& registerMap() const { return m_layout; }
+    virtual bool interpreterTrapIsExit() const { return true; }
+    virtual bool foldedLabelAllowed() const { return m_isModule; }
+
+    virtual loweringdiff::RunKind expectedExit(const loweringdiff::RowDesc& row) const
+    {
+        switch (lastExit(rowWords(row)))
+        {
+        case EXIT_LABEL: return loweringdiff::RUN_LABEL;
+        case EXIT_INDIRECT_BRANCH: return loweringdiff::RUN_BRANCH;
+        case EXIT_INDIRECT_CALL: return loweringdiff::RUN_CALL;
+        default: return loweringdiff::RUN_RETURN;
+        }
+    }
+
+    // The floating point results compare by their NaN class (no vector results)
+    virtual loweringdiff::NanRule nanRule(const loweringdiff::RowDesc& row) const
+    {
+        (void)row;
+        return loweringdiff::NanRule();
+    }
+
+    // A static rounding mode the lowering refuses is a skip of the row (the
+    // rows of the rounding modes other than RNE, and their RNE copies)
+    virtual bool refusalSkip(const loweringdiff::RowDesc& row, const cString& refusal,
+                             cString& reason) const
+    {
+        cSArray<char> message = refusal.getASCIIstring();
+        if (!hasStaticRounding(rowWords(row)) ||
+            (strstr(message.getBuffer(), "is implemented") == NULL))
+            return false;
+        snprintf(m_reason, sizeof(m_reason), "static rounding mode refused by the lowering%s: %s",
+                 (row.m_variant == VARIANT_RNE) ? " (RNE copy of a dyn row)" : "",
+                 message.getBuffer());
+        reason = m_reason;
+        return true;
+    }
+
+    // The compared registers: x1-x31 and f0-f31
+    virtual void registerChecks(cList<loweringdiff::RegisterCheck>& checks) const
+    {
+        using namespace riscvdis;
+        for (uint i = 1; i < 32; i++)
+            addCheck(checks, RISCV_REG_X0 + i, loweringdiff::CHECK_INTEGER, "x%u", i);
+        for (uint i = 0; i < 32; i++)
+            addCheck(checks, RISCV_REG_F0 + i, loweringdiff::CHECK_FLOAT, "f%u", i);
+    }
+
+    // The checks of a row before its cases: the CSR reads, the memory base and
+    // the setup (the base is moved into the window when the setup's is outside)
+    virtual loweringdiff::RowStatus begin(const loweringdiff::RowDesc& row, cString& reason)
+    {
+        const RiscvRow& data = *static_cast<const RiscvRow*>(row.m_data);
+        const RowWords words = rowWords(row);
+        if (words.m_count == 0)
+        {
+            reason = "the row has no instruction";
+            return loweringdiff::ROW_FAILED;
+        }
+        // A CSR instruction (SYSTEM with funct3 != 0) reads or writes fcsr. The
+        // lowering doesn't maintain fflags (documented, as FPSR on A64)
+        for (uint i = 0; i < words.m_count; i++)
+        {
+            if ((words.m_sizes[i] == 4) && ((words.m_words[i] & 0x7F) == 0x73) &&
+                (((words.m_words[i] >> 12) & 7) != 0))
+            {
+                reason = "fflags: a CSR read of fcsr, not maintained by the lowering (documented)";
+                return loweringdiff::ROW_SKIPPED;
+            }
+        }
+
+        // The memory rows: the base of the setup is moved into the window
+        // (keeping its low 12 bits), with the memory of the setup, when the
+        // setup's base is outside it. The instruction only uses base + offset
+        const bool memoryRow = isMemoryRow(words);
+        const int base = memoryRow ? memoryBase(row.m_text) : -1;
+        if (memoryRow && (base < 0))
+        {
+            reason = "a memory row without a base register";
+            return loweringdiff::ROW_FAILED;
+        }
+        if (!parseSetup(data.m_setup, m_setup, -1, 0))
+        {
+            reason = m_setup.m_unknown;
+            return loweringdiff::ROW_FAILED;
+        }
+        // A base outside the safe range of the window (0x800 bytes from each
+        // end, see below) is moved to the default base, with the memory of
+        // the setup: the access is the same relative to the base
+        if ((base >= 0) && m_setup.m_hasX[base] &&
+            ((m_setup.m_x[base] < WINDOW_BASE + 0x800) ||
+             (m_setup.m_x[base] >= WINDOW_BASE + WINDOW_SIZE - 0x800)))
+        {
+            const uint64 newBase = WINDOW_DEFAULT_BASE + (m_setup.m_x[base] & 0xFFF);
+            const uint64 delta = newBase - m_setup.m_x[base];
+            parseSetup(data.m_setup, m_setup, base, delta);
+        }
+        if (m_setup.m_cfi && (strstr(data.m_expected, "trap:") != NULL))
+        {
+            reason = "a CFI trap row (shadow stack): the test runs the guest without CFI";
+            return loweringdiff::ROW_SKIPPED;
+        }
+        // (a CFI row on the non-CFI guest doesn't touch its shadow stack, the
+        // memory outside the window, so that memory is not needed)
+        if (m_setup.m_memOutside && !m_setup.m_cfi)
+        {
+            reason = "the setup memory is outside the guest memory window";
+            return loweringdiff::ROW_SKIPPED;
+        }
+        if ((base >= 0) && m_setup.m_hasX[base] &&
+            ((m_setup.m_x[base] < WINDOW_BASE + 0x800) ||
+             (m_setup.m_x[base] >= WINDOW_BASE + WINDOW_SIZE - 0x800)))
+        {
+            reason = "the setup base register is outside the guest memory window";
+            return loweringdiff::ROW_SKIPPED;
+        }
+        m_base = base;
+        m_addresses = addressMask(row.m_text);
+        return loweringdiff::ROW_OK;
+    }
+
+    // The words of the row, lifted at the address (the next instruction after each one)
+    virtual bool lift(const loweringdiff::RowDesc& row, const ArchitectureDescriptionPtr& guest,
+                      uint64 address, SemanticBlock& block, cString& failure)
+    {
+        const RowWords words = rowWords(row);
+        RiscvSemanticLifter lifter(OpcodeSubsystems::DISASSEMBLER_RISCV_64, guest);
+        uint64 pc = address;
+        for (uint i = 0; i < words.m_count; i++)
+        {
+            RiscvOpcodePtr decoded = RiscvStreamDisassembler::decode(
+                    RiscvInstructionSet::RISCV_RV64, words.m_words[i],
+                    words.m_sizes[i], pc, RiscvFeatureSet::all());
+            if (decoded.getPointer() == NULL)
+            {
+                failure = "the word doesn't decode";
+                return false;
+            }
+            OpcodePtr opcode((Opcode*)decoded.getPointer(), SMARTPTR_DESTRUCT_NONE);
+            if (!lifter.lift(opcode, block))
+            {
+                failure = "the word doesn't lift";
+                return false;
+            }
+            pc += words.m_sizes[i];
+        }
+        block.setFallThroughAddress(ProcessorAddress(
+                ProcessorAddress::PROCESSOR_64, address + words.m_total));
+        return true;
+    }
+
+    // The inputs of one case. Case 0 is the setup (zeros where it has no
+    // value). The others are random; the base register of a memory row is
+    // the window base, and any other register that addresses memory is a
+    // window address (the 'addresses' mask of addressMask())
+    virtual void makeCase(const loweringdiff::RowDesc& row, uint c,
+                          loweringdiff::CaseInputs& inputs)
+    {
+        using namespace riscvdis;
+        (void)row;
+        const bool random = (c != 0);
+        for (uint i = 1; i < 32; i++)
+        {
+            uint64 x = 0;
+            if (!random && m_setup.m_hasX[i])
+                x = m_setup.m_x[i];
+            else if ((int)i == m_base)
+                x = WINDOW_DEFAULT_BASE;
+            else if (random && ((m_addresses >> i) & 1))
+                x = WINDOW_DEFAULT_BASE + (gRandom.word() & 0xFF8);
+            else
+                x = random ? gRandom.word() : 0;
+            inputs.add(RISCV_REG_X0 + i, x);
+        }
+        for (uint i = 0; i < 32; i++)
+        {
+            uint64 f = 0;
+            if (!random && m_setup.m_hasF[i])
+                f = m_setup.m_f[i];
+            else
+                f = random ? gRandom.word() : 0;
+            inputs.add(RISCV_REG_F0 + i, f);
+        }
+        // fcsr is 0 for every case (see the header)
+        inputs.add(RISCV_REG_FCSR, 0);
+        for (uint i = 0; i < WINDOW_SIZE; i++)
+        {
+            if (random)
+                inputs.m_window[i] = (uint8)gRandom.next();
+            else
+                inputs.m_window[i] = m_setup.m_hasMem[i] ? m_setup.m_mem[i] : 0;
+        }
+    }
+
+private:
+    static void addCheck(cList<loweringdiff::RegisterCheck>& checks, uint guest,
+                         loweringdiff::CheckKind kind, const char* format, uint index)
+    {
+        loweringdiff::RegisterCheck check;
+        check.m_guest = guest;
+        check.m_kind = kind;
+        snprintf(check.m_name, sizeof(check.m_name), format, index);
+        checks.append(check);
+    }
+
+    bool m_isModule;
+    ArchitectureDescriptionPtr m_guest;
+    ArchitectureDescriptionPtr m_oracleGuest;
+    loweringdiff::RiscvStateLayout m_layout;
+    // The setup, the base of the memory row (-1: none) and the registers that
+    // address memory of the row being run (set by begin())
+    RowSetup m_setup;
+    int m_base;
+    uint32 m_addresses;
+    // The text of a skip reason built from a lowering refusal
+    mutable char m_reason[320];
+};
+
+// The rows of the table, each under its mnemonic (rows of a compressed form
+// count under their expansion), and the rows of the dynamic rounding mode also
+// as RNE copies
+void considerRow(loweringdiff::LoweringSuite& suite, const RiscvRow& row)
+{
+    const int index = rowMnemonic(row.m_text);
+    if (index < 0)
+        return;
+    loweringdiff::RowDesc desc;
+    desc.m_text = row.m_text;
+    desc.m_index = (uint)index;
+    desc.m_variant = VARIANT_NORMAL;
+    desc.m_data = &row;
+    suite.runRow(desc);
+    // A dynamic rounding row also runs as a copy with its rm field set to 0
+    // (RNE): the interpreter reads frm = 0 (fcsr is 0), so the copy is the same
+    // instruction with the rounding the lowering implements
+    if (isDynamicRounding(splitWords(row.m_code)))
+    {
+        desc.m_variant = VARIANT_RNE;
+        suite.runRow(desc);
+    }
+}
+
+// A row of MODULE_ROWS (module mode only)
+void considerModuleRow(loweringdiff::LoweringSuite& suite, const RiscvRow& row)
+{
+    const int index = rowMnemonic(row.m_text);
+    if (index < 0)
+        return;
+    loweringdiff::RowDesc desc;
+    desc.m_text = row.m_text;
+    desc.m_index = (uint)index;
+    desc.m_variant = VARIANT_MODULE;
+    desc.m_data = &row;
+    suite.runRow(desc);
+}
+
+loweringdiff::SuiteConfig riscvSuiteConfig(bool isModule)
+{
+    loweringdiff::SuiteConfig config;
+    config.m_tag = "TestSemanticLoweringRiscv";
+    config.m_rowsLabel = isModule ? "riscv module rows" : "riscv rows";
+    config.m_unavailableLabel = "riscv rows";
+    config.m_label = "riscv";
+    config.m_passedLine = "Semantic lowering riscv tests passed";
+    config.m_mnemonics = MNEMONICS;
+    config.m_mnemonicCount = MNEMONIC_COUNT;
+    config.m_countsRoundingRefusals = true;
+    config.m_partialLowering = false;
+    return config;
+}
+
+// The rows of the suite (the base rows, the calls, the atomics, the fused and,
+// for the module suite, the module rows). Shared with TestA64LoweringRiscv.cpp
+void considerAllRiscv(loweringdiff::LoweringSuite& suite, bool isModule)
+{
+    // The rows of the table of the mnemonic set
+    // (the table ends with a { NULL, NULL, NULL, NULL } sentinel)
+    static const RiscvRow rows[] = { RISCV64_SEMANTIC_ROWS };
+    for (uint i = 0; (i < sizeof(rows) / sizeof(rows[0])) && (rows[i].m_text != NULL); i++)
+        considerRow(suite, rows[i]);
+    for (uint i = 0; i < sizeof(CALL_ROWS) / sizeof(CALL_ROWS[0]); i++)
+        considerRow(suite, CALL_ROWS[i]);
+    for (uint i = 0; i < sizeof(ATOMIC_ROWS) / sizeof(ATOMIC_ROWS[0]); i++)
+        considerRow(suite, ATOMIC_ROWS[i]);
+    for (uint i = 0; i < sizeof(FUSED_ROWS) / sizeof(FUSED_ROWS[0]); i++)
+        considerRow(suite, FUSED_ROWS[i]);
+    if (isModule)
+    {
+        for (uint i = 0; i < sizeof(MODULE_ROWS) / sizeof(MODULE_ROWS[0]); i++)
+            considerModuleRow(suite, MODULE_ROWS[i]);
+    }
+}
+
+// ----------------------------------------------------------------------
+// lr / sc as a compare and swap. Sequences of the atomic instructions
+// run through the interpreter (the oracle) and the lowered code, and their
+// outputs are compared. The retry loop does the same for every attempt. The
+// stress runs two host threads on the lowered code only
+// ----------------------------------------------------------------------
+// The state buffers of the atomic runs and of the stress threads (over-allocated:
+// the aligned part is used, the state is 16 byte aligned)
+const uint STRESS_STATE_SIZE = 0x20000;
+uint8 gAtomicRaw[STATE_BUFFER_SIZE + 16];
+uint8 gPrimeRaw[STRESS_STATE_SIZE + 16];
+uint8 gStressRaw[STRESS_THREADS][STRESS_STATE_SIZE + 16];
+uint8 gStressWindow[WINDOW_SIZE];
+
+uint8* aligned16(uint8* raw)
+{
+    return reinterpret_cast<uint8*>((((uintptr_t)raw) + 15) & ~(uintptr_t)15);
+}
+
+
+// The interpreter's guest memory of the atomic runs: a copy of the window
+class AtomicMemory : public SemanticMemory {
+public:
+    AtomicMemory(const uint8* window)
+    {
+        memcpy(m_bytes, window, WINDOW_SIZE);
+    }
+    virtual bool read(uint64 address, uint8* buffer, uint size)
+    {
+        if (!inWindow(address, size))
+            return false;
+        memcpy(buffer, m_bytes + (address - WINDOW_BASE), size);
+        return true;
+    }
+    virtual bool write(uint64 address, const uint8* buffer, uint size)
+    {
+        if (!inWindow(address, size))
+            return false;
+        memcpy(m_bytes + (address - WINDOW_BASE), buffer, size);
+        return true;
+    }
+    uint8 m_bytes[WINDOW_SIZE];
+private:
+    static bool inWindow(uint64 address, uint size)
+    {
+        return (address >= WINDOW_BASE) && (address - WINDOW_BASE + size <= WINDOW_SIZE);
+    }
 };
 
 // The stress thread: STRESS_INCREMENTS increments of the word at A, each one
 // an attempt of the lowered lr / sc block, repeated until its sc succeeds
+struct StressJob
+{
+    loweringdiff::LoweringBackend* m_backend;
+    const SemanticLoweredBlock* m_code;
+    uint m_index;
+    uint64 m_retries;
+};
+
 void* stressRoutine(void* argument)
 {
     StressJob& job = *static_cast<StressJob*>(argument);
-    RiscvStateMap registerMap;
-    uint8* bytes = reinterpret_cast<uint8*>(gStressStates[job.m_index]);
-    memset(bytes, 0, STATE_CLEAR);
-    memcpy(bytes + registerMap.getStateOffset(RISCV_REG_X0 + REG_A0), &ATOMIC_A, 8);
-    const void* bias = reinterpret_cast<const void*>(
-            (uintptr_t)gStressWindow - (uintptr_t)WINDOW_BASE);
-    const uint resultOffset = registerMap.getStateOffset(RISCV_REG_X0 + REG_T1);
+    loweringdiff::RiscvStateLayout layout;
+    uint8* bytes = aligned16(gStressRaw[job.m_index]);
+    memset(bytes, 0, STATE_CLEAR_SIZE);
+    memcpy(bytes + layout.getStateOffset(RISCV_REG_X0 + REG_A0), &ATOMIC_A, 8);
+    const uint resultOffset = layout.getStateOffset(RISCV_REG_X0 + REG_T1);
+    loweringdiff::RowMemory memory(gStressWindow, WINDOW_SIZE, WINDOW_BASE);
     for (uint i = 0; i < STRESS_INCREMENTS; i++)
     {
         for (;;)
         {
-            job.m_function(bytes, const_cast<void*>(bias));
+            job.m_backend->run(*job.m_code, bytes, memory);
             uint64 result;
             memcpy(&result, bytes + resultOffset, 8);
             if (result == 0)
@@ -1780,14 +1314,21 @@ void* stressRoutine(void* argument)
 
 class TestObjectTestSemanticLoweringRiscvAtomics : public cTestObject {
 public:
-    TestObjectTestSemanticLoweringRiscvAtomics() : m_failures(0) {}
+    TestObjectTestSemanticLoweringRiscvAtomics() : m_backend(NULL), m_failures(0) {}
 
     virtual void test()
     {
+        loweringdiff::Amd64NativeBackend backend;
+        cString whyNot;
+        if (!backend.available(whyNot))
+        {
+            cSArray<char> why = whyNot.getASCIIstring();
+            cout << "rv64 atomics: 0 run (" << why.getBuffer() << ")" << endl;
+            return;
+        }
+        m_backend = &backend;
         m_guest = ArchitectureDescriptionPtr(new RiscvArchitecture(
                 RiscvInstructionSet::RISCV_RV64, 128, false));
-        m_target = ArchitectureDescriptionFactory::getArchitecture(
-                                    OpcodeSubsystems::DISASSEMBLER_AMD_64);
         for (uint s = 0; s < SEQUENCE_COUNT; s++)
             runSequence(s);
         runRetryLoop();
@@ -1803,10 +1344,10 @@ public:
     virtual cString getName() { return cString("TestSemanticLoweringRiscv rv64-atomics"); }
 
 private:
-    // Lift the words at ROW_ADDRESS, legalize them and lower them into
-    // executable memory. False when a step refuses
+    // Lift the words at ROW_ADDRESS, legalize them and lower them for the
+    // backend. False when a step refuses
     bool buildBlock(const uint32* words, uint count, SemanticBlock& block,
-                    NativeFunction& function, void*& memory, uint& memorySize)
+                    SemanticLoweredBlock& lowered)
     {
         try
         {
@@ -1827,10 +1368,16 @@ private:
             block.setFallThroughAddress(ProcessorAddress(ProcessorAddress::PROCESSOR_64,
                                                          ROW_ADDRESS + 4 * count));
             SemanticBlock legalized(block);
-            SemanticLegalizer legalizer(m_guest, m_target);
+            SemanticLegalizer legalizer(m_guest, m_backend->target());
             legalizer.legalize(legalized);
-            RiscvStateMap registerMap;
-            return buildNative(legalized, registerMap, function, memory, memorySize);
+            cString refusal;
+            if (!m_backend->lower(legalized, m_layout, lowered, refusal))
+            {
+                cSArray<char> message = refusal.getASCIIstring();
+                fprintf(stderr, "TestSemanticLoweringRiscvAtomics: %s\n", message.getBuffer());
+                return false;
+            }
+            return true;
         } catch (cException& exception)
         {
             cSArray<char> message = cString(exception.getMessage()).getASCIIstring();
@@ -1841,19 +1388,18 @@ private:
 
     // One attempt from 'in': the interpreter, then the lowered code. The
     // outputs are compared (registers, reservation, window); false on a difference
-    bool runAttempt(const SemanticBlock& block, NativeFunction function,
+    bool runAttempt(const SemanticBlock& block, const SemanticLoweredBlock& lowered,
                     const AtomicState& in, AtomicState& interpreted,
                     AtomicState& native, const char* name)
     {
-        RiscvStateMap registerMap;
         const uint reservationOffsets[3] = {
-            registerMap.getStateOffset(RISCV_REG_RESERVATION_ADDRESS),
-            registerMap.getStateOffset(RISCV_REG_RESERVATION_SIZE),
-            registerMap.getStateOffset(RISCV_REG_RESERVATION_VALUE) };
+            m_layout.getStateOffset(RISCV_REG_RESERVATION_ADDRESS),
+            m_layout.getStateOffset(RISCV_REG_RESERVATION_SIZE),
+            m_layout.getStateOffset(RISCV_REG_RESERVATION_VALUE) };
         const uint reservationRegisters[3] = { RISCV_REG_RESERVATION_ADDRESS,
             RISCV_REG_RESERVATION_SIZE, RISCV_REG_RESERVATION_VALUE };
 
-        WindowMemory memory(in.m_window);
+        AtomicMemory memory(in.m_window);
         SemanticInterpreter interpreter(m_guest, memory);
         for (uint i = 1; i < 32; i++)
             interpreter.setRegister(RISCV_REG_X0 + i, SemanticValue(in.m_x[i]));
@@ -1874,22 +1420,28 @@ private:
                 interpreter.getRegister(reservationRegisters[k]).getWord(0);
         memcpy(interpreted.m_window, memory.m_bytes, WINDOW_SIZE);
 
-        // The lowered code: the state in gState, the window through the bias
-        memset(gState, 0, STATE_CLEAR);
-        uint8* bytes = reinterpret_cast<uint8*>(gState);
+        // The lowered code: the state in the state buffer, the window in a copy
+        uint8* bytes = aligned16(gAtomicRaw);
+        memset(bytes, 0, STATE_CLEAR_SIZE);
         for (uint i = 1; i < 32; i++)
-            memcpy(bytes + registerMap.getStateOffset(RISCV_REG_X0 + i), &in.m_x[i], 8);
+            memcpy(bytes + m_layout.getStateOffset(RISCV_REG_X0 + i), &in.m_x[i], 8);
         for (uint k = 0; k < 3; k++)
             memcpy(bytes + reservationOffsets[k], &in.m_reservation[k], 8);
-        memcpy(gHostWindow, in.m_window, WINDOW_SIZE);
-        function(gState, reinterpret_cast<void*>(
-                (uintptr_t)gHostWindow - (uintptr_t)WINDOW_BASE));
+        uint8 window[WINDOW_SIZE];
+        memcpy(window, in.m_window, WINDOW_SIZE);
+        loweringdiff::RowMemory memory2(window, WINDOW_SIZE, WINDOW_BASE);
+        const loweringdiff::RunResult result = m_backend->run(lowered, bytes, memory2);
+        if (!result.m_ran)
+        {
+            fprintf(stderr, "TestSemanticLoweringRiscvAtomics: %s: the code doesn't run\n", name);
+            return false;
+        }
         native.m_x[0] = 0;
         for (uint i = 1; i < 32; i++)
-            native.m_x[i] = *(uint64*)(bytes + registerMap.getStateOffset(RISCV_REG_X0 + i));
+            native.m_x[i] = *(uint64*)(bytes + m_layout.getStateOffset(RISCV_REG_X0 + i));
         for (uint k = 0; k < 3; k++)
             native.m_reservation[k] = *(uint64*)(bytes + reservationOffsets[k]);
-        memcpy(native.m_window, gHostWindow, WINDOW_SIZE);
+        memcpy(native.m_window, window, WINDOW_SIZE);
 
         for (uint i = 1; i < 32; i++)
         {
@@ -1928,10 +1480,8 @@ private:
         uint32 words[SEQUENCE_WORDS];
         const uint count = buildSequence(s, words);
         SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-        NativeFunction function = NULL;
-        void* memory = NULL;
-        uint memorySize = 0;
-        if (!buildBlock(words, count, block, function, memory, memorySize))
+        SemanticLoweredBlock lowered;
+        if (!buildBlock(words, count, block, lowered))
         {
             fprintf(stderr, "TestSemanticLoweringRiscvAtomics: %s: the block is refused\n", name);
             m_failures++;
@@ -1946,7 +1496,7 @@ private:
                 setDirected(in);
             else
                 makeRandom(in, c);
-            if (!runAttempt(block, function, in, interpreted, native, name))
+            if (!runAttempt(block, lowered, in, interpreted, native, name))
             {
                 m_failures++;
                 break;
@@ -1954,7 +1504,6 @@ private:
             if ((c == 0) && !checkDirected(s, interpreted, name))
                 m_failures++;
         }
-        munmap(memory, memorySize);
     }
 
     // The increment of a word by lr.w; addi; sc.w, retried until the sc
@@ -1964,10 +1513,8 @@ private:
         uint32 words[SEQUENCE_WORDS];
         const uint count = buildSequence(INCREMENT_WORD, words);
         SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-        NativeFunction function = NULL;
-        void* memory = NULL;
-        uint memorySize = 0;
-        if (!buildBlock(words, count, block, function, memory, memorySize))
+        SemanticLoweredBlock lowered;
+        if (!buildBlock(words, count, block, lowered))
         {
             m_failures++;
             return;
@@ -1981,7 +1528,7 @@ private:
         uint attempts = 0;
         while (successes < RETRY_SUCCESSES)
         {
-            if (!runAttempt(block, function, in, interpreted, native, "retry loop"))
+            if (!runAttempt(block, lowered, in, interpreted, native, "retry loop"))
             {
                 m_failures++;
                 break;
@@ -2000,7 +1547,6 @@ private:
         }
         cout << "rv64 atomics retry loop: " << successes << " increments in "
              << attempts << " attempts" << endl;
-        munmap(memory, memorySize);
     }
 
     // Two host threads each increment the shared counter STRESS_INCREMENTS
@@ -2010,14 +1556,20 @@ private:
         uint32 words[SEQUENCE_WORDS];
         const uint count = buildSequence(s, words);
         SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-        NativeFunction function = NULL;
-        void* memory = NULL;
-        uint memorySize = 0;
-        if (!buildBlock(words, count, block, function, memory, memorySize))
+        SemanticLoweredBlock lowered;
+        if (!buildBlock(words, count, block, lowered))
         {
             m_failures++;
             return;
         }
+        // The code is linked on this thread before the threads run it
+        uint8 primeWindow[WINDOW_SIZE];
+        memset(primeWindow, 0, WINDOW_SIZE);
+        uint8* prime = aligned16(gPrimeRaw);
+        memset(prime, 0, STATE_CLEAR_SIZE);
+        memcpy(prime + m_layout.getStateOffset(RISCV_REG_X0 + REG_A0), &ATOMIC_A, 8);
+        loweringdiff::RowMemory primeMemory(primeWindow, WINDOW_SIZE, WINDOW_BASE);
+        m_backend->run(lowered, prime, primeMemory);
         const uint64 expected = (uint64)STRESS_THREADS * STRESS_INCREMENTS;
         for (uint r = 0; r < STRESS_REPEATS; r++)
         {
@@ -2026,7 +1578,8 @@ private:
             cThread threads[STRESS_THREADS];
             for (uint i = 0; i < STRESS_THREADS; i++)
             {
-                jobs[i].m_function = function;
+                jobs[i].m_backend = m_backend;
+                jobs[i].m_code = &lowered;
                 jobs[i].m_index = i;
                 jobs[i].m_retries = 0;
                 threads[i].execute(stressRoutine, &jobs[i]);
@@ -2044,48 +1597,50 @@ private:
             if (total != expected)
                 m_failures++;
         }
-        munmap(memory, memorySize);
     }
 
-    // The guest and the target of the attempts
+    // The guest and the backend of the attempts, and the registers of the state
     ArchitectureDescriptionPtr m_guest;
-    ArchitectureDescriptionPtr m_target;
+    loweringdiff::LoweringBackend* m_backend;
+    loweringdiff::RiscvStateLayout m_layout;
     uint m_failures;
 };
 
-#else // !LOWERING_RISCV_NATIVE
-
+// Instance test objects
 class TestObjectTestSemanticLoweringRiscv : public cTestObject {
 public:
+    // isModule: the position independent mode (the lifter marks the module
+    // addresses, the lowering uses the base slot), see MODULE_BASES
     TestObjectTestSemanticLoweringRiscv(bool isModule = false) : m_isModule(isModule) {}
+
     virtual void test()
     {
-        cout << "riscv rows: 0 run, 0 failed, 0 skipped (the native runs need an "
-                "x86-64 Linux host)" << endl;
+        loweringdiff::Amd64NativeBackend backend;
+        RiscvRowSource source(m_isModule);
+        const loweringdiff::SuiteConfig config = riscvSuiteConfig(m_isModule);
+        loweringdiff::LoweringSuite suite(config, source, backend);
+        if (!suite.available())
+            return;
+        considerAllRiscv(suite, m_isModule);
+        suite.report();
     }
+
+    // Return the name of the module
     virtual cString getName()
     {
         return m_isModule ? cString("TestSemanticLoweringRiscv rv64-module") :
                             cString(__FILE__);
     }
+
 private:
     bool m_isModule;
 };
 
-class TestObjectTestSemanticLoweringRiscvAtomics : public cTestObject {
-public:
-    virtual void test()
-    {
-        cout << "rv64 atomics: 0 run (the native runs need an x86-64 Linux host)" << endl;
-    }
-    virtual cString getName() { return cString("TestSemanticLoweringRiscv rv64-atomics"); }
-};
-
-#endif
-
 } // namespace
 
-// Instance test objects
+// The global test objects: not in the A64 suite, which includes this file for its rows
+#ifndef LOWERING_ROWS_ONLY
 TestObjectTestSemanticLoweringRiscv g_globalTestSemanticLoweringRiscv;
 TestObjectTestSemanticLoweringRiscv g_globalTestSemanticLoweringRiscvModule(true);
 TestObjectTestSemanticLoweringRiscvAtomics g_globalTestSemanticLoweringRiscvAtomics;
+#endif // LOWERING_ROWS_ONLY

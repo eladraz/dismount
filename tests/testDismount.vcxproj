@@ -188,6 +188,7 @@
     <ClCompile Include="TestRiscvSemanticsVector.cpp" />
     <ClCompile Include="TestSemanticPrinter.cpp" />
     <ClCompile Include="TestSemanticLowering.cpp" />
+    <ClCompile Include="TestSemanticLoweringSupport.cpp" />
     <ClCompile Include="TestSemanticLegalizerArm64.cpp" />
     <ClCompile Include="TestSemanticLegalizerIA32SubRegisters.cpp" />
     <ClCompile Include="TestSemanticLegalizerIA32Flags.cpp" />
@@ -199,6 +200,13 @@
     <ClCompile Include="TestSemanticLoweringArm64.cpp" />
     <ClCompile Include="TestSemanticLoweringRiscv.cpp" />
     <ClCompile Include="TestSemanticLoweringGolden.cpp" />
+    <ClCompile Include="TestA64Lowering.cpp" />
+    <ClCompile Include="LoweringDifferential.cpp" />
+    <ClCompile Include="TestA64LoweringCore.cpp" />
+    <ClCompile Include="TestA64LoweringMemory.cpp" />
+    <ClCompile Include="TestA64LoweringModule.cpp" />
+    <ClCompile Include="TestA64LoweringArm64.cpp" />
+    <ClCompile Include="TestA64LoweringRiscv.cpp" />
     <ClCompile Include="TestSemanticFloatRiscv.cpp" />
     <ClCompile Include="TestArm64Semantics.cpp" />
     <ClCompile Include="TestArm64SemanticsSve.cpp" />
@@ -211,6 +219,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="arm\A64EmitterVectors.h" />
+    <ClInclude Include="LoweringDifferential.h" />
     <ClInclude Include="$(XSTL_PATH)\tests\tests.h" />
   </ItemGroup>
   <ItemGroup>
