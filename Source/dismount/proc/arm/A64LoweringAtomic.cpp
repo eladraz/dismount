@@ -50,9 +50,18 @@
  *   Operation                          State  Note
  *   ---------------------------------  -----  -------------------------------
  *   OP_ATOMIC_EXCHANGE                 DONE   8, 16, 32, 64 bits
- *   OP_ATOMIC_COMPARE_EXCHANGE         DONE   8, 16, 32, 64 bits
+ *   OP_ATOMIC_COMPARE_EXCHANGE         DONE   8, 16, 32, 64 bits (and 128, see below)
  *   OP_ATOMIC_RMW                      DONE   8, 16, 32, 64 bits; every AMD64 combine
- *   128 bit forms                      TODO   refused, as on AMD64
+ *   OP_ATOMIC_COMPARE_EXCHANGE         DONE   integer of 128 bits (cmpxchg16b): caspal, or the pair loop
+ *   OP_ATOMIC_EXCHANGE, OP_ATOMIC_RMW  refused  128 bits, as on AMD64
+ *
+ * The 128 bit compare-exchange takes its operands from the slots as the vectors
+ * v0 (expected) and v1 (replacement), moved into the pairs x10:x11 and x12:x13,
+ * and the old value is returned in v0. The baseline form is an ldaxp/stlxp loop
+ * (or ldxp/stxp for a relaxed order) in x14:x15 with the status in x9: a mismatch
+ * stores the old pair back and retries, so the monitor always ends in a store.
+ * A SEQUENTIAL baseline loop is followed by DMB ISH, as the 8 to 64 bit loops are.
+ * FEAT_LSE uses caspal (AL for SEQUENTIAL), which needs no barrier.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -123,6 +132,13 @@ bool hasAcquire(a64::Order order)
 bool hasRelease(a64::Order order)
 {
     return (order == a64::Order::RELEASE) || (order == a64::Order::ACQ_REL);
+}
+
+// True for an integer of 128 bits (a scalar, not a vector): the compare-exchange of cmpxchg16b
+bool isInteger128(const SemanticType& type)
+{
+    return (type.getKind() == SemanticType::KIND_INTEGER) && !type.isVector() &&
+           !type.isScalable() && (type.getTotalBits() == 128);
 }
 
 // The load-exclusive of the loops: rt = memory[x16]
@@ -289,6 +305,56 @@ void emitLseRmw(a64::A64Emitter& emitter, SemanticOperation::Operation combine,
     }
 }
 
+// The store-exclusive pair of the loops: status = store-exclusive(memory[x16], rt1:rt2)
+void emitStoreExclusivePair(a64::A64Emitter& emitter, a64::Order order,
+                            a64::Reg status, a64::Reg rt1, a64::Reg rt2)
+{
+    if (hasRelease(order))
+        emitter.stlxp(a64::Width::X, status, rt1, rt2, a64::X16);
+    else
+        emitter.stxp(a64::Width::X, status, rt1, rt2, a64::X16);
+}
+
+// The 128 bit compare-exchange, with x10:x11 the expected value (the low and the
+// high halves), x12:x13 the replacement and x16 the address. FEAT_LSE: caspal,
+// which leaves the old value in x10:x11. Otherwise a load-exclusive pair loop
+// (x14:x15 the old value, x9 the store status): a mismatch stores the old pair
+// back with stlxp and retries until that store succeeds, because ldaxp alone is
+// not single-copy atomic without LSE2. Both forms leave the old value in
+// 'low' and 'high'
+void emitCompareExchange128(a64::A64Emitter& emitter, bool isLse, a64::Order order,
+                            a64::Reg& low, a64::Reg& high)
+{
+    if (isLse)
+    {
+        emitter.casp(a64::Width::X, order, a64::X10, a64::X12, a64::X16);
+        low = a64::X10;
+        high = a64::X11;
+        return;
+    }
+    low = a64::X14;
+    high = a64::X15;
+    const a64::Label loop = emitter.newLabel();
+    const a64::Label mismatch = emitter.newLabel();
+    const a64::Label done = emitter.newLabel();
+    emitter.bind(loop);
+    if (hasAcquire(order))
+        emitter.ldaxp(a64::Width::X, a64::X14, a64::X15, a64::X16);
+    else
+        emitter.ldxp(a64::Width::X, a64::X14, a64::X15, a64::X16);
+    emitter.cmpReg(a64::Width::X, a64::X14, a64::X10);
+    emitter.bcond(a64::Cond::NE, mismatch);
+    emitter.cmpReg(a64::Width::X, a64::X15, a64::X11);
+    emitter.bcond(a64::Cond::NE, mismatch);
+    emitStoreExclusivePair(emitter, order, a64::X9, a64::X12, a64::X13);
+    emitter.cbnz(a64::Width::W, a64::X9, loop);
+    emitter.b(done);
+    emitter.bind(mismatch);
+    emitStoreExclusivePair(emitter, order, a64::X9, a64::X14, a64::X15);
+    emitter.cbnz(a64::Width::W, a64::X9, loop);
+    emitter.bind(done);
+}
+
 } // namespace
 
 namespace a64lowering {
@@ -299,9 +365,10 @@ bool isSupportedAtomic(SemanticOperation::Operation operation,
     switch (operation)
     {
     case SemanticOperation::OP_ATOMIC_EXCHANGE:
-    case SemanticOperation::OP_ATOMIC_COMPARE_EXCHANGE:
     case SemanticOperation::OP_ATOMIC_RMW:
         return atomicBits(type) != 0;
+    case SemanticOperation::OP_ATOMIC_COMPARE_EXCHANGE:
+        return (atomicBits(type) != 0) || isInteger128(type);
     default:
         return false;
     }
@@ -314,6 +381,41 @@ bool BlockLowering::lowerAtomic(const SemanticInstruction& instruction)
     const SemanticOperation::Operation operation = instruction.getOperation();
     if (!a64lowering::isSupportedAtomic(operation, instruction.getType()))
         return false;
+    if (isInteger128(instruction.getType()))
+    {
+        // The 128 bit compare-exchange: the operands are in the vectors v0 (expected)
+        // and v1 (replacement), split into the pairs x10:x11 and x12:x13
+        const uint addressBits = atomicBits(instruction.getSource(0).getType());
+        if (addressBits == 0)
+            fail("the guest address is not an integer of 8 to 64 bits");
+        const SemanticOperand& expected = instruction.getSource(1);
+        const SemanticOperand& replacement = instruction.getSource(2);
+        if (!isInteger128(expected.getType()) || !isInteger128(replacement.getType()))
+            fail("the operands have another width than the result");
+        loadOperand(instruction.getSource(0), 9, addressBits);
+        loadOperandVector(expected, 0);
+        loadOperandVector(replacement, 1);
+        computeGuestBase(16);
+        m_emitter.vUmov(a64::VecArr::D2, a64::X10, 0, 0);
+        m_emitter.vUmov(a64::VecArr::D2, a64::X11, 0, 1);
+        m_emitter.vUmov(a64::VecArr::D2, a64::X12, 1, 0);
+        m_emitter.vUmov(a64::VecArr::D2, a64::X13, 1, 1);
+
+        const bool isLse = m_features.has(ArmFeatures::FEAT_LSE);
+        a64::Reg low = a64::X10;
+        a64::Reg high = a64::X11;
+        emitCompareExchange128(m_emitter, isLse, getOrder(instruction.getMemoryOrder()),
+                               low, high);
+        if (!isLse && (instruction.getMemoryOrder() == SemanticOperation::ORDER_SEQUENTIAL))
+            m_emitter.dmb(a64::Barrier::ISH);
+        if (instruction.getDestination().isValid())
+        {
+            m_emitter.vInsGeneral(a64::VecArr::D2, 0, 0, low);
+            m_emitter.vInsGeneral(a64::VecArr::D2, 0, 1, high);
+            storeDestinationVector(0);
+        }
+        return true;
+    }
     const uint bits = atomicBits(instruction.getType());
     const uint addressBits = atomicBits(instruction.getSource(0).getType());
     if (addressBits == 0)

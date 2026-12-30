@@ -67,6 +67,8 @@
 #include "dismount/semantics/SemanticLoweredBlock.h"
 #include "dismount/semantics/SemanticOperation.h"
 #include "LoweringDifferential.h"
+#include "xStl/os/processorFeatures.h"
+#include "xStl/os/thread.h"
 
 using namespace ia32dis;
 using namespace loweringdiff;
@@ -88,6 +90,30 @@ const CorpusPin kPins[] = {
     { "semantics/corpus/sse_edge.asm", 319, 319 },
     { "semantics/corpus/segments64.asm", 177, 177 },
 };
+
+// The single thread pass: the rows of these corpora are legalized with the single
+// threaded guest option (no TSO fence, relaxed atomics) and must still equal the
+// interpreter. The pins are the default pass's lift-back pins of the same rows
+const CorpusPin kSingleThreadPins[] = {
+    { "semantics/corpus/baseline64.asm", 600, 600 },
+    { "semantics/corpus/flags64.asm", 3948, 3954 },
+};
+
+// The corpus files run with both lowerings of the atomics: the load-exclusive
+// loops (LL/SC) and FEAT_LSE. The pins are the rows of each file
+const CorpusPin kFeaturePins[] = {
+    { "semantics/corpus/cmpxchg16b64.asm", 4, 4 },
+    { "semantics/corpus/fsgs64.asm", 10, 10 },
+};
+
+// The 128 bit counter stress: each thread makes WIDE_INCREMENTS increments of the
+// counter at guest WIDE_COUNTER with the lowered 'lock cmpxchg16b [rdi]'. An
+// attempt stores rdx:rax + 1 in rcx:rbx; a failed attempt leaves the counter in
+// rdx:rax for the next one. The state is 0x8000 bytes (the temporaries are above 0x4000)
+const uint WIDE_THREADS = 2;
+const uint WIDE_INCREMENTS = 100000;
+const uint64 WIDE_COUNTER = 0x100;
+const uint WIDE_STATE_SIZE = 0x8000;
 
 // The cases of a row (the harness's CASES_PER_ROW), the window of the guest
 // memory (the harness's largest window), the guest address of the rows (the
@@ -1409,6 +1435,81 @@ uint32 wordOf(const cBuffer& code, uint index)
 } // namespace
 
 // Instance test object
+// The state buffers of the stress threads, and the counter's window
+uint8 gWideStateRaw[WIDE_THREADS][WIDE_STATE_SIZE + 16];
+uint8 gWideWindowRaw[WINDOW_SIZE + 16];
+uint8 gWidePrimeRaw[WIDE_STATE_SIZE + 16];
+uint8 gWidePrimeWindowRaw[WINDOW_SIZE + 16];
+
+// The 16 byte aligned start of a state buffer
+uint8* alignedState(uint8* raw)
+{
+    return (uint8*)(((size_t)raw + 15) & ~(size_t)15);
+}
+
+// The windows of the 128 bit atomic: the host address of an aligned guest address
+// must be aligned too
+uint8* wideWindow()
+{
+    return alignedState(gWideWindowRaw);
+}
+uint8* widePrimeWindow()
+{
+    return alignedState(gWidePrimeWindowRaw);
+}
+
+// The state of the counter's stress: rdi = the counter, the rest zero
+void setWideState(uint8* bytes)
+{
+    X86A64Layout layout;
+    memset(bytes, 0, WIDE_STATE_SIZE);
+    const uint64 address = WIDE_COUNTER;
+    memcpy(bytes + layout.getStateOffset(AMD64_REG_RDI), &address, 8);
+}
+
+struct WideStressJob {
+    loweringdiff::LoweringBackend* m_backend;
+    const SemanticLoweredBlock* m_code;
+    uint m_index;
+    uint64 m_retries;
+};
+
+// The increments of one thread (each one retried until its compare-exchange succeeds)
+void* wideStressRoutine(void* argument)
+{
+    WideStressJob& job = *static_cast<WideStressJob*>(argument);
+    X86A64Layout layout;
+    uint8* bytes = alignedState(gWideStateRaw[job.m_index]);
+    setWideState(bytes);
+    const uint offsetRax = layout.getStateOffset(AMD64_REG_RAX);
+    const uint offsetRdx = layout.getStateOffset(AMD64_REG_RDX);
+    const uint offsetRbx = layout.getStateOffset(AMD64_REG_RBX);
+    const uint offsetRcx = layout.getStateOffset(AMD64_REG_RCX);
+    loweringdiff::RowMemory memory(wideWindow(), WINDOW_SIZE, 0);
+    for (uint i = 0; i < WIDE_INCREMENTS; i++)
+    {
+        for (;;)
+        {
+            uint64 lo, hi;
+            memcpy(&lo, bytes + offsetRax, 8);
+            memcpy(&hi, bytes + offsetRdx, 8);
+            const uint64 nextLo = lo + 1;
+            const uint64 nextHi = (nextLo == 0) ? hi + 1 : hi;
+            memcpy(bytes + offsetRbx, &nextLo, 8);
+            memcpy(bytes + offsetRcx, &nextHi, 8);
+            job.m_backend->run(*job.m_code, bytes, memory);
+            // Equal: rdx:rax is unchanged (the store happened). Else it holds the counter
+            uint64 newLo, newHi;
+            memcpy(&newLo, bytes + offsetRax, 8);
+            memcpy(&newHi, bytes + offsetRdx, 8);
+            if ((newLo == lo) && (newHi == hi))
+                break;
+            job.m_retries++;
+        }
+    }
+    return NULL;
+}
+
 class TestObjectTestA64LoweringX86 : public cTestObject {
 public:
     // The structural TSO check: the loads of guest memory are followed by a
@@ -1508,9 +1609,150 @@ public:
         cout << "x86-64 x87 refusal: " << ascii.getBuffer() << endl;
     }
 
+    // The counter stress of the lowered 'lock cmpxchg16b [rdi]' on the host threads, with
+    // the features of the lowering (the native backend only; SKIP elsewhere)
+    void runWideStress(bool lse, uint& failures)
+    {
+        const char* label = lse ? "a64 native (LSE)" : "a64 native (LL/SC)";
+        loweringdiff::A64NativeBackend backend;
+        cString whyNot;
+        if (!backend.available(whyNot))
+        {
+            cSArray<char> why = whyNot.getASCIIstring();
+            cout << "x86-64 cmpxchg16b stress " << label << ": " << why.getBuffer() << endl;
+            return;
+        }
+        if (lse && !cProcessorFeatures::isSupported(cProcessorFeatures::ARM64_ATOMICS))
+        {
+            cout << "x86-64 cmpxchg16b stress " << label << ": SKIP: the host has no FEAT_LSE" << endl;
+            return;
+        }
+        ArmFeatureSet features;
+        if (lse)
+            features.add(ArmFeatures::FEAT_LSE);
+        backend.setGuest(OpcodeSubsystems::DISASSEMBLER_AMD_64);
+        backend.setFeatures(features);
+        backend.setModuleRelative(false);
+
+        // The block: the lifted 'lock cmpxchg16b [rdi]', legalized for the target
+        static const uint8 code[] = { 0xF0, 0x48, 0x0F, 0xC7, 0x0F };
+        cBuffer bytes(sizeof(code));
+        for (uint i = 0; i < sizeof(code); i++)
+            bytes[i] = code[i];
+        cMemoryStream stream(bytes);
+        StreamDisassemblerPtr disassembler = StreamDisassemblerFactory::disassemble(
+                OpcodeSubsystems::DISASSEMBLER_AMD_64,
+                BasicInputPtr(&stream, SMARTPTR_DESTRUCT_NONE), true,
+                ProcessorAddress(ProcessorAddress::PROCESSOR_64, ROW_ADDRESS));
+        IA32SemanticLifter lifter(OpcodeSubsystems::DISASSEMBLER_AMD_64,
+                                  IA32SemanticLifter::SEGMENTS_FLAT);
+        SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_AMD_64);
+        TESTS_ASSERT(lifter.lift(disassembler->next(), block));
+        SemanticLegalizer legalizer(lifter.getArchitecture(), backend.target());
+        legalizer.legalize(block);
+        X86A64Layout layout;
+        SemanticLoweredBlock lowered;
+        cString refusal;
+        if (!backend.lower(block, layout, lowered, refusal))
+        {
+            cout << "x86-64 cmpxchg16b stress " << label << ": the lowering refuses: "
+                 << refusal.getASCIIstring().getBuffer() << endl;
+            failures++;
+            return;
+        }
+
+        // The code is run once on this thread first, so it is linked before the threads
+        uint8* prime = alignedState(gWidePrimeRaw);
+        setWideState(prime);
+        memset(widePrimeWindow(), 0, WINDOW_SIZE);
+        loweringdiff::RowMemory primeMemory(widePrimeWindow(), WINDOW_SIZE, 0);
+        backend.run(lowered, prime, primeMemory);
+
+        memset(wideWindow(), 0, WINDOW_SIZE);
+        WideStressJob jobs[WIDE_THREADS];
+        cThread threads[WIDE_THREADS];
+        for (uint i = 0; i < WIDE_THREADS; i++)
+        {
+            jobs[i].m_backend = &backend;
+            jobs[i].m_code = &lowered;
+            jobs[i].m_index = i;
+            jobs[i].m_retries = 0;
+            threads[i].execute(wideStressRoutine, &jobs[i]);
+        }
+        uint64 retries = 0;
+        for (uint i = 0; i < WIDE_THREADS; i++)
+        {
+            threads[i].wait();
+            retries += jobs[i].m_retries;
+        }
+        uint64 low = 0, high = 0;
+        memcpy(&low, wideWindow() + WIDE_COUNTER, 8);
+        memcpy(&high, wideWindow() + WIDE_COUNTER + 8, 8);
+        const uint64 expected = (uint64)WIDE_THREADS * WIDE_INCREMENTS;
+        cout << "x86-64 cmpxchg16b stress " << label << ": " << WIDE_THREADS << " threads, "
+             << WIDE_INCREMENTS << " increments each: counter " << low << " high " << high
+             << ", expected " << expected << ", retries " << retries << endl;
+        if ((low != expected) || (high != 0))
+        {
+            fprintf(stderr, "TestA64LoweringX86: the 128 bit counter is %llu:%llu, not %llu:0\n",
+                    (unsigned long long)high, (unsigned long long)low, (unsigned long long)expected);
+            failures++;
+        }
+    }
+
+    // The corpus files with the features of the lowering: LL/SC, and LSE where the host has it
+    void runFeatureFiles(uint& failures)
+    {
+        for (uint i = 0; i < sizeof(kFeaturePins) / sizeof(kFeaturePins[0]); i++)
+        {
+            const CorpusPin& pin = kFeaturePins[i];
+            const char* file = strrchr(pin.m_file, '/') + 1;
+            cList<X86Row> rows;
+            CorpusCounts counts;
+            bool is64 = true;
+            TESTS_ASSERT(readCorpus(pin.m_file, is64, rows, counts));
+            cout << "x86-64 " << file << " corpus: " << counts.m_lines << " lines, "
+                 << counts.m_rows << " rows, " << counts.m_notAssembled
+                 << " not assembled (not rows)" << endl;
+            for (uint mode = 0; mode < 2; mode++)
+            {
+                const bool lse = (mode == 1);
+                ArmFeatureSet features;
+                if (lse)
+                    features.add(ArmFeatures::FEAT_LSE);
+                const char* native = lse ? "a64 native (LSE)" : "a64 native (LL/SC)";
+                const char* liftBack = lse ? "a64 lift-back (LSE)" : "a64 lift-back (LL/SC)";
+                Totals nativeTotals;
+                Totals liftBackTotals;
+                if (lse && !cProcessorFeatures::isSupported(cProcessorFeatures::ARM64_ATOMICS))
+                {
+                    cout << "x86-64 " << file << " " << native
+                         << ": 0 run, 0 failed, 0 skipped (SKIP: the host has no FEAT_LSE)" << endl;
+                } else
+                {
+                    loweringdiff::A64NativeBackend nativeBackend;
+                    nativeBackend.setFeatures(features);
+                    runFile(file, is64, true, rows, pin.m_requireNative, nativeBackend,
+                            native, nativeTotals);
+                    failures += nativeTotals.m_run - nativeTotals.m_passed;
+                }
+                loweringdiff::A64LiftBackBackend liftBackBackend;
+                liftBackBackend.setFeatures(features);
+                runFile(file, is64, false, rows, pin.m_requireLiftBack, liftBackBackend,
+                        liftBack, liftBackTotals);
+                failures += liftBackTotals.m_run - liftBackTotals.m_passed;
+            }
+        }
+    }
+
     virtual void test()
     {
         checkFences();
+        uint featureFailures = 0;
+        runFeatureFiles(featureFailures);
+        runWideStress(false, featureFailures);
+        runWideStress(true, featureFailures);
+        TESTS_ASSERT(featureFailures == 0);
 
         Totals nativeTotals;
         Totals liftBackTotals;
@@ -1536,6 +1778,21 @@ public:
             loweringdiff::A64LiftBackBackend liftBack;
             runFile(file, is64, false, rows, pin.m_requireLiftBack, liftBack,
                     "a64 lift-back", liftBackTotals);
+        }
+        // The single thread pass (lift-back only: the native backend is not the subject)
+        Totals singleThreadTotals;
+        for (uint i = 0; i < sizeof(kSingleThreadPins) / sizeof(kSingleThreadPins[0]); i++)
+        {
+            const CorpusPin& pin = kSingleThreadPins[i];
+            const char* file = strrchr(pin.m_file, '/') + 1;
+            cList<X86Row> rows;
+            CorpusCounts counts;
+            bool is64 = true;
+            TESTS_ASSERT(readCorpus(pin.m_file, is64, rows, counts));
+            loweringdiff::A64LiftBackBackend liftBack;
+            liftBack.setSingleThreadedGuest(true);
+            runFile(file, is64, false, rows, pin.m_requireLiftBack, liftBack,
+                    "a64 lift-back (single thread)", singleThreadTotals);
         }
         cout << "x86-64 corpus summary: lift-back " << liftBackTotals.m_run << " run, "
              << (liftBackTotals.m_run - liftBackTotals.m_passed) << " failed, "

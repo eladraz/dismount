@@ -635,6 +635,212 @@ public:
         check("iretq zf", get(interpreter, IA32_REG_ZF), 1);
     }
 
+    // Write the 16 bytes lo, hi (little endian) at 'address'
+    static void writePair(TestAmd64Memory& memory, uint64 address,
+                          uint64 lo, uint64 hi)
+    {
+        uint8 buffer[16];
+        for (uint i = 0; i < 8; i++)
+        {
+            buffer[i] = (uint8)(lo >> (8 * i));
+            buffer[8 + i] = (uint8)(hi >> (8 * i));
+        }
+        memory.write(address, buffer, 16);
+    }
+
+    // The qword (little endian) at 'address'
+    static uint64 readQword(const TestAmd64Memory& memory, uint64 address)
+    {
+        uint64 value = 0;
+        for (uint i = 0; i < 8; i++)
+            value |= (uint64)memory.getByte(address + i) << (8 * i);
+        return value;
+    }
+
+    // Decode and lift the instruction 'code' at 'address' into 'block'
+    static void liftInto(const uint8* code, uint size, uint64 address,
+                         const SemanticLifterPtr& lifter, SemanticBlock& block)
+    {
+        cBuffer bytes(size);
+        for (uint i = 0; i < size; i++)
+            bytes[i] = code[i];
+        cMemoryStream stream(bytes);
+        StreamDisassemblerPtr disassembler = StreamDisassemblerFactory::disassemble(
+            OpcodeSubsystems::DISASSEMBLER_AMD_64,
+            BasicInputPtr(&stream, SMARTPTR_DESTRUCT_NONE), true, addr(address));
+        lifter->lift(disassembler->next(), block);
+        block.setFallThroughAddress(addr(address + size));
+    }
+
+    // The IR of cmpxchg16b: the locked form is one 128 bit compare-exchange
+    // (sequentially ordered), the plain form is a 128 bit load and store
+    void testCmpxchg16bIr()
+    {
+        TestAmd64Memory memory;
+        SemanticLifterPtr lifter = SemanticLifterFactory::getLifter(
+                                OpcodeSubsystems::DISASSEMBLER_AMD_64);
+        const uint64 start = memory.m_base + 0x100;
+        const uint8 lockForm[] = { 0xF0, 0x48, 0x0F, 0xC7, 0x0F };
+        const uint8 plainForm[] = { 0x48, 0x0F, 0xC7, 0x0F };
+
+        for (uint form = 0; form < 2; form++)
+        {
+            const bool locked = (form == 0);
+            SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_AMD_64);
+            if (locked)
+                liftInto(lockForm, 5, start, lifter, block);
+            else
+                liftInto(plainForm, 4, start, lifter, block);
+            uint exchanges = 0, loads = 0, stores = 0, faults = 0;
+            const SemanticInstruction* exchange = NULL;
+            const cList<SemanticInstruction>& instructions = block.getInstructions();
+            for (cList<SemanticInstruction>::iterator i = instructions.begin();
+                 i != instructions.end(); i++)
+            {
+                const SemanticOperation::Operation operation = (*i).getOperation();
+                if (operation == Op::OP_ATOMIC_COMPARE_EXCHANGE)
+                {
+                    exchanges++;
+                    exchange = &(*i);
+                }
+                if ((operation == Op::OP_LOAD) && ((*i).getType().getTotalBits() == 128))
+                    loads++;
+                if ((operation == Op::OP_STORE) && ((*i).getSource(1).getType().getTotalBits() == 128))
+                    stores++;
+                if (operation == Op::OP_TRAP)
+                    faults++;
+            }
+            // The misaligned address is #GP: one trap in both forms
+            check(locked ? "lock cmpxchg16b traps" : "cmpxchg16b traps", faults, 1);
+            if (locked)
+            {
+                check("lock cmpxchg16b exchanges", exchanges, 1);
+                check("lock cmpxchg16b loads", loads, 0);
+                check("lock cmpxchg16b stores", stores, 0);
+                TESTS_ASSERT(exchange != NULL);
+                check("lock cmpxchg16b bits", exchange->getType().getTotalBits(), 128);
+                check("lock cmpxchg16b order",
+                      exchange->getMemoryOrder() == Op::ORDER_SEQUENTIAL, 1);
+                check("lock cmpxchg16b operands", exchange->getSource(1).getType().getTotalBits(), 128);
+                check("lock cmpxchg16b replacement", exchange->getSource(2).getType().getTotalBits(), 128);
+            } else
+            {
+                check("cmpxchg16b exchanges", exchanges, 0);
+                check("cmpxchg16b loads", loads, 1);
+                check("cmpxchg16b stores", stores, 1);
+            }
+        }
+    }
+
+    // cmpxchg16b, locked and plain: equal and not equal, and a misaligned address
+    void testCmpxchg16bRun()
+    {
+        TestAmd64Memory memory;
+        SemanticInterpreter interpreter(getArchitecture(), memory);
+        SemanticLifterPtr lifter = SemanticLifterFactory::getLifter(
+                                OpcodeSubsystems::DISASSEMBLER_AMD_64);
+        const uint64 start = memory.m_base + 0x100;
+        const uint64 target = memory.m_base + 0x200;
+        const uint8 lockForm[] = { 0xF0, 0x48, 0x0F, 0xC7, 0x0F };
+        const uint8 plainForm[] = { 0x48, 0x0F, 0xC7, 0x0F };
+
+        for (uint form = 0; form < 2; form++)
+        {
+            const bool locked = (form == 0);
+            const uint8* code = locked ? lockForm : plainForm;
+            const uint size = locked ? 5 : 4;
+            // Equal: memory = rdx:rax, so rcx:rbx is stored and ZF is set
+            writePair(memory, target, 0x2222, 0x1111);
+            interpreter.setRegister(AMD64_REG_RDI, SemanticValue(target));
+            interpreter.setRegister(AMD64_REG_RAX, SemanticValue(0x2222));
+            interpreter.setRegister(AMD64_REG_RDX, SemanticValue(0x1111));
+            interpreter.setRegister(AMD64_REG_RBX, SemanticValue(0x4444));
+            interpreter.setRegister(AMD64_REG_RCX, SemanticValue(0x3333));
+            interpreter.setRegister(IA32_REG_ZF, SemanticValue(0));
+            check(locked ? "lock equal exit" : "equal exit",
+                  liftAndRun(code, size, start, interpreter, lifter),
+                  SemanticInterpreter::EXIT_FALL_THROUGH);
+            check(locked ? "lock equal low" : "equal low",
+                  readQword(memory, target), 0x4444);
+            check(locked ? "lock equal high" : "equal high",
+                  readQword(memory, target + 8), 0x3333);
+            check(locked ? "lock equal rax" : "equal rax", get(interpreter, AMD64_REG_RAX), 0x2222);
+            check(locked ? "lock equal rdx" : "equal rdx", get(interpreter, AMD64_REG_RDX), 0x1111);
+            check(locked ? "lock equal zf" : "equal zf", get(interpreter, IA32_REG_ZF), 1);
+
+            // Not equal: rdx:rax receives the memory, and memory is kept
+            writePair(memory, target, 0x6, 0x5);
+            interpreter.setRegister(AMD64_REG_RAX, SemanticValue(0x1));
+            interpreter.setRegister(AMD64_REG_RDX, SemanticValue(0x2));
+            interpreter.setRegister(IA32_REG_ZF, SemanticValue(1));
+            check(locked ? "lock differ exit" : "differ exit",
+                  liftAndRun(code, size, start, interpreter, lifter),
+                  SemanticInterpreter::EXIT_FALL_THROUGH);
+            check(locked ? "lock differ low" : "differ low",
+                  readQword(memory, target), 0x6);
+            check(locked ? "lock differ high" : "differ high",
+                  readQword(memory, target + 8), 0x5);
+            check(locked ? "lock differ rax" : "differ rax", get(interpreter, AMD64_REG_RAX), 0x6);
+            check(locked ? "lock differ rdx" : "differ rdx", get(interpreter, AMD64_REG_RDX), 0x5);
+            check(locked ? "lock differ zf" : "differ zf", get(interpreter, IA32_REG_ZF), 0);
+
+            // A misaligned address is #GP, and nothing is written
+            interpreter.setRegister(AMD64_REG_RDI, SemanticValue(target + 8));
+            check(locked ? "lock misaligned exit" : "misaligned exit",
+                  liftAndRun(code, size, start, interpreter, lifter),
+                  SemanticInterpreter::EXIT_TRAP);
+            check(locked ? "lock misaligned vector" : "misaligned vector",
+                  interpreter.getTrapNumber(), 13);
+            check(locked ? "lock misaligned low" : "misaligned low",
+                  readQword(memory, target + 8), 0x5);
+            interpreter.setRegister(AMD64_REG_RDI, SemanticValue(target));
+        }
+    }
+
+    // rdfsbase, rdgsbase, wrfsbase and wrgsbase move the register and the base
+    void testFsGsBase()
+    {
+        TestAmd64Memory memory;
+        SemanticInterpreter interpreter(getArchitecture(), memory);
+        SemanticLifterPtr lifter = SemanticLifterFactory::getLifter(
+                                OpcodeSubsystems::DISASSEMBLER_AMD_64);
+        const uint64 start = memory.m_base + 0x100;
+        // rdfsbase rax
+        const uint8 rdfs[] = { 0xF3, 0x48, 0x0F, 0xAE, 0xC0 };
+        // rdgsbase rcx
+        const uint8 rdgs[] = { 0xF3, 0x48, 0x0F, 0xAE, 0xC9 };
+        // wrfsbase rdx
+        const uint8 wrfs[] = { 0xF3, 0x48, 0x0F, 0xAE, 0xD2 };
+        // wrgsbase r15
+        const uint8 wrgs[] = { 0xF3, 0x49, 0x0F, 0xAE, 0xDF };
+        // rdfsbase ecx (no REX.W): the low half, zero extended
+        const uint8 rdfs32[] = { 0xF3, 0x0F, 0xAE, 0xC1 };
+
+        interpreter.setRegister(IA32_REG_FS_BASE, SemanticValue(0x0123456789ABCDEFULL));
+        check("rdfsbase exit", liftAndRun(rdfs, 5, start, interpreter, lifter),
+              SemanticInterpreter::EXIT_FALL_THROUGH);
+        check("rdfsbase rax", get(interpreter, AMD64_REG_RAX), 0x0123456789ABCDEFULL);
+        check("rdfsbase base kept", get(interpreter, IA32_REG_FS_BASE), 0x0123456789ABCDEFULL);
+
+        interpreter.setRegister(IA32_REG_GS_BASE, SemanticValue(0x1111222233334444ULL));
+        liftAndRun(rdgs, 5, start, interpreter, lifter);
+        check("rdgsbase rcx", get(interpreter, AMD64_REG_RCX), 0x1111222233334444ULL);
+
+        interpreter.setRegister(AMD64_REG_RDX, SemanticValue(0x5555666677778888ULL));
+        liftAndRun(wrfs, 5, start, interpreter, lifter);
+        check("wrfsbase", get(interpreter, IA32_REG_FS_BASE), 0x5555666677778888ULL);
+        check("wrfsbase keeps rdx", get(interpreter, AMD64_REG_RDX), 0x5555666677778888ULL);
+
+        interpreter.setRegister(AMD64_REG_R15, SemanticValue(0x9999AAAABBBBCCCCULL));
+        liftAndRun(wrgs, 5, start, interpreter, lifter);
+        check("wrgsbase", get(interpreter, IA32_REG_GS_BASE), 0x9999AAAABBBBCCCCULL);
+
+        // The 32 bit form writes the low half of the base and clears the rest
+        interpreter.setRegister(AMD64_REG_RCX, SemanticValue(0xFFFFFFFFFFFFFFFFULL));
+        liftAndRun(rdfs32, 4, start, interpreter, lifter);
+        check("rdfsbase ecx", get(interpreter, AMD64_REG_RCX), 0x77778888ULL);
+    }
+
     virtual void test()
     {
         testArchitecture();
@@ -642,6 +848,9 @@ public:
         testRunBlocks();
         testLifter();
         testSegments();
+        testCmpxchg16bIr();
+        testCmpxchg16bRun();
+        testFsGsBase();
         cout << "AMD64 semantics tests passed" << endl;
     }
 

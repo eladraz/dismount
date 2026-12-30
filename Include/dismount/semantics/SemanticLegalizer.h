@@ -59,7 +59,9 @@
  *   Memory   The guest memory model is kept on the target: an IA-32 (total
  *            store order) guest on a weak ARM target gets the OP_FENCE
  *            instructions that TSO implies: a fence after each load and before
- *            each store, and the atomic operations ordered sequentially.
+ *            each store, and the atomic operations ordered sequentially. The
+ *            single threaded guest option (setSingleThreadedGuest) drops those
+ *            ordering fences and makes the atomic operations relaxed.
  *
  * NOTE: This class is not thread-safe
  */
@@ -190,6 +192,25 @@ public:
     void setPreciseFlagsAtFaults(bool precise);
 
     /*
+     * The single threaded guest option (default false). The guest is known to run on one
+     * thread: no other thread observes its memory accesses. Then the memory rule adds no
+     * ordering fences for a total store order guest on a weak target: no fence follows a
+     * load and none precedes a store. The atomic operations stay atomic (a locked
+     * instruction is indivisible with respect to the signals and the interrupts of the same
+     * thread); only their ordering is dropped, so they are ORDER_RELAXED instead of
+     * ORDER_SEQUENTIAL and get no full fence before them. The explicit fences of the guest
+     * (OP_FENCE, from its own fence instructions) are kept as the guest wrote them. The
+     * option changes nothing else: a weak guest keeps its own orders, and the output of a
+     * block without a total store order guest is the same with or without it.
+     *
+     * A guest that later starts a second thread (clone with CLONE_VM) must have its
+     * translations discarded and re-legalized without the option: the blocks legalized with
+     * it are not ordered against the other threads.
+     */
+    void setSingleThreadedGuest(bool singleThreaded);
+    bool isSingleThreadedGuest() const;
+
+    /*
      * The widening rule alone, exposed for the differential tests of the rule
      * (tests/TestSemanticLegalizerWiden.cpp). Rewrite a block in place: every
      * value of an odd integer width N (2 to 63 bits, not 8, 16 or 32) is held
@@ -244,6 +265,8 @@ private:
     ArchitectureDescriptionPtr m_target;
     // The flags are exact at a memory access or a fault (see setPreciseFlagsAtFaults)
     bool m_preciseFlagsAtFaults;
+    // The guest runs on one thread (see setSingleThreadedGuest)
+    bool m_singleThreadedGuest;
 };
 
 #endif // __TBA_DISMOUNT_SEMANTICS_SEMANTICLEGALIZER_H

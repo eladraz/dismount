@@ -498,6 +498,63 @@ SemanticBlock atomicBlock(AtomicKind kind, SemanticOperation::Operation combine,
     return block;
 }
 
+// The 128 bit compare-exchange of the block (the address at 0x300, the expected value at
+// 0x310, the replacement at 0x320, the result at 0x330)
+SemanticBlock atomicBlock128(SemanticOperation::MemoryOrder order)
+{
+    SemanticBlock block = newBlock();
+    const SemanticType wide = SemanticType::integer(128);
+    const SemanticOperand address = block.newTemporary(SemanticType::integer(64));
+    const SemanticOperand expected = block.newTemporary(wide);
+    const SemanticOperand replacement = block.newTemporary(wide);
+    const SemanticOperand result = block.newTemporary(wide);
+    SemanticInstruction instruction(SemanticOperation::OP_ATOMIC_COMPARE_EXCHANGE, wide,
+                                    result, address, expected, replacement);
+    instruction.setMemoryOrder(order);
+    block.append(instruction);
+    return block;
+}
+
+// The expected lines of the 128 bit compare-exchange. FEAT_LSE: caspal (the pairs x10:x11
+// and x12:x13). The loop: the old pair in x14:x15, the mismatch branch to the store back of
+// the old pair (word 16), the success branch past it to the end (word 18, where a
+// SEQUENTIAL order has its barrier); the old value then goes to v0 and the result slot
+void expectCompareExchange128(Lines& lines, SemanticOperation::MemoryOrder order, bool lse)
+{
+    lines.add("ldr x9, [x28, #0x300]");
+    lines.add("ldr q0, [x28, #0x310]");
+    lines.add("ldr q1, [x28, #0x320]");
+    lines.add("add x16, x27, x9");
+    lines.add("umov x10, v0.d[0]");
+    lines.add("umov x11, v0.d[1]");
+    lines.add("umov x12, v1.d[0]");
+    lines.add("umov x13, v1.d[1]");
+    if (lse)
+    {
+        lines.add("casp%s x10, x11, x12, x13, [x16]", lseOrder(order));
+        lines.add("ins v0.d[0], x10");
+        lines.add("ins v0.d[1], x11");
+    } else
+    {
+        const char* store = storesRelease(order) ? "stlxp" : "stxp";
+        lines.add("%s x14, x15, [x16]", loadsAcquire(order) ? "ldaxp" : "ldxp");
+        lines.add("cmp x14, x10");
+        lines.add("b.ne 0x40");
+        lines.add("cmp x15, x11");
+        lines.add("b.ne 0x40");
+        lines.add("%s w9, x12, x13, [x16]", store);
+        lines.add("cbnz w9, 0x20");
+        lines.add("b 0x48");
+        lines.add("%s w9, x14, x15, [x16]", store);
+        lines.add("cbnz w9, 0x20");
+        if (order == SemanticOperation::ORDER_SEQUENTIAL)
+            lines.add("dmb ish");
+        lines.add("ins v0.d[0], x14");
+        lines.add("ins v0.d[1], x15");
+    }
+    lines.add("str q0, [x28, #0x330]");
+}
+
 // The number of the words of a lowered block whose disassembly starts with the text:
 // the exact mnemonic, or (prefix) a prefix of the mnemonic. The last word is the
 // fall-through jump and is not counted
@@ -726,6 +783,8 @@ public:
         const uint TYPES = sizeof(types) / sizeof(types[0]);
         // The types lowered: 8, 16, 32 and 64 bits
         const bool expectedTypes[TYPES] = { 0, 1, 1, 1, 1, 0, 0, 0 };
+        // The 128 bit compare-exchange (cmpxchg16b) is the one 128 bit integer lowered
+        const uint wideType = 5;
         const SemanticOperation::Operation operations[] = {
             SemanticOperation::OP_ATOMIC_EXCHANGE,
             SemanticOperation::OP_ATOMIC_COMPARE_EXCHANGE,
@@ -739,12 +798,13 @@ public:
         {
             for (uint t = 0; t < TYPES; t++)
             {
-                const bool expected = expectedTypes[t];
+                const bool expected = expectedTypes[t] ||
+                    ((o == 1) && (t == wideType));
                 TESTS_ASSERT(target->isSupported(operations[o], types[t]) == expected);
                 supported += expected ? 1 : 0;
             }
         }
-        TESTS_ASSERT(supported == 3 * 4);
+        TESTS_ASSERT(supported == 3 * 4 + 1);
     }
 
     // Every width, order, combine operation and form, against the expected lines
@@ -940,6 +1000,22 @@ public:
         }
     }
 
+    // The 128 bit compare-exchange (cmpxchg16b): the exact words of both forms and every order
+    void testWide128()
+    {
+        for (uint form = 0; form < 2; form++)
+        {
+            const bool lse = (form == 1);
+            const ArmFeatureSet features = lse ? lseFeatures() : loopFeatures();
+            for (uint o = 0; o < ORDERS; o++)
+            {
+                Lines lines;
+                expectCompareExchange128(lines, kOrders[o], lse);
+                checkLines(atomicBlock128(kOrders[o]), features, lines);
+            }
+        }
+    }
+
     // The register scan of the group's words: a store exclusive status and an LSE operand
     // are checked on their own
     void testRegisterScan()
@@ -968,6 +1044,7 @@ public:
         testConstantOperand();
         testDefaultFeatures();
         testRefusals();
+        testWide128();
         testRegisterScan();
         testSequentialLoads();
         testOpcodes();

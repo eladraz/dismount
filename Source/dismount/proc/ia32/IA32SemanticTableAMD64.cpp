@@ -151,7 +151,13 @@ void liftCmpxchg16b(Context& c)
         compare(c, Op::COND_EQUAL, low, snapshotRegister(c, AMD64_REG_RAX)),
         compare(c, Op::COND_EQUAL, high, snapshotRegister(c, AMD64_REG_RDX)));
     if (!isLocked)
-        c.store(address, c.emit(Op::OP_SELECT, type, isEqual, source, old));
+    {
+        // The store happens only when they are equal: a select of 128 bits has no target rule
+        SemanticOperand skipStore = c.newLabel();
+        c.branchIf(c.emit(Op::OP_NOT, integerType(1), isEqual), skipStore);
+        c.store(address, source);
+        c.placeLabel(skipStore);
+    }
     c.setFlags(FZ, isEqual);
     // The old value goes to rdx:rax if they were different
     SemanticOperand skip = c.newLabel();
@@ -160,6 +166,33 @@ void liftCmpxchg16b(Context& c)
     c.move(c.getRegister(AMD64_REG_RDX), high);
     c.placeLabel(skip);
 }
+
+// rdfsbase, rdgsbase: the register operand gets the base of fs or gs. A 32 bit
+// operand takes the low half of the base (the write zero extends it)
+void liftReadBase(Context& c, uint baseRegister)
+{
+    const uint bits = c.getOperand(0).m_bits;
+    SemanticOperand base = c.getRegister(baseRegister);
+    if (bits < 64)
+        base = c.emit(Op::OP_TRUNCATE, integerType(bits), base);
+    c.write(0, base);
+}
+
+// wrfsbase, wrgsbase: the base of fs or gs becomes the register operand. A 32
+// bit operand is zero extended. The base is not checked for a canonical address
+void liftWriteBase(Context& c, uint baseRegister)
+{
+    const uint bits = c.getOperand(0).m_bits;
+    SemanticOperand value = c.read(0, integerType(bits));
+    if (bits < 64)
+        value = c.emit(Op::OP_ZERO_EXTEND, integerType(64), value);
+    c.move(c.getRegister(baseRegister), value);
+}
+
+void liftRdfsbase(Context& c) { liftReadBase(c, IA32_REG_FS_BASE); }
+void liftRdgsbase(Context& c) { liftReadBase(c, IA32_REG_GS_BASE); }
+void liftWrfsbase(Context& c) { liftWriteBase(c, IA32_REG_FS_BASE); }
+void liftWrgsbase(Context& c) { liftWriteBase(c, IA32_REG_GS_BASE); }
 
 // swapgs: the gs base and the other gs base (IA32_KERNEL_GS_BASE) are exchanged
 void liftSwapgs(Context& c)
@@ -218,6 +251,10 @@ const IA32SemanticEntry gAmd64SemanticTable[] = {
     LIFTER("movsxd", liftMovsxd,      CAT_MOVE,   U_ALU | U_MEMORY,  P_READ,      0, 0, 0),
     LIFTER("cmpxchg8b/cmpxchg8b/cmpxchg16b", liftCmpxchg16b, CAT_ATOMIC,
            U_ALU | U_MEMORY, P_READ_WRITE | P_IMPLICIT, 0, FZ, 0),
+    LIFTER("rdfsbase", liftRdfsbase, CAT_SYSTEM, U_SYSTEM, P_IMPLICIT, 0, 0, 0),
+    LIFTER("rdgsbase", liftRdgsbase, CAT_SYSTEM, U_SYSTEM, P_IMPLICIT, 0, 0, 0),
+    LIFTER("wrfsbase", liftWrfsbase, CAT_SYSTEM, U_SYSTEM, P_IMPLICIT, 0, 0, 0),
+    LIFTER("wrgsbase", liftWrgsbase, CAT_SYSTEM, U_SYSTEM, P_IMPLICIT, 0, 0, 0),
     LIFTER("swapgs",   liftSwapgs,    CAT_SYSTEM, U_SYSTEM,          P_IMPLICIT,  0, 0, 0),
     LIFTER("syscall",  liftSystemCall, CAT_SYSTEM, U_SYSTEM,         P_IMPLICIT,  0, 0, 0),
     LIFTER("sysret",   liftSystemCall, CAT_SYSTEM, U_SYSTEM,         P_IMPLICIT,  0, 0, 0),

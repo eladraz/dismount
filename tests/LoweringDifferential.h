@@ -136,6 +136,11 @@ public:
     // backends enter the code with it; the others ignore it (they run the host's
     // mode). The default of the A64 backends is ROUND_NEAREST_EVEN
     virtual void setDynamicRounding(SemanticOperation::RoundingMode mode) { (void)mode; }
+    // The guest runs on one thread: the rows are legalized with the single threaded
+    // guest option of the SemanticLegalizer (the default is false). Only the A64
+    // backends pass it on; the others ignore it
+    virtual void setSingleThreadedGuest(bool singleThreaded) { (void)singleThreaded; }
+    virtual bool singleThreadedGuest() const { return false; }
 
     /*
      * Lower a legalized block with the register map. Return false and the
@@ -223,6 +228,9 @@ public:
     // The dynamic rounding mode the entry FPCR is built with (the default is
     // ROUND_NEAREST_EVEN); see LoweringBackend::setDynamicRounding
     virtual void setDynamicRounding(SemanticOperation::RoundingMode mode);
+    // The single threaded guest option of the legalizer (see LoweringBackend)
+    virtual void setSingleThreadedGuest(bool singleThreaded);
+    virtual bool singleThreadedGuest() const;
     /*
      * The features the code is lowered with. The default is the features of
      * A64Lowering() (the host's), so the litmus tests can lower the baseline
@@ -242,6 +250,7 @@ private:
     bool m_moduleRelative;
     OpcodeSubsystems::DisassemblerType m_guest;
     SemanticOperation::RoundingMode m_dynamicMode;
+    bool m_singleThreaded;
     ArmFeatureSet m_features;
     // The state slots of the register map of the last lowering
     uint m_pcSlot;
@@ -276,6 +285,9 @@ public:
     virtual void setGuest(OpcodeSubsystems::DisassemblerType guest);
     // The dynamic rounding mode of the entry (as A64NativeBackend)
     virtual void setDynamicRounding(SemanticOperation::RoundingMode mode);
+    // The single threaded guest option of the legalizer (see LoweringBackend)
+    virtual void setSingleThreadedGuest(bool singleThreaded);
+    virtual bool singleThreadedGuest() const;
     // The features the code is lowered with (as A64NativeBackend::setFeatures)
     void setFeatures(const ArmFeatureSet& features);
     virtual bool lower(const SemanticBlock& block,
@@ -288,6 +300,7 @@ private:
     bool m_moduleRelative;
     OpcodeSubsystems::DisassemblerType m_guest;
     SemanticOperation::RoundingMode m_dynamicMode;
+    bool m_singleThreaded;
     ArmFeatureSet m_features;
     uint m_pcSlot;
     uint m_exitSlot;

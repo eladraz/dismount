@@ -971,7 +971,7 @@ void Amd64NativeBackend::unlink()
 
 A64NativeBackend::A64NativeBackend() :
     m_moduleRelative(false), m_guest(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE),
-    m_dynamicMode(SemanticOperation::ROUND_NEAREST_EVEN),
+    m_dynamicMode(SemanticOperation::ROUND_NEAREST_EVEN), m_singleThreaded(false),
     m_features(A64Lowering().getFeatures()),
     m_pcSlot(0x100), m_exitSlot(0x110), m_linked(false), m_linkedPcSlot(0),
     m_linkedExitSlot(0), m_linkedGuest(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE),
@@ -1056,6 +1056,16 @@ void A64NativeBackend::setGuest(OpcodeSubsystems::DisassemblerType guest)
 void A64NativeBackend::setDynamicRounding(SemanticOperation::RoundingMode mode)
 {
     m_dynamicMode = mode;
+}
+
+void A64NativeBackend::setSingleThreadedGuest(bool singleThreaded)
+{
+    m_singleThreaded = singleThreaded;
+}
+
+bool A64NativeBackend::singleThreadedGuest() const
+{
+    return m_singleThreaded;
 }
 
 void A64NativeBackend::setFeatures(const ArmFeatureSet& features)
@@ -1180,7 +1190,7 @@ void A64NativeBackend::unlink()
 
 A64LiftBackBackend::A64LiftBackBackend() :
     m_moduleRelative(false), m_guest(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE),
-    m_dynamicMode(SemanticOperation::ROUND_NEAREST_EVEN),
+    m_dynamicMode(SemanticOperation::ROUND_NEAREST_EVEN), m_singleThreaded(false),
     m_features(A64Lowering().getFeatures()), m_pcSlot(0x100), m_exitSlot(0x110), m_linked(false), m_linkedPcSlot(0),
     m_linkedExitSlot(0), m_linkedGuest(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE),
     m_linkedDynamicMode(SemanticOperation::ROUND_NEAREST_EVEN)
@@ -1231,6 +1241,16 @@ void A64LiftBackBackend::setGuest(OpcodeSubsystems::DisassemblerType guest)
 void A64LiftBackBackend::setDynamicRounding(SemanticOperation::RoundingMode mode)
 {
     m_dynamicMode = mode;
+}
+
+void A64LiftBackBackend::setSingleThreadedGuest(bool singleThreaded)
+{
+    m_singleThreaded = singleThreaded;
+}
+
+bool A64LiftBackBackend::singleThreadedGuest() const
+{
+    return m_singleThreaded;
 }
 
 void A64LiftBackBackend::setFeatures(const ArmFeatureSet& features)
@@ -1450,6 +1470,7 @@ void LoweringSuite::runRow(const RowDesc& row)
     try
     {
         SemanticLegalizer legalizer(m_source.guest(true), m_backend.target());
+        legalizer.setSingleThreadedGuest(m_backend.singleThreadedGuest());
         legalizer.legalize(legalized);
         accepted = m_backend.lower(legalized, m_source.registerMap(), lowered, refusal);
     } catch (cException& exception)
@@ -1537,7 +1558,10 @@ RowStatus LoweringSuite::runCases(const RowDesc& row, uint64 moduleBase,
 
         // The native run on a copy of the window (the inputs keep the window the
         // interpreter starts from; the copy is what the native run updates)
-        uint8 nativeWindow[MAX_WINDOW_SIZE];
+        // 16 byte aligned: a 128 bit atomic needs an aligned host address
+        uint8 nativeWindowRaw[MAX_WINDOW_SIZE + 16];
+        uint8* nativeWindow = reinterpret_cast<uint8*>(
+                (((uintptr_t)nativeWindowRaw) + 15) & ~(uintptr_t)15);
         memcpy(nativeWindow, inputs.m_window, windowSize);
         RowMemory memory(nativeWindow, windowSize, base, moduleBase);
         const RunResult native = m_backend.run(lowered, state, memory);
@@ -1804,6 +1828,7 @@ bool lowerPrepared(LoweringBackend& backend, const ArchitectureDescriptionPtr& g
     try
     {
         SemanticLegalizer legalizer(guest, backend.target());
+        legalizer.setSingleThreadedGuest(backend.singleThreadedGuest());
         legalizer.legalize(legalized);
     } catch (cException& exception)
     {

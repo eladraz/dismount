@@ -125,12 +125,16 @@ bool hasSequentialLoad(const SemanticBlock& block)
 // load may be performed before an earlier store. So a load is ordered before
 // the later loads and stores, and a store after the earlier stores (the loads
 // before a store are ordered by the fence after them). Each atomic operation
-// has a full fence before it.
+// has a full fence before it. A single threaded guest (see
+// SemanticLegalizer::setSingleThreadedGuest) of the same kind gets no fence:
+// its atomic operations are only relaxed, and its guest fences are kept.
 class MemoryFenceRewrite {
 public:
-    MemoryFenceRewrite(SemanticBlock& result, bool totalStoreOrder) :
+    MemoryFenceRewrite(SemanticBlock& result, bool totalStoreOrder,
+                       bool singleThreaded) :
         m_result(result),
         m_totalStoreOrder(totalStoreOrder),
+        m_singleThreaded(singleThreaded),
         m_previousFence(-1)
     {
     }
@@ -149,6 +153,15 @@ public:
                 fence(SemanticOperation::FENCE_ALL,
                       SemanticOperation::ORDER_SEQUENTIAL);
             append(instruction);
+            return;
+        }
+        if (m_singleThreaded)
+        {
+            // Only the ordering of the atomic operations is dropped
+            SemanticInstruction copy(instruction);
+            if (isAtomic(operation))
+                copy.setMemoryOrder(SemanticOperation::ORDER_RELAXED);
+            append(copy);
             return;
         }
         if (operation == SemanticOperation::OP_STORE)
@@ -207,6 +220,8 @@ private:
     SemanticBlock& m_result;
     // True for a total store order guest on a weak target, else a weak guest
     const bool m_totalStoreOrder;
+    // True when the guest runs on one thread: no ordering fence is added
+    const bool m_singleThreaded;
     // The access of the fence appended last, or -1 if that is not a fence
     int m_previousFence;
 };
@@ -217,7 +232,8 @@ SemanticLegalizer::SemanticLegalizer(const ArchitectureDescriptionPtr& guest,
                                      const ArchitectureDescriptionPtr& target) :
     m_guest(guest),
     m_target(target),
-    m_preciseFlagsAtFaults(true)
+    m_preciseFlagsAtFaults(true),
+    m_singleThreadedGuest(false)
 {
     CHECK((m_guest.getPointer() != NULL) && (m_target.getPointer() != NULL));
 }
@@ -225,6 +241,16 @@ SemanticLegalizer::SemanticLegalizer(const ArchitectureDescriptionPtr& guest,
 void SemanticLegalizer::setPreciseFlagsAtFaults(bool precise)
 {
     m_preciseFlagsAtFaults = precise;
+}
+
+void SemanticLegalizer::setSingleThreadedGuest(bool singleThreaded)
+{
+    m_singleThreadedGuest = singleThreaded;
+}
+
+bool SemanticLegalizer::isSingleThreadedGuest() const
+{
+    return m_singleThreadedGuest;
 }
 
 void SemanticLegalizer::legalize(SemanticBlock& block, uint32 liveOutFlags)
@@ -406,7 +432,7 @@ void SemanticLegalizer::enforceMemoryModel(SemanticBlock& block)
     for (uint l = 0; l < block.getLabelsCount(); l++)
         result.newLabel();
 
-    MemoryFenceRewrite rewrite(result, totalStoreOrder);
+    MemoryFenceRewrite rewrite(result, totalStoreOrder, m_singleThreadedGuest);
     cList<SemanticBlock::GuestInstruction>::iterator guest = guests.begin();
     cList<SemanticInstruction>::iterator i = old.begin();
     uint index = 0;

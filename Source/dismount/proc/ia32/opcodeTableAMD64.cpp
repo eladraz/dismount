@@ -106,6 +106,13 @@ const OpcodeEntry gAmd64TwoBytesOpcodeTable[] = {
     {"stmxcsr",     0xAE,   0xFF,  OPND_MODRM_FIXED_DWORDPTR, OPND_NO_OPERAND,            OPND_NO_OPERAND, MODRM_MOD_MEMORY | MODRM_MOD_011,   true,     Opcode::FLOW_NO_ALTER,   0,              MODE64_NO_REXW},
     {"cmpxchg8b/cmpxchg8b/cmpxchg16b", 0xC7, 0xFF, OPND_MODRM_DOUBLE_MEM, OPND_NO_OPERAND, OPND_NO_OPERAND, MODRM_MOD_MEMORY | MODRM_MOD_001,   true,     Opcode::FLOW_NO_ALTER,   0,              MODE64_ONLY},
 
+    // The fs and gs base instructions: F3 0F AE /0 to /3 with a register (mod 11).
+    // The register is the operand of 32 or 64 bits (REX.W), as popcnt's
+    {"rdfsbase",    0xAE,   0xFF,  OPND_MODRM_dWORDPTR,     OPND_NO_OPERAND,              OPND_NO_OPERAND, MODRM_MOD_REGISTERS | MODRM_MOD_000, true, Opcode::FLOW_NO_ALTER, MANDATORY_F3, MODE64_ONLY},
+    {"rdgsbase",    0xAE,   0xFF,  OPND_MODRM_dWORDPTR,     OPND_NO_OPERAND,              OPND_NO_OPERAND, MODRM_MOD_REGISTERS | MODRM_MOD_001, true, Opcode::FLOW_NO_ALTER, MANDATORY_F3, MODE64_ONLY},
+    {"wrfsbase",    0xAE,   0xFF,  OPND_MODRM_dWORDPTR,     OPND_NO_OPERAND,              OPND_NO_OPERAND, MODRM_MOD_REGISTERS | MODRM_MOD_010, true, Opcode::FLOW_NO_ALTER, MANDATORY_F3, MODE64_ONLY},
+    {"wrgsbase",    0xAE,   0xFF,  OPND_MODRM_dWORDPTR,     OPND_NO_OPERAND,              OPND_NO_OPERAND, MODRM_MOD_REGISTERS | MODRM_MOD_011, true, Opcode::FLOW_NO_ALTER, MANDATORY_F3, MODE64_ONLY},
+
     // End marker
     {OPCODEEOT, 0,0, OPND_NO_OPERAND,OPND_NO_OPERAND,OPND_NO_OPERAND, 0, false, Opcode::FLOW_NO_ALTER}
 };

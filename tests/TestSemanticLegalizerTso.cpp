@@ -23,6 +23,14 @@
  *           and flags.asm are assembled, lifted and legalized for the A64 target.
  *           No row may be refused with the memory model message. The rows
  *           that legalize are counted, so the sweep can't pass vacuously.
+ *   Part 5  The single threaded guest option. Off, the fences of Part 1 and the
+ *           sequential atomic order stay. On, the same blocks get no fence, the
+ *           atomic operation is relaxed and keeps its atomicity, a guest fence is
+ *           kept, and a weak guest's sequential load keeps its full fence.
+ *   Part 6  The A64 lowering of the option-on blocks: the words of the plain
+ *           accesses are the default words without their barriers; an atomic
+ *           add has no barrier, an exclusive loop without the acquire and release
+ *           forms, or a single LSE instruction without its ordering suffix.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -60,6 +68,14 @@
 #include "dismount/proc/riscv/RiscvInstructionSet.h"
 #include "dismount/proc/riscv/RiscvArchitecture.h"
 #include "dismount/proc/arm/A64Lowering.h"
+#include "dismount/Opcode.h"
+#include "dismount/DefaultOpcodeDataFormatter.h"
+#include "dismount/assembler/proc/arm/ArmAssembler.h"
+#include "dismount/proc/arm/ArmFeatures.h"
+#include "dismount/proc/arm/ArmInstructionSet.h"
+#include "dismount/proc/arm/ArmStreamDisassembler.h"
+#include "dismount/semantics/SemanticLowering.h"
+#include "dismount/semantics/SemanticLoweredBlock.h"
 
 namespace {
 
@@ -338,6 +354,130 @@ void sweepCorpus(const char* relative, uint& legal, uint& refused,
     fclose(f);
 }
 
+// The register map of the lowering checks: state x28, base x27, temporaries at 0x300 + 16 * n
+class SingleThreadRegisterMap : public SemanticRegisterMap {
+public:
+    virtual bool getTargetRegister(uint, uint&) const { return false; }
+    virtual uint getStateOffset(uint guestRegister) const { return 0x100 + 8 * guestRegister; }
+    virtual uint getStateRegister() const { return 28; }
+    virtual uint getTemporaryOffset(uint temporary) const { return 0x300 + 16 * temporary; }
+    virtual uint getMemoryBaseRegister() const { return 27; }
+    virtual uint getProgramCounterOffset() const { return 0x400; }
+    virtual uint getExitReasonOffset() const { return 0x408; }
+};
+
+// The word the text assembler gives for one A64 line (the oracle of the barrier words)
+uint32 assembledA64(const char* text)
+{
+    uint32 word = 0;
+    uint size = 0;
+    ArmAssemblerStream::assembleInstruction(ArmInstructionSet::ARM_A64,
+            ArmFeatureSet::all(), cString(text), 0, 0, word, size);
+    return word;
+}
+
+// True for a data memory barrier, whatever its domain (the CRm field is not compared)
+bool isBarrier(uint32 word)
+{
+    return (word & 0xFFFFF0FF) == (assembledA64("dmb ish") & 0xFFFFF0FF);
+}
+
+// The mnemonic of one A64 word: the first token of its disassembly
+void mnemonicOf(uint32 word, char* token, uint size)
+{
+    uint8 bytes[4] = { (uint8)word, (uint8)(word >> 8), (uint8)(word >> 16),
+                       (uint8)(word >> 24) };
+    cBuffer data(bytes, 4);
+    cMemoryStream stream(data);
+    ArmStreamDisassembler disassembler(ArmInstructionSet::ARM_A64,
+        BasicInputPtr(&stream, SMARTPTR_DESTRUCT_NONE), true,
+        ProcessorAddress(ProcessorAddress::PROCESSOR_64, 0), false, ArmFeatureSet::all());
+    OpcodePtr opcode = disassembler.next();
+    DefaultOpcodeDataFormatter formatter(1);
+    OpcodeFormatterPtr formatted = disassembler.getOpcodeFormat(opcode, formatter);
+    cSArray<char> text = formatted->string().getASCIIstring();
+    const char* p = text.getBuffer();
+    uint length = 0;
+    while ((p[length] != 0) && (p[length] != ' ') && (p[length] != '\t') &&
+           (length + 1 < size))
+        length++;
+    memcpy(token, p, length);
+    token[length] = 0;
+}
+
+// The word at index of a code buffer (little endian)
+uint32 codeWord(const cBuffer& code, uint index)
+{
+    const uint at = index * 4;
+    return (uint32)code[at] | ((uint32)code[at + 1] << 8) |
+           ((uint32)code[at + 2] << 16) | ((uint32)code[at + 3] << 24);
+}
+
+// The number of barriers in the code
+uint barrierCount(const cBuffer& code)
+{
+    uint count = 0;
+    for (uint i = 0; i < code.getSize() / 4; i++)
+        if (isBarrier(codeWord(code, i)))
+            count++;
+    return count;
+}
+
+// True when one word of the code has the mnemonic
+bool hasMnemonic(const cBuffer& code, const char* mnemonic)
+{
+    for (uint i = 0; i < code.getSize() / 4; i++)
+    {
+        char token[32];
+        mnemonicOf(codeWord(code, i), token, sizeof(token));
+        if (strcmp(token, mnemonic) == 0)
+            return true;
+    }
+    return false;
+}
+
+// Lower a legalized block for the A64 target with the features: the code words
+void lowerForA64(const SemanticBlock& block, const ArmFeatureSet& features, cBuffer& code)
+{
+    A64Lowering lowering;
+    lowering.setFeatures(features);
+    SemanticLoweredBlock result;
+    lowering.lowerBlock(block, SingleThreadRegisterMap(), result);
+    code = result.m_code;
+}
+
+// The index of the first instruction of 'operation' in the list (the length if none)
+uint indexOfOperation(const cList<SemanticInstruction>& list,
+                      SemanticOperation::Operation operation)
+{
+    uint index = 0;
+    for (cList<SemanticInstruction>::iterator i = list.begin(); i != list.end(); i++, index++)
+    {
+        if ((*i).getOperation() == operation)
+            return index;
+    }
+    return index;
+}
+
+// The block of one atomic add of 32 bits at the address 0x1000 (IA-32 guest)
+SemanticBlock atomicAddBlock(SemanticOperation::MemoryOrder order)
+{
+    SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+    const SemanticType word = SemanticType::integer(32);
+    const SemanticOperand address = SemanticOperand::immediate(0x1000, word);
+    const SemanticOperand value = SemanticOperand::immediate(7, word);
+    const SemanticOperand t0 = block.newTemporary(word);
+    block.beginGuestInstruction(ProcessorAddress(ProcessorAddress::PROCESSOR_32,
+                                                 IA32_ADDRESS), 3);
+    SemanticInstruction rmw(SemanticOperation::OP_ATOMIC_RMW, word, t0, address, value);
+    rmw.setCombineOperation(SemanticOperation::OP_ADD);
+    rmw.setMemoryOrder(order);
+    block.append(rmw);
+    block.setFallThroughAddress(ProcessorAddress(ProcessorAddress::PROCESSOR_32,
+                                                 IA32_ADDRESS + 3));
+    return block;
+}
+
 } // namespace
 
 class TestObjectTestSemanticLegalizerTso : public cTestObject {
@@ -351,7 +491,10 @@ public:
         testHandBuilt();
         testWeakGuest();
         testSequentialLoad();
+        testWideCompareExchange();
         testCorpusSweep();
+        testSingleThreadLegalize();
+        testSingleThreadLowering();
         TESTS_ASSERT(m_failures == failuresBefore);
         cout << "SemanticLegalizer total store order tests passed" << endl;
     }
@@ -390,6 +533,43 @@ private:
                                        new AMD64Architecture()));
         amdLegalizer.legalize(amd64);
         TESTS_ASSERT(countAllFences(amd64.getInstructions()) == 0);
+        TESTS_ASSERT(m_failures == failuresBefore);
+    }
+
+    // Part 6: the 128 bit compare-exchange of 'lock cmpxchg16b' is claimed by
+    // the A64 target and is not split: it reaches the target as one operation
+    void testWideCompareExchange()
+    {
+        const uint failuresBefore = m_failures;
+        static const uint8 lockCmpxchg16b[] = { 0xF0, 0x48, 0x0F, 0xC7, 0x0F };
+        cBuffer bytes(sizeof(lockCmpxchg16b));
+        for (uint i = 0; i < sizeof(lockCmpxchg16b); i++)
+            bytes[i] = lockCmpxchg16b[i];
+        cMemoryStream stream(bytes);
+        const ProcessorAddress address(ProcessorAddress::PROCESSOR_64, 0x400000);
+        StreamDisassemblerPtr disassembler = StreamDisassemblerFactory::disassemble(
+            OpcodeSubsystems::DISASSEMBLER_AMD_64,
+            BasicInputPtr(&stream, SMARTPTR_DESTRUCT_NONE), true, address);
+        SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_AMD_64);
+        SemanticLifterFactory::getLifter(OpcodeSubsystems::DISASSEMBLER_AMD_64)->lift(
+                                disassembler->next(), block);
+        block.setFallThroughAddress(ProcessorAddress(ProcessorAddress::PROCESSOR_64,
+                                                     0x400000 + sizeof(lockCmpxchg16b)));
+
+        SemanticLegalizer legalizer(ArchitectureDescriptionPtr(new AMD64Architecture()),
+                                    getA64Target());
+        legalizer.legalize(block);
+        const cList<SemanticInstruction>& list = block.getInstructions();
+        uint exchanges = 0;
+        for (cList<SemanticInstruction>::iterator i = list.begin(); i != list.end(); i++)
+        {
+            if ((*i).getOperation() == SemanticOperation::OP_ATOMIC_COMPARE_EXCHANGE)
+            {
+                exchanges++;
+                TESTS_ASSERT((*i).getType().getTotalBits() == 128);
+            }
+        }
+        TESTS_ASSERT(exchanges == 1);
         TESTS_ASSERT(m_failures == failuresBefore);
     }
 
@@ -601,6 +781,159 @@ private:
         cout << line << endl;
         TESTS_ASSERT(legal > 0);
         TESTS_ASSERT(memoryRefusals == 0);
+        TESTS_ASSERT(m_failures == failuresBefore);
+    }
+
+    // Part 5: the single threaded guest option, off (the default) and on
+    void testSingleThreadLegalize()
+    {
+        const uint failuresBefore = m_failures;
+        const ArchitectureDescriptionPtr guest = getIa32Guest();
+        const SemanticType word = SemanticType::integer(32);
+        const SemanticOperand address = SemanticOperand::immediate(0x1000, word);
+        const SemanticOperand value = SemanticOperand::immediate(7, word);
+        SemanticLegalizer defaultLegalizer(guest, getA64Target());
+        SemanticLegalizer singleLegalizer(guest, getA64Target());
+        TESTS_ASSERT(!defaultLegalizer.isSingleThreadedGuest());
+        singleLegalizer.setSingleThreadedGuest(true);
+        TESTS_ASSERT(singleLegalizer.isSingleThreadedGuest());
+
+        // The lifted block: off keeps the two fences, on keeps every instruction
+        SemanticBlock off(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+        TESTS_ASSERT(liftLoadAddStore(off));
+        defaultLegalizer.legalize(off);
+        TESTS_ASSERT(countAllFences(off.getInstructions()) == 2);
+        SemanticBlock on(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+        TESTS_ASSERT(liftLoadAddStore(on));
+        singleLegalizer.legalize(on);
+        const cList<SemanticInstruction>& list = on.getInstructions();
+        TESTS_ASSERT(countAllFences(list) == 0);
+        TESTS_ASSERT(list.length() + 2 == off.getInstructions().length());
+        TESTS_ASSERT(countOperation(list, SemanticOperation::OP_LOAD) == 1);
+        TESTS_ASSERT(countOperation(list, SemanticOperation::OP_STORE) == 1);
+        const uint loadOn = indexOfOperation(list, SemanticOperation::OP_LOAD);
+        const uint loadOff = indexOfOperation(off.getInstructions(),
+                                              SemanticOperation::OP_LOAD);
+        TESTS_ASSERT(loadOn < list.length());
+        TESTS_ASSERT(loadOff < off.getInstructions().length());
+        TESTS_ASSERT(instructionAt(list, loadOn).getMemoryOrder() ==
+                     instructionAt(off.getInstructions(), loadOff).getMemoryOrder());
+
+        // An atomic add: off keeps the full fence and the sequential order; on is relaxed
+        SemanticBlock sequential = atomicAddBlock(SemanticOperation::ORDER_SEQUENTIAL);
+        defaultLegalizer.legalize(sequential);
+        TESTS_ASSERT(sequential.getInstructions().length() == 2);
+        SemanticBlock relaxed = atomicAddBlock(SemanticOperation::ORDER_SEQUENTIAL);
+        singleLegalizer.legalize(relaxed);
+        const cList<SemanticInstruction>& rlist = relaxed.getInstructions();
+        TESTS_ASSERT(rlist.length() == 1);
+        TESTS_ASSERT(instructionAt(rlist, 0).getOperation() ==
+                     SemanticOperation::OP_ATOMIC_RMW);
+        TESTS_ASSERT(instructionAt(rlist, 0).getMemoryOrder() ==
+                     SemanticOperation::ORDER_RELAXED);
+
+        // A guest fence is kept as the guest wrote it, and the store after it gets none
+        SemanticBlock guestFence(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+        SemanticInstruction mfence(SemanticOperation::OP_FENCE, SemanticType(),
+                                   SemanticOperand());
+        mfence.setMemoryOrder(SemanticOperation::ORDER_SEQUENTIAL);
+        mfence.setFenceAccess(SemanticOperation::FENCE_ALL);
+        guestFence.append(mfence);
+        guestFence.append(SemanticInstruction(SemanticOperation::OP_STORE, word,
+                          SemanticOperand(), address, value));
+        singleLegalizer.legalize(guestFence);
+        const cList<SemanticInstruction>& flist = guestFence.getInstructions();
+        TESTS_ASSERT(flist.length() == 2);
+        TESTS_ASSERT(countAllFences(flist) == 1);
+        TESTS_ASSERT(isFence(instructionAt(flist, 0), SemanticOperation::FENCE_ALL));
+
+        // A weak guest's sequential load keeps its full fence with the option on
+        const ArchitectureDescriptionPtr weakGuest(new RiscvArchitecture(
+                    RiscvInstructionSet::RISCV_RV64, 128, false));
+        const SemanticOperand address64 = SemanticOperand::immediate(0x1000,
+                                                    SemanticType::integer(64));
+        SemanticBlock weak(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        weak.append(loadWith(weak.newTemporary(word), address64, word,
+                             SemanticOperation::ORDER_SEQUENTIAL));
+        SemanticLegalizer weakLegalizer(weakGuest, getA64Target());
+        weakLegalizer.setSingleThreadedGuest(true);
+        weakLegalizer.legalize(weak);
+        const cList<SemanticInstruction>& wlist = weak.getInstructions();
+        TESTS_ASSERT(wlist.length() == 2);
+        TESTS_ASSERT(isFence(instructionAt(wlist, 0), SemanticOperation::FENCE_ALL));
+        TESTS_ASSERT(m_failures == failuresBefore);
+    }
+
+    // Part 6: the A64 words of the option-on blocks, against the default words
+    void testSingleThreadLowering()
+    {
+        const uint failuresBefore = m_failures;
+        TESTS_ASSERT((assembledA64("dmb ish") & 0xFFFFF0FF) == 0xD50330BF);
+        const ArchitectureDescriptionPtr guest = getIa32Guest();
+        const ArmFeatureSet loops;
+        ArmFeatureSet lse;
+        lse.add(ArmFeatures::FEAT_LSE);
+        SemanticLegalizer defaultLegalizer(guest, getA64Target());
+        SemanticLegalizer singleLegalizer(guest, getA64Target());
+        singleLegalizer.setSingleThreadedGuest(true);
+
+        // The plain accesses: the default code has the two barriers of the fences (the
+        // load's and the store's), the option-on code has none, and it is the default
+        // code without them, word for word
+        SemanticBlock off(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+        TESTS_ASSERT(liftLoadAddStore(off));
+        defaultLegalizer.legalize(off);
+        SemanticBlock on(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+        TESTS_ASSERT(liftLoadAddStore(on));
+        singleLegalizer.legalize(on);
+        cBuffer offCode;
+        cBuffer onCode;
+        lowerForA64(off, loops, offCode);
+        lowerForA64(on, loops, onCode);
+        TESTS_ASSERT(barrierCount(offCode) == 2);
+        TESTS_ASSERT(barrierCount(onCode) == 0);
+        const uint onWords = onCode.getSize() / 4;
+        uint next = 0;
+        for (uint i = 0; i < offCode.getSize() / 4; i++)
+        {
+            const uint32 word = codeWord(offCode, i);
+            if (isBarrier(word))
+                continue;
+            TESTS_ASSERT(next < onWords);
+            TESTS_ASSERT(codeWord(onCode, next) == word);
+            next++;
+        }
+        TESTS_ASSERT(next == onWords);
+
+        // The atomic add, option on, with the exclusive loops: no barrier, and the loads and
+        // stores are the relaxed ones (ldxr and stxr, not ldaxr and stlxr)
+        SemanticBlock loop = atomicAddBlock(SemanticOperation::ORDER_SEQUENTIAL);
+        singleLegalizer.legalize(loop);
+        cBuffer loopCode;
+        lowerForA64(loop, loops, loopCode);
+        TESTS_ASSERT(barrierCount(loopCode) == 0);
+        TESTS_ASSERT(hasMnemonic(loopCode, "ldxr"));
+        TESTS_ASSERT(hasMnemonic(loopCode, "stxr"));
+        TESTS_ASSERT(!hasMnemonic(loopCode, "ldaxr"));
+        TESTS_ASSERT(!hasMnemonic(loopCode, "stlxr"));
+
+        // The same atomic with FEAT_LSE: one single instruction, relaxed, and no barrier
+        SemanticBlock single = atomicAddBlock(SemanticOperation::ORDER_SEQUENTIAL);
+        singleLegalizer.legalize(single);
+        cBuffer singleCode;
+        lowerForA64(single, lse, singleCode);
+        TESTS_ASSERT(barrierCount(singleCode) == 0);
+        TESTS_ASSERT(hasMnemonic(singleCode, "ldadd"));
+        TESTS_ASSERT(!hasMnemonic(singleCode, "ldaddal"));
+
+        // The default atomic is ordered: its full fence, and the acquire and release loops
+        SemanticBlock ordered = atomicAddBlock(SemanticOperation::ORDER_SEQUENTIAL);
+        defaultLegalizer.legalize(ordered);
+        cBuffer orderedCode;
+        lowerForA64(ordered, loops, orderedCode);
+        TESTS_ASSERT(barrierCount(orderedCode) >= 2);
+        TESTS_ASSERT(hasMnemonic(orderedCode, "ldaxr"));
+        TESTS_ASSERT(hasMnemonic(orderedCode, "stlxr"));
         TESTS_ASSERT(m_failures == failuresBefore);
     }
 
