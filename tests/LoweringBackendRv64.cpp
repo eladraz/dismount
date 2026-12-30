@@ -525,9 +525,11 @@ private:
 
 RV64NativeBackend::RV64NativeBackend() :
     m_moduleRelative(false), m_guest(OpcodeSubsystems::DISASSEMBLER_RISCV_64),
-    m_pcSlot(0x100), m_exitSlot(0x110), m_linked(false), m_linkedPcSlot(0),
-    m_linkedExitSlot(0), m_linkedGuest(OpcodeSubsystems::DISASSEMBLER_RISCV_64),
-    m_slotOffset(0), m_region(NULL), m_function(NULL), m_catching(false)
+    m_dynamicMode(SemanticOperation::ROUND_NEAREST_EVEN), m_pcSlot(0x100),
+    m_exitSlot(0x110), m_linked(false), m_linkedPcSlot(0), m_linkedExitSlot(0),
+    m_linkedGuest(OpcodeSubsystems::DISASSEMBLER_RISCV_64),
+    m_linkedDynamicMode(SemanticOperation::ROUND_NEAREST_EVEN), m_slotOffset(0),
+    m_region(NULL), m_function(NULL), m_catching(false)
 {
 }
 
@@ -581,6 +583,11 @@ void RV64NativeBackend::setGuest(OpcodeSubsystems::DisassemblerType guest)
     m_guest = guest;
 }
 
+void RV64NativeBackend::setDynamicRounding(SemanticOperation::RoundingMode mode)
+{
+    m_dynamicMode = mode;
+}
+
 void RV64NativeBackend::setFeatures(const RiscvFeatureSet& features)
 {
     m_features = features;
@@ -632,7 +639,8 @@ RunResult RV64NativeBackend::execute(const SemanticLoweredBlock& code, uint8* st
     RunResult result;
 #ifdef LOWERINGDIFF_RV64_NATIVE
     if (!m_linked || (m_linkedPcSlot != m_pcSlot) || (m_linkedExitSlot != m_exitSlot) ||
-        (m_linkedGuest != m_guest) || !sameBlock(m_linkedBlock, code))
+        (m_linkedGuest != m_guest) || (m_linkedDynamicMode != m_dynamicMode) ||
+        !sameBlock(m_linkedBlock, code))
     {
         unlink();
         if (!link(code))
@@ -671,7 +679,7 @@ bool RV64NativeBackend::link(const SemanticLoweredBlock& code)
 {
 #ifdef LOWERINGDIFF_RV64_NATIVE
     const cString moduleSymbol = RV64Lowering().getModuleBaseSymbol();
-    const uint32 entryFrm = RV64Lowering::getEntryFrm(m_guest, SemanticOperation::ROUND_NEAREST_EVEN);
+    const uint32 entryFrm = RV64Lowering::getEntryFrm(m_guest, m_dynamicMode);
     // The layout depends on the block only: it is sized at base 0, then placed
     cBuffer image;
     cString error;
@@ -719,6 +727,7 @@ bool RV64NativeBackend::link(const SemanticLoweredBlock& code)
     m_linkedPcSlot = m_pcSlot;
     m_linkedExitSlot = m_exitSlot;
     m_linkedGuest = m_guest;
+    m_linkedDynamicMode = m_dynamicMode;
     return true;
 #else
     (void)code;
@@ -740,9 +749,11 @@ void RV64NativeBackend::unlink()
 
 RV64LiftBackBackend::RV64LiftBackBackend() :
     m_moduleRelative(false), m_guest(OpcodeSubsystems::DISASSEMBLER_RISCV_64),
-    m_pcSlot(0x100), m_exitSlot(0x110), m_linked(false), m_linkedPcSlot(0),
-    m_linkedExitSlot(0), m_linkedGuest(OpcodeSubsystems::DISASSEMBLER_RISCV_64),
-    m_blockOffset(0), m_exitOffset(0), m_slotOffset(0)
+    m_dynamicMode(SemanticOperation::ROUND_NEAREST_EVEN), m_pcSlot(0x100),
+    m_exitSlot(0x110), m_linked(false), m_linkedPcSlot(0), m_linkedExitSlot(0),
+    m_linkedGuest(OpcodeSubsystems::DISASSEMBLER_RISCV_64),
+    m_linkedDynamicMode(SemanticOperation::ROUND_NEAREST_EVEN), m_blockOffset(0),
+    m_exitOffset(0), m_slotOffset(0)
 {
     m_failure[0] = 0;
 }
@@ -787,6 +798,11 @@ void RV64LiftBackBackend::setGuest(OpcodeSubsystems::DisassemblerType guest)
     m_guest = guest;
 }
 
+void RV64LiftBackBackend::setDynamicRounding(SemanticOperation::RoundingMode mode)
+{
+    m_dynamicMode = mode;
+}
+
 void RV64LiftBackBackend::setFeatures(const RiscvFeatureSet& features)
 {
     m_features = features;
@@ -818,9 +834,10 @@ RunResult RV64LiftBackBackend::execute(const SemanticLoweredBlock& code, uint8* 
     // The lift-back runs every block it is given: its failures are case failures
     RunResult result;
     result.m_ran = true;
-    const uint32 entryFrm = RV64Lowering::getEntryFrm(m_guest, SemanticOperation::ROUND_NEAREST_EVEN);
+    const uint32 entryFrm = RV64Lowering::getEntryFrm(m_guest, m_dynamicMode);
     if (!m_linked || (m_linkedPcSlot != m_pcSlot) || (m_linkedExitSlot != m_exitSlot) ||
-        (m_linkedGuest != m_guest) || !sameBlock(m_linkedBlock, code))
+        (m_linkedGuest != m_guest) || (m_linkedDynamicMode != m_dynamicMode) ||
+        !sameBlock(m_linkedBlock, code))
     {
         m_linked = false;
         const cString moduleSymbol = RV64Lowering().getModuleBaseSymbol();
@@ -842,6 +859,7 @@ RunResult RV64LiftBackBackend::execute(const SemanticLoweredBlock& code, uint8* 
         m_linkedPcSlot = m_pcSlot;
         m_linkedExitSlot = m_exitSlot;
         m_linkedGuest = m_guest;
+    m_linkedDynamicMode = m_dynamicMode;
         m_linked = true;
     }
     // The module base slot of the image (the run's module base)

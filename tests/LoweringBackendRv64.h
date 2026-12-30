@@ -53,6 +53,9 @@ public:
     virtual uint memoryBaseRegister() const;
     virtual void setModuleRelative(bool moduleRelative);
     virtual void setGuest(OpcodeSubsystems::DisassemblerType guest);
+    // The dynamic rounding mode the entry frm is built with (the default is
+    // ROUND_NEAREST_EVEN); see LoweringBackend::setDynamicRounding
+    virtual void setDynamicRounding(SemanticOperation::RoundingMode mode);
     void setFeatures(const RiscvFeatureSet& features);
     virtual bool lower(const SemanticBlock& block,
                        const SemanticRegisterMap& registerMap,
@@ -76,6 +79,7 @@ private:
 
     bool m_moduleRelative;
     OpcodeSubsystems::DisassemblerType m_guest;
+    SemanticOperation::RoundingMode m_dynamicMode;
     RiscvFeatureSet m_features;
     uint m_pcSlot;
     uint m_exitSlot;
@@ -84,6 +88,7 @@ private:
     uint m_linkedPcSlot;
     uint m_linkedExitSlot;
     OpcodeSubsystems::DisassemblerType m_linkedGuest;
+    SemanticOperation::RoundingMode m_linkedDynamicMode;
     uint m_slotOffset;
     cVirtualMemory* m_region;
     void (*m_function)(void* state, void* bias);
@@ -105,6 +110,8 @@ public:
     virtual uint memoryBaseRegister() const;
     virtual void setModuleRelative(bool moduleRelative);
     virtual void setGuest(OpcodeSubsystems::DisassemblerType guest);
+    // The dynamic rounding mode of the entry frm (as RV64NativeBackend)
+    virtual void setDynamicRounding(SemanticOperation::RoundingMode mode);
     void setFeatures(const RiscvFeatureSet& features);
     virtual bool lower(const SemanticBlock& block,
                        const SemanticRegisterMap& registerMap,
@@ -116,6 +123,7 @@ private:
     RunResult execute(const SemanticLoweredBlock& code, uint8* state, RowMemory& memory);
     bool m_moduleRelative;
     OpcodeSubsystems::DisassemblerType m_guest;
+    SemanticOperation::RoundingMode m_dynamicMode;
     RiscvFeatureSet m_features;
     uint m_pcSlot;
     uint m_exitSlot;
@@ -124,6 +132,7 @@ private:
     uint m_linkedPcSlot;
     uint m_linkedExitSlot;
     OpcodeSubsystems::DisassemblerType m_linkedGuest;
+    SemanticOperation::RoundingMode m_linkedDynamicMode;
     // The image of the last block: the code, the exit and the slot offsets
     cBuffer m_image;
     uint m_blockOffset;

@@ -20,11 +20,9 @@
  * counted per reason; the first rows of each reason are printed. Any other
  * refusal is a failure.
  *
- * A ROUND_DYNAMIC entry is entered with the rounding mode of the guest's frm. The
- * RV64 backends (LoweringBackendRv64.h) enter every block with nearest even and do
- * not override setDynamicRounding, so only the nearest even run of a dynamic entry
- * is run; its other three modes are counted as skipped with that reason, so the
- * accounting of the cases stays exact.
+ * A ROUND_DYNAMIC entry runs in each of the four dynamic rounding modes: the RV64
+ * backends (LoweringBackendRv64.h) enter the block with the mode's frm, and the
+ * cases of every mode are counted, run or skipped.
  *
  * Float results are compared as the runner of the harness compares them: the
  * destination register bit for bit (loweringdiff::runPreparedCase). Every failure
@@ -47,6 +45,8 @@
 #include "dismount/semantics/ArchitectureDescription.h"
 #include "dismount/semantics/SemanticBlock.h"
 #include "dismount/semantics/SemanticLoweredBlock.h"
+#include "dismount/proc/riscv/RiscvArchitecture.h"
+#include "dismount/proc/arm/Arm64Architecture.h"
 #include "LoweringCasesFloat.h"
 #include "LoweringBackendRv64.h"
 #include "LoweringDifferential.h"
@@ -61,30 +61,56 @@ using floatcases::Part;
 namespace {
 
 // The cases each part must pass (the run cases less the failed ones), per backend
-// and feature set. The passing cases are the nearest even runs (a ROUND_DYNAMIC
-// entry runs its nearest even samples only, see the file comment); the skipped
-// cases are the legalizer's and the other modes, printed per reason. The floors are
-// the counts measured on the devpod (the lift-back, which runs every host); the
-// native counts are the ones of the riscv64 host
-const uint kRequireNativeFloatCases = 82256;
-const uint kRequireNativeConvertCases = 101304;
-const uint kRequireNativeClassifyCases = 448;
-const uint kRequireNativeRoundCases = 2850;
-const uint kRequireNativeFusedCases = 561000;
-const uint kRequireLiftBackFloatCases = 82256;
-const uint kRequireLiftBackConvertCases = 101304;
-const uint kRequireLiftBackClassifyCases = 448;
-const uint kRequireLiftBackRoundCases = 2850;
-const uint kRequireLiftBackFusedCases = 561000;
+// and feature set. The skipped cases are the legalizer's refusals, printed per
+// reason. The floors are the counts measured on the devpod (the lift-back, which
+// runs every host); the native counts are the ones of the riscv64 host
+const uint kRequireNativeFloatCases = 329024;
+const uint kRequireNativeConvertCases = 179609;
+const uint kRequireNativeClassifyCases = 1792;
+const uint kRequireNativeRoundCases = 4275;
+const uint kRequireNativeFusedCases = 897600;
+const uint kRequireLiftBackFloatCases = 329024;
+const uint kRequireLiftBackConvertCases = 179609;
+const uint kRequireLiftBackClassifyCases = 1792;
+const uint kRequireLiftBackRoundCases = 4275;
+const uint kRequireLiftBackFusedCases = 897600;
 
 // The skipped entries listed per reason
 const uint kListedSkipRows = 3;
 
-// The rounding modes of a ROUND_DYNAMIC entry, and the one the RV64 backends enter
-// with (index 0, nearest even)
+// The rounding modes of a ROUND_DYNAMIC entry (index 0 is nearest even, the mode of
+// the static entries)
 const uint DYNAMIC_MODE_COUNT = 4;
-const char* const kDynamicSkipReason =
-    "dynamic rounding mode other than nearest even: the RV64 backends enter with nearest even only";
+const SemanticOperation::RoundingMode kDynamicModes[DYNAMIC_MODE_COUNT] = {
+    SemanticOperation::ROUND_NEAREST_EVEN,
+    SemanticOperation::ROUND_TOWARD_POSITIVE,
+    SemanticOperation::ROUND_TOWARD_NEGATIVE,
+    SemanticOperation::ROUND_TOWARD_ZERO };
+// The values of the guest's rounding field for the modes above, from the
+// architecture manuals (not from the lowering): ARM FPCR.RMode (bits 23:22) is RN 0,
+// RP 1, RM 2, RZ 3; RISC-V fcsr.frm (bits 7:5) is RNE 0, RTZ 1, RDN 2, RUP 3. The
+// interpreter reads the same field of the guest's control register
+const uint kArmRoundingField[DYNAMIC_MODE_COUNT] = { 0, 1, 2, 3 };
+const uint kRiscvRoundingField[DYNAMIC_MODE_COUNT] = { 0, 3, 2, 1 };
+const uint kArmRoundingOffset = 22;
+const uint kRiscvRoundingOffset = 5;
+
+// The input that sets the guest control register of a dynamic case to its mode: the
+// state and the interpreter both get it, so the field is equal in both
+loweringdiff::PreparedInput guestControlInput(bool isArm, uint modeIndex)
+{
+    loweringdiff::PreparedInput input;
+    if (isArm)
+    {
+        input.m_guest = armdis::ARM64_REG_FPCR;
+        input.m_value = (uint64)kArmRoundingField[modeIndex] << kArmRoundingOffset;
+    } else
+    {
+        input.m_guest = riscvdis::RISCV_REG_FCSR;
+        input.m_value = (uint64)kRiscvRoundingField[modeIndex] << kRiscvRoundingOffset;
+    }
+    return input;
+}
 
 // The cases of an entry: every sample, once per rounding mode of a dynamic entry
 uint entryCases(const FloatCase& entry)
@@ -139,6 +165,10 @@ public:
 
 private:
     void runEntry(const FloatCaseTable& table, const FloatCase& entry);
+    void runSamples(const FloatCaseTable& table, const FloatCase& entry, uint mode,
+                    const SemanticLoweredBlock& lowered, const SemanticBlock& block,
+                    const SemanticRegisterMap& registerMap,
+                    const ArchitectureDescriptionPtr& guest);
     void countSkip(const char* name, uint cases, const cString& reason);
     void reportFailure(const char* name, const char* message,
                        const loweringdiff::PreparedInput* inputs, uint count);
@@ -192,14 +222,64 @@ void FloatRun::reportFailure(const char* name, const char* message,
     fprintf(stderr, ")\n");
 }
 
-// Run one entry: lowered once for its guest, then run on its samples
+// Run the samples of one entry in one rounding mode: the lowered block is run on
+// each sample, and every result of the entry is compared with the oracle
+void FloatRun::runSamples(const FloatCaseTable& table, const FloatCase& entry, uint mode,
+                          const SemanticLoweredBlock& lowered, const SemanticBlock& block,
+                          const SemanticRegisterMap& registerMap,
+                          const ArchitectureDescriptionPtr& guest)
+{
+    const bool isArm = (entry.m_kind == KIND_ARM64_UCVTF);
+    const bool isDynamic = (entry.m_rounding == SemanticOperation::ROUND_DYNAMIC);
+    for (uint s = 0; s < entry.m_sampleCount; s++)
+    {
+        const FloatSample& sample = table.getSample(entry, s);
+        loweringdiff::PreparedInput inputs[4];
+        uint count = FloatCaseTable::getInputs(entry, sample, inputs);
+        // The guest control register holds the mode of the case (both sides read it)
+        if (isDynamic)
+            inputs[count++] = guestControlInput(isArm, mode);
+        bool sampleFailed = false;
+        cString failure;
+        loweringdiff::PreparedStatus status = loweringdiff::PREPARED_PASSED;
+        // Every result of the entry is compared (a compare has two)
+        for (uint o = 0; (o < entry.m_outputCount) && !sampleFailed; o++)
+        {
+            const FloatOutput& output = entry.m_outputs[o];
+            status = loweringdiff::runPreparedCase(m_backend, lowered, registerMap,
+                    block, guest, inputs, count, output.m_guest, output.m_bits, failure);
+            if (status == loweringdiff::PREPARED_NOT_RUN)
+                break;
+            if (status == loweringdiff::PREPARED_FAILED)
+            {
+                cSArray<char> text = failure.getASCIIstring();
+                reportFailure(entry.m_name, text.getBuffer(), inputs, count);
+                sampleFailed = true;
+            }
+        }
+        if (status == loweringdiff::PREPARED_NOT_RUN)
+        {
+            countSkip(entry.m_name, entry.m_sampleCount - s, failure);
+            break;
+        }
+        m_run++;
+        if (sampleFailed)
+            m_failed++;
+    }
+}
+
+// Run one entry: lowered once for its guest, then run on its samples. A dynamic
+// entry runs its samples in each of the four rounding modes (the backend enters
+// the block with the mode's frm)
 void FloatRun::runEntry(const FloatCaseTable& table, const FloatCase& entry)
 {
     const bool isArm = (entry.m_kind == KIND_ARM64_UCVTF);
     const bool isDynamic = (entry.m_rounding == SemanticOperation::ROUND_DYNAMIC);
+    const uint modes = isDynamic ? DYNAMIC_MODE_COUNT : 1;
     const ArchitectureDescriptionPtr guest = FloatCaseTable::guestOf(entry);
     m_backend.setGuest(isArm ? OpcodeSubsystems::DISASSEMBLER_ARM_64_LE :
                                OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+    m_backend.setDynamicRounding(kDynamicModes[0]);
     SemanticBlock block(isArm ? OpcodeSubsystems::DISASSEMBLER_ARM_64_LE :
                                 OpcodeSubsystems::DISASSEMBLER_RISCV_64);
     FloatCaseTable::buildBlock(entry, block);
@@ -231,42 +311,11 @@ void FloatRun::runEntry(const FloatCaseTable& table, const FloatCase& entry)
         return;
     }
 
-    for (uint s = 0; s < entry.m_sampleCount; s++)
+    for (uint mode = 0; mode < modes; mode++)
     {
-        const FloatSample& sample = table.getSample(entry, s);
-        loweringdiff::PreparedInput inputs[4];
-        const uint count = FloatCaseTable::getInputs(entry, sample, inputs);
-        bool sampleFailed = false;
-        cString failure;
-        loweringdiff::PreparedStatus status = loweringdiff::PREPARED_PASSED;
-        // Every result of the entry is compared (a compare has two)
-        for (uint o = 0; (o < entry.m_outputCount) && !sampleFailed; o++)
-        {
-            const FloatOutput& output = entry.m_outputs[o];
-            status = loweringdiff::runPreparedCase(m_backend, lowered, registerMap,
-                    block, guest, inputs, count, output.m_guest, output.m_bits, failure);
-            if (status == loweringdiff::PREPARED_NOT_RUN)
-                break;
-            if (status == loweringdiff::PREPARED_FAILED)
-            {
-                cSArray<char> text = failure.getASCIIstring();
-                reportFailure(entry.m_name, text.getBuffer(), inputs, count);
-                sampleFailed = true;
-            }
-        }
-        if (status == loweringdiff::PREPARED_NOT_RUN)
-        {
-            countSkip(entry.m_name, entry.m_sampleCount - s, failure);
-            break;
-        }
-        m_run++;
-        if (sampleFailed)
-            m_failed++;
+        m_backend.setDynamicRounding(kDynamicModes[mode]);
+        runSamples(table, entry, mode, lowered, block, registerMap, guest);
     }
-    // The three rounding modes the backends do not enter with (see the file comment)
-    if (isDynamic)
-        countSkip(entry.m_name, entry.m_sampleCount * (DYNAMIC_MODE_COUNT - 1),
-                  cString(kDynamicSkipReason));
 }
 
 void FloatRun::runPart(const FloatCaseTable& table, Part part)
