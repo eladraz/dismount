@@ -25,7 +25,9 @@
  *   OP_MULTIPLY_HIGH_SIGNED_UNSIGNED   DONE   8..64; mulhsu at 64 bits, else the signed
  *                                              operand sign extended, the other zero extended
  *   OP_COMPARE (integer)               DONE   1..64; the 10 integer conditions, ALWAYS, NEVER
- *   OP_SELECT (integer)                DONE   1..64; branch free (a constant condition is folded)
+ *   OP_SELECT (integer, half)          DONE   1..64, and a half precision value (16 bits, the
+ *                                              other bits of the slot are kept); branch free
+ *                                              (a constant condition is folded)
  *   other operations                   refused by the group (the other groups' or not implemented)
  *
  * Register contract of the group: a0 and a1 (a2 for the select) are the
@@ -66,6 +68,18 @@ uint scalarIntegerBits(const SemanticType& type)
     if ((bits == 1) || (bits == 8) || (bits == 16) || (bits == 32) || (bits == 64))
         return bits;
     return 0;
+}
+
+// The width of an operation's value: the integer widths, and for a select also the
+// 16 bits of a half precision value (a select copies the bits, so it needs no float
+// arithmetic). 0 for the other types
+uint valueBits(SemanticOperation::Operation operation, const SemanticType& type)
+{
+    if ((operation == SemanticOperation::OP_SELECT) &&
+        (type.getKind() == SemanticType::KIND_FLOAT) && !type.isVector() &&
+        !type.isScalable() && (type.getFloatFormat() == SemanticType::FLOAT_HALF))
+        return 16;
+    return scalarIntegerBits(type);
 }
 
 // Sign extends the low 'bits' of rd to 64 bits. A boolean's bit 0 set is -1
@@ -166,18 +180,19 @@ namespace rv64lowering {
 bool isSupportedAlu(SemanticOperation::Operation operation,
                     const SemanticType& type)
 {
-    const uint bits = scalarIntegerBits(type);
+    const uint bits = valueBits(operation, type);
     if (bits == 0)
         return false;
     switch (operation)
     {
-    // The logic operations, the compares and the selects also take booleans
+    // The logic operations and the compares also take booleans
     case SemanticOperation::OP_AND:
     case SemanticOperation::OP_OR:
     case SemanticOperation::OP_XOR:
     case SemanticOperation::OP_NOT:
     case SemanticOperation::OP_AND_NOT:
     case SemanticOperation::OP_COMPARE:
+        return true;
     case SemanticOperation::OP_SELECT:
         return true;
     case SemanticOperation::OP_ADD:
@@ -203,8 +218,8 @@ bool RV64BlockLowering::lowerAlu(const SemanticInstruction& instruction)
 
     // The width of the operation is the width of the operands. For a compare
     // that is the compared width (the instruction type), not the boolean result
-    const uint bits = scalarIntegerBits(instruction.getType());
-    const uint destinationBits = scalarIntegerBits(instruction.getDestination().getType());
+    const uint bits = valueBits(operation, instruction.getType());
+    const uint destinationBits = valueBits(operation, instruction.getDestination().getType());
     if (destinationBits == 0)
         fail("the destination is not an integer of 1, 8, 16, 32 or 64 bits");
     if ((operation != SemanticOperation::OP_COMPARE) && (destinationBits != bits))
