@@ -66,6 +66,9 @@
     <ClCompile Include="TestRV64LoweringFloat.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestRV64LoweringConvert.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestRV64LoweringDriver.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
