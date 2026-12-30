@@ -612,6 +612,9 @@
     <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringAlu.cpp">
       <Filter>proc\riscv</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringInteger.cpp">
+      <Filter>proc\riscv</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringMemory.cpp">
       <Filter>proc\riscv</Filter>
     </ClCompile>

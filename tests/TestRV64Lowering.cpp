@@ -6,11 +6,13 @@
  *   - the factory returns an RV64Lowering for the RISC-V 64 bit guest, and
  *     refuses the 32 bit one;
  *   - the target description is the 128 bit RISC-V 64 processor, and the
- *     legalizer refuses a signed divide (no group writes code yet), and
+ *     legalizer refuses a count of leading sign bits (no group writes code
+ *     yet), and
  *     lowerBlock() throws naming RV64, the operation and the guest address;
  *   - the state and memory base must be s1-s11;
  *   - getEntryFrm() for three guests and the four dynamic modes, against the
- *     rm encodings of the RISC-V unprivileged specification written out here;
+ *     rm encodings of the RISC-V unprivileged specification written out here,
+ *     and RMM (frm 4) for the RISC-V guests only;
  *   - getStateBias() is 2048;
  *   - the default feature set (RV64GC) and the module base symbol defaults.
  *
@@ -76,14 +78,14 @@ SemanticOperand imm(int64 value)
     return SemanticOperand::immediate(value, SemanticType::integer(64));
 }
 
-// A block of one guest instruction at 0x1000: a signed divide of immediates, an
-// operation no group of the lowering writes yet
+// A block of one guest instruction at 0x1000: a count of leading sign bits of an
+// immediate, an operation no group of the lowering writes yet
 void buildUnlowered(SemanticBlock& block)
 {
     const SemanticType type = SemanticType::integer(64);
     block.beginGuestInstruction(ProcessorAddress(
                 ProcessorAddress::PROCESSOR_64, 0x1000), 4);
-    block.append(SemanticInstruction(SemanticOperation::OP_DIVIDE_SIGNED, type,
+    block.append(SemanticInstruction(SemanticOperation::OP_COUNT_LEADING_SIGN_BITS, type,
                                      block.newTemporary(type), imm(1), imm(2)));
 }
 
@@ -132,8 +134,8 @@ public:
         TESTS_ASSERT(target->takesFloatEnvironmentAtEntry());
     }
 
-    // The legalizer refuses a signed divide for the RV64 target (no group writes
-    // it yet), and lowerBlock() throws a failure which names RV64, the
+    // The legalizer refuses a count of leading sign bits for the RV64 target (no
+    // group writes it yet), and lowerBlock() throws a failure which names RV64, the
     // operation and the guest address
     void testRefusals()
     {
@@ -212,8 +214,7 @@ public:
         }
     }
 
-    // getEntryFrm() for the guests and the dynamic modes; the other modes and
-    // guests are refused
+    // getEntryFrm() for the guests and the dynamic modes; RMM is checked below
     void testEntryFrm()
     {
         uint checked = 0;
@@ -226,8 +227,17 @@ public:
             }
         TESTS_ASSERT(checked == 12);
 
-        // RMM is a static mode, not a dynamic one
-        TESTS_EXCEPTION(RV64Lowering::getEntryFrm(OpcodeSubsystems::DISASSEMBLER_RISCV_64,
+        // RMM is frm 4 on a RISC-V guest (32 and 64 bit); the ARM and IA-32
+        // control registers have no RMM, so the guests of those are refused
+        TESTS_ASSERT(RV64Lowering::getEntryFrm(OpcodeSubsystems::DISASSEMBLER_RISCV_64,
+                                SemanticOperation::ROUND_NEAREST_AWAY) == 4);
+        TESTS_ASSERT(RV64Lowering::getEntryFrm(OpcodeSubsystems::DISASSEMBLER_RISCV_32,
+                                SemanticOperation::ROUND_NEAREST_AWAY) == 4);
+        TESTS_EXCEPTION(RV64Lowering::getEntryFrm(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE,
+                                SemanticOperation::ROUND_NEAREST_AWAY));
+        TESTS_EXCEPTION(RV64Lowering::getEntryFrm(OpcodeSubsystems::DISASSEMBLER_INTEL_32,
+                                SemanticOperation::ROUND_NEAREST_AWAY));
+        TESTS_EXCEPTION(RV64Lowering::getEntryFrm(OpcodeSubsystems::DISASSEMBLER_AMD_64,
                                 SemanticOperation::ROUND_NEAREST_AWAY));
         TESTS_EXCEPTION(RV64Lowering::getEntryFrm(OpcodeSubsystems::DISASSEMBLER_RISCV_64,
                                 SemanticOperation::ROUND_TO_ODD));
