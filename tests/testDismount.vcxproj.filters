@@ -72,6 +72,9 @@
     <ClCompile Include="TestRV64LoweringAlu.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestRV64LoweringInteger.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestRV64LoweringDriver.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
