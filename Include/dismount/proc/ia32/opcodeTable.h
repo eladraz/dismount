@@ -68,6 +68,8 @@ extern RegisterDescription gAmd64SIMDRegisters[AMD64_NUMBER_OF_REGISTERS];
 extern RegisterDescription gAmd64YMMRegisters[AMD64_NUMBER_OF_REGISTERS];
 // cr0 .. cr8 (cr8 is encoded with REX.R and the number 0)
 extern RegisterDescription gAmd64ControlRegisters[AMD64_NUMBER_OF_CONTROL_REGISTERS];
+// dr0 .. dr15 (dr8 .. dr15 are encoded with REX.R)
+extern RegisterDescription gAmd64DebugRegisters[AMD64_NUMBER_OF_REGISTERS];
 
 /*
  * The different GP registers values

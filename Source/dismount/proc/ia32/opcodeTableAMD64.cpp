@@ -52,6 +52,13 @@ RegisterDescription gAmd64ControlRegisters[AMD64_NUMBER_OF_CONTROL_REGISTERS] = 
     {"cr8"}
 };
 
+RegisterDescription gAmd64DebugRegisters[AMD64_NUMBER_OF_REGISTERS] = {
+    {"dr0"},  {"dr1"},  {"dr2"},  {"dr3"},
+    {"dr4"},  {"dr5"},  {"dr6"},  {"dr7"},
+    {"dr8"},  {"dr9"},  {"dr10"}, {"dr11"},
+    {"dr12"}, {"dr13"}, {"dr14"}, {"dr15"}
+};
+
 // One byte opcodes of 64 bit mode, searched before gIa32OneByteOpcodeTable
 const OpcodeEntry gAmd64OneByteOpcodeTable[] = {
     // Name         PREFIX  MASK   FIRST-OPERAND            SECONDS-OPERAND               THIRD-OPERAND    MODRM-FILTER      UNSIGNED  ALTERING                 MANDATORY  MODE64

@@ -95,7 +95,9 @@ bool IA32Opcode::isBranch() const
 
 bool IA32Opcode::isSwitch() const
 {
-    return ((0xFF == m_opcodeData[0]) && (0x24 == m_modrm.m_packed) && // Near JMP
+    // The opcode follows the prefixes, so the first byte of the instruction
+    // is not the opcode when a prefix is present
+    return ((0xFF == m_lastOpcodeByte) && (0x24 == m_modrm.m_packed) && // Near JMP
             (2 == m_sib.m_bits.m_scale) &&                             // Scaled index is DWORD
             (ia32dis::IA32_GP32_EBP == m_sib.m_bits.m_base) &&         // disp32
             (ia32dis::IA32_GP32_ESP != m_sib.m_bits.m_index));         // Register valid

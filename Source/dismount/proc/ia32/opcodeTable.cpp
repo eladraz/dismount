@@ -103,7 +103,7 @@ const ModRMTranslation gIa32ModRM16[MODRM_MODE_COUNT][MODRM_RM_COUNT] = {
      { true, IA32_GP16_BP, IA32_GP16_DI, 0, false, false },
      { true, IA32_GP16_SI, NO_REGISTER,  0, false, false },
      { true, IA32_GP16_DI, NO_REGISTER,  0, false, false },
-     { true, NO_REGISTER,  NO_REGISTER,  2, true,  false },
+     { true, NO_REGISTER,  NO_REGISTER,  2, false, false },
      { true, IA32_GP16_BX, NO_REGISTER,  0, false, false }},
      // Mode 01
     {{ true, IA32_GP16_BX, IA32_GP16_SI, 1, true,  false },
@@ -204,8 +204,8 @@ const OpcodeEntry gIa32TwoBytesOpcodeTable[] = {
     // Name        PREFIX  MASK   FIRST-OPERAND        SECONDS-OPERAND       THIRD-OPERAND        MODRM-FILTER                      UNSIGNED  ALTERING        EXAMPLE
     {"sldt",       0x00,   0xFF,  OPND_MODRM_WORDPTR,  OPND_NO_OPERAND,      OPND_NO_OPERAND,     MODRM_MOD_MEM11 | MODRM_MOD_000,  true,     Opcode::FLOW_NO_ALTER}, // sldt    word ptr [edx+306h]
     {"str",        0x00,   0xFF,  OPND_MODRM_WORDPTR,  OPND_NO_OPERAND,      OPND_NO_OPERAND,     MODRM_MOD_MEM11 | MODRM_MOD_001,  true,     Opcode::FLOW_NO_ALTER}, // str     word ptr [edx+304h]
-    {"lldt",       0x00,   0xFF,  OPND_GP_16_32BIT,    OPND_NO_OPERAND,      OPND_NO_OPERAND,     MODRM_MOD_MEM11 | MODRM_MOD_010,  true,     Opcode::FLOW_NO_ALTER}, // lldt    ax
-    {"ltr",        0x00,   0xFF,  OPND_GP_16_32BIT,    OPND_NO_OPERAND,      OPND_NO_OPERAND,     MODRM_MOD_MEM11 | MODRM_MOD_011,  true,     Opcode::FLOW_NO_ALTER}, // ltr     word ptr [edx+304h]
+    {"lldt",       0x00,   0xFF,  OPND_MODRM_WORDPTR,  OPND_NO_OPERAND,      OPND_NO_OPERAND,     MODRM_MOD_MEM11 | MODRM_MOD_010,  true,     Opcode::FLOW_NO_ALTER}, // lldt    ax
+    {"ltr",        0x00,   0xFF,  OPND_MODRM_WORDPTR,  OPND_NO_OPERAND,      OPND_NO_OPERAND,     MODRM_MOD_MEM11 | MODRM_MOD_011,  true,     Opcode::FLOW_NO_ALTER}, // ltr     word ptr [edx+304h]
     {"sgdt",       0x01,   0xFF,  OPND_MODRM_dWORDPTR, OPND_NO_OPERAND,      OPND_NO_OPERAND,     MODRM_MOD_MEMORY | MODRM_MOD_000,  true,     Opcode::FLOW_NO_ALTER}, // sgdt    fword ptr [edx+2F6h]
     {"sidt",       0x01,   0xFF,  OPND_MODRM_dWORDPTR, OPND_NO_OPERAND,      OPND_NO_OPERAND,     MODRM_MOD_MEMORY | MODRM_MOD_001,  true,     Opcode::FLOW_NO_ALTER}, // sidt    fword ptr [edx+2FEh]
     {"lgdt",       0x01,   0xFF,  OPND_MODRM_dWORDPTR, OPND_NO_OPERAND,      OPND_NO_OPERAND,     MODRM_MOD_MEMORY | MODRM_MOD_010,  true,     Opcode::FLOW_NO_ALTER}, // lgdt    fword ptr [edx+2F6h]

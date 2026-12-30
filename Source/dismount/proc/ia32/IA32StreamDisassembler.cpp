@@ -104,6 +104,11 @@ OpcodePtr IA32StreamDisassembler::next()
             for (uint i = 0; i < ia32dis::IA32_NUMBER_OF_PREFIXS; i++)
                 if (nextByte == ia32dis::gIa32PrefixTable[i].m_opcode)
                 {
+                    // The prefix table holds at most MAX_PREFIX entries; more
+                    // prefixes than that (or an instruction longer than 15
+                    // bytes) is not a valid encoding
+                    if (prefixsCount >= ia32dis::MAX_PREFIX)
+                        CHECK_FAIL();
                     prefixs[prefixsCount] = nextByte;
                     prefixsCount++;
                     // Eat the prefix which change the instruction encoding
@@ -687,6 +692,9 @@ bool IA32StreamDisassembler::filterModRM(
 
 void IA32StreamDisassembler::appendByte(uint8 ops)
 {
+    // Intel SDM: an instruction is at most 15 bytes
+    if (m_opcodeData.getSize() >= 15)
+        CHECK_FAIL();
     m_opcodeData.changeSize(m_opcodeData.getSize() + 1);
     m_opcodeData[m_opcodeData.getSize() - 1] = ops;
 }
@@ -695,6 +703,8 @@ void IA32StreamDisassembler::appendBuffer(uint8* ops, uint length)
 {
     // Append the displacement
     uint pos = m_opcodeData.getSize();
+    if (pos + length > 15)
+        CHECK_FAIL();
     m_opcodeData.changeSize(pos + length);
     for (uint j = 0; j < length; j++)
         m_opcodeData[pos + j] = ops[j];

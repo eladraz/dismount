@@ -291,8 +291,17 @@ uint IA32IntelNotation::parseOperandAddress(ProcessorAddress& address)
     switch (m_opcode->m_opcode->m_firstOperand)
     {
     case ia32dis::OPND_MODRM_dWORDPTR:
-        // Verify the operand is only a displacement
-        if ((0 == m_opcode->m_modrm.m_bits.m_mod) &&
+        // Verify the operand is only a displacement. A 16 bit address uses
+        // [disp16] (mod 00, r/m 6); a 32 bit address uses [disp32]
+        if (m_opcode->m_addressSize == IntegerEncoding::INTEGER_16BIT)
+        {
+            if ((0 == m_opcode->m_modrm.m_bits.m_mod) &&
+                (ia32dis::IA32_GP16_SI == m_opcode->m_modrm.m_bits.m_rm))
+                address = ProcessorAddress(ProcessorAddress::PROCESSOR_16,
+                                           m_opcode->m_displacement);
+            else
+                return ia32dis::OPND_NO_OPERAND;
+        } else if ((0 == m_opcode->m_modrm.m_bits.m_mod) &&
             ((ia32dis::IA32_GP32_EBP == m_opcode->m_modrm.m_bits.m_rm) ||
                 ((ia32dis::IA32_GP32_ESP == m_opcode->m_modrm.m_bits.m_rm) &&
                  (ia32dis::IA32_GP32_ESP == m_opcode->m_sib.m_bits.m_index) &&
@@ -807,12 +816,12 @@ cString IA32IntelNotation::getModrmString(ia32dis::OperandType type) const
             switch (m_opcode->m_displacementLength)
             {
             case 1: ret+= m_dataFormatter.translateUint8(displacement); break;
-            case 2: if (is32bit())
-                        ret+= m_dataFormatter.translateUint16(displacement);
-                    else
+            case 2: if (m_opcode->m_addressSize == IntegerEncoding::INTEGER_16BIT)
                         ret+= m_dataFormatter.translateAbsoluteAddress(
                             ProcessorAddress(ProcessorAddress::PROCESSOR_16,
                                              displacement));
+                    else
+                        ret+= m_dataFormatter.translateUint16(displacement);
                     break;
             case 4: if (is32bit())
                         ret+= m_dataFormatter.translateAbsoluteAddress(
@@ -874,8 +883,9 @@ cString IA32IntelNotation::stringOperand(ia32dis::OperandType type) const
             ia32dis::gIa32ControlRegisters[m_opcode->m_modrm.m_bits.m_regOpcode].
                 m_name;
     case ia32dis::OPND_DBG_MODRM:
-        return ia32dis::gIa32DebugRegisters[m_opcode->m_modrm.m_bits.m_regOpcode].
-            m_name;
+        return is64bit() ? ia32dis::gAmd64DebugRegisters[regField].m_name :
+            ia32dis::gIa32DebugRegisters[m_opcode->m_modrm.m_bits.m_regOpcode].
+                m_name;
     case ia32dis::OPND_GP_NATIVE_RM:
         return getGeneralRegister(rmField, is64bit() ? 64 : 32);
 
