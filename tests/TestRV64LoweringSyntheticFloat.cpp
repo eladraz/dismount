@@ -20,9 +20,10 @@
  * counted per reason; the first rows of each reason are printed. Any other
  * refusal is a failure.
  *
- * A ROUND_DYNAMIC entry runs in each of the four dynamic rounding modes: the RV64
- * backends (LoweringBackendRv64.h) enter the block with the mode's frm, and the
- * cases of every mode are counted, run or skipped.
+ * A ROUND_DYNAMIC entry runs in each dynamic rounding mode of its guest: the four
+ * static IEEE modes for ARM (FPCR has no RMM), and those four plus RMM (frm 4) for
+ * RISC-V. The RV64 backends (LoweringBackendRv64.h) enter the block with the mode's
+ * frm, and the cases of every mode are counted, run or skipped.
  *
  * Float results are compared as the runner of the harness compares them: the
  * destination register bit for bit (loweringdiff::runPreparedCase). Every failure
@@ -64,34 +65,37 @@ namespace {
 // and feature set. The skipped cases are the legalizer's refusals, printed per
 // reason. The floors are the counts measured on the devpod (the lift-back, which
 // runs every host); the native counts are the ones of the riscv64 host
-const uint kRequireNativeFloatCases = 329024;
-const uint kRequireNativeConvertCases = 179609;
-const uint kRequireNativeClassifyCases = 1792;
-const uint kRequireNativeRoundCases = 4275;
-const uint kRequireNativeFusedCases = 897600;
-const uint kRequireLiftBackFloatCases = 329024;
-const uint kRequireLiftBackConvertCases = 179609;
-const uint kRequireLiftBackClassifyCases = 1792;
-const uint kRequireLiftBackRoundCases = 4275;
-const uint kRequireLiftBackFusedCases = 897600;
+const uint kRequireNativeFloatCases = 415160;
+const uint kRequireNativeConvertCases = 205396;
+const uint kRequireNativeClassifyCases = 2240;
+const uint kRequireNativeRoundCases = 4750;
+const uint kRequireNativeFusedCases = 1009800;
+const uint kRequireLiftBackFloatCases = 415160;
+const uint kRequireLiftBackConvertCases = 205396;
+const uint kRequireLiftBackClassifyCases = 2240;
+const uint kRequireLiftBackRoundCases = 4750;
+const uint kRequireLiftBackFusedCases = 1009800;
 
 // The skipped entries listed per reason
 const uint kListedSkipRows = 3;
 
 // The rounding modes of a ROUND_DYNAMIC entry (index 0 is nearest even, the mode of
-// the static entries)
-const uint DYNAMIC_MODE_COUNT = 4;
-const SemanticOperation::RoundingMode kDynamicModes[DYNAMIC_MODE_COUNT] = {
+// the static entries). The first four are the modes of an ARM guest; RMM (index 4)
+// is the fifth mode of a RISC-V guest only
+const uint ARM_DYNAMIC_MODE_COUNT = 4;
+const uint RISCV_DYNAMIC_MODE_COUNT = 5;
+const SemanticOperation::RoundingMode kDynamicModes[RISCV_DYNAMIC_MODE_COUNT] = {
     SemanticOperation::ROUND_NEAREST_EVEN,
     SemanticOperation::ROUND_TOWARD_POSITIVE,
     SemanticOperation::ROUND_TOWARD_NEGATIVE,
-    SemanticOperation::ROUND_TOWARD_ZERO };
+    SemanticOperation::ROUND_TOWARD_ZERO,
+    SemanticOperation::ROUND_NEAREST_AWAY };
 // The values of the guest's rounding field for the modes above, from the
 // architecture manuals (not from the lowering): ARM FPCR.RMode (bits 23:22) is RN 0,
-// RP 1, RM 2, RZ 3; RISC-V fcsr.frm (bits 7:5) is RNE 0, RTZ 1, RDN 2, RUP 3. The
-// interpreter reads the same field of the guest's control register
-const uint kArmRoundingField[DYNAMIC_MODE_COUNT] = { 0, 1, 2, 3 };
-const uint kRiscvRoundingField[DYNAMIC_MODE_COUNT] = { 0, 3, 2, 1 };
+// RP 1, RM 2, RZ 3; RISC-V fcsr.frm (bits 7:5) is RNE 0, RTZ 1, RDN 2, RUP 3, RMM 4.
+// The interpreter reads the same field of the guest's control register
+const uint kArmRoundingField[ARM_DYNAMIC_MODE_COUNT] = { 0, 1, 2, 3 };
+const uint kRiscvRoundingField[RISCV_DYNAMIC_MODE_COUNT] = { 0, 3, 2, 1, 4 };
 const uint kArmRoundingOffset = 22;
 const uint kRiscvRoundingOffset = 5;
 
@@ -112,12 +116,20 @@ loweringdiff::PreparedInput guestControlInput(bool isArm, uint modeIndex)
     return input;
 }
 
-// The cases of an entry: every sample, once per rounding mode of a dynamic entry
+// The rounding modes an entry runs in: one for a static entry, and for a dynamic
+// one the modes of its guest (ARM has four, RISC-V five)
+uint modeCount(const FloatCase& entry)
+{
+    if (entry.m_rounding != SemanticOperation::ROUND_DYNAMIC)
+        return 1;
+    return (entry.m_kind == KIND_ARM64_UCVTF) ? ARM_DYNAMIC_MODE_COUNT :
+                                                RISCV_DYNAMIC_MODE_COUNT;
+}
+
+// The cases of an entry: every sample, once per rounding mode of the entry
 uint entryCases(const FloatCase& entry)
 {
-    const uint modes = (entry.m_rounding == SemanticOperation::ROUND_DYNAMIC) ?
-                       DYNAMIC_MODE_COUNT : 1;
-    return entry.m_sampleCount * modes;
+    return entry.m_sampleCount * modeCount(entry);
 }
 
 // The refusals that skip an entry: the legalizer's (the target has no lowering of
@@ -269,13 +281,12 @@ void FloatRun::runSamples(const FloatCaseTable& table, const FloatCase& entry, u
 }
 
 // Run one entry: lowered once for its guest, then run on its samples. A dynamic
-// entry runs its samples in each of the four rounding modes (the backend enters
+// entry runs its samples in each rounding mode of its guest (the backend enters
 // the block with the mode's frm)
 void FloatRun::runEntry(const FloatCaseTable& table, const FloatCase& entry)
 {
     const bool isArm = (entry.m_kind == KIND_ARM64_UCVTF);
-    const bool isDynamic = (entry.m_rounding == SemanticOperation::ROUND_DYNAMIC);
-    const uint modes = isDynamic ? DYNAMIC_MODE_COUNT : 1;
+    const uint modes = modeCount(entry);
     const ArchitectureDescriptionPtr guest = FloatCaseTable::guestOf(entry);
     m_backend.setGuest(isArm ? OpcodeSubsystems::DISASSEMBLER_ARM_64_LE :
                                OpcodeSubsystems::DISASSEMBLER_RISCV_64);
@@ -363,12 +374,7 @@ void runOn(const FloatCaseTable& table, Part part, loweringdiff::LoweringBackend
     for (uint e = 0; e < table.getCount(); e++)
     {
         if (table.getCase(e).m_part == part)
-        {
-            const FloatCase& entry = table.getCase(e);
-            total += entry.m_sampleCount *
-                     ((entry.m_rounding == SemanticOperation::ROUND_DYNAMIC) ?
-                      DYNAMIC_MODE_COUNT : 1);
-        }
+            total += entryCases(table.getCase(e));
     }
     TESTS_ASSERT(run.getRun() + run.getSkipped() == total);
     TESTS_ASSERT(run.getFailed() == 0);
