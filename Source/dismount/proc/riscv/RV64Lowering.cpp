@@ -5,9 +5,8 @@
  * the register map validation, the slots (with the state bias), the constants
  * and operands, the local labels with the relaxation of their branches, the
  * finish of a block, and the patch of its references. The coverage predicates
- * and the rounding fields are here too. The group methods are refusals until
- * their group files exist: each group file defines its own and removes the
- * stub from this file. The conventions are documented in RV64Lowering.h.
+ * and the rounding fields are here too. Each operation group has its own file.
+ * The conventions are documented in RV64Lowering.h.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -77,9 +76,6 @@ void lowerOnce(const SemanticBlock& block, const SemanticRegisterMap& registerMa
 } // namespace
 
 namespace rv64lowering {
-
-// The coverage of the groups which are not written yet answers false
-bool isSupportedVector(SemanticOperation::Operation, const SemanticType&) { return false; }
 
 rv64::Rounding getRoundingField(SemanticOperation::RoundingMode mode)
 {
@@ -193,10 +189,6 @@ bool RV64BlockLowering::lowerOperation(const SemanticInstruction& instruction)
     fail("the operation is not implemented");
     return false;
 }
-
-// The group methods: each answers false until its group file is written. The
-// group file defines the method and removes the stub from this file
-bool RV64BlockLowering::lowerVector(const SemanticInstruction&) { return false; }
 
 uint RV64BlockLowering::getCodeOffset() const
 {
