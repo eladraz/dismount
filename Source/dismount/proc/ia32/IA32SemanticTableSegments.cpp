@@ -560,10 +560,8 @@ void liftLoadFarPointer(Context& c)
     }
     const uint bits = c.getOperand(0).m_bits;
     SemanticOperand address = c.getAddress(1);
-    const uint addressBits = address.getType().getTotalBits();
     SemanticOperand offset = c.load(address, integerType(bits));
-    SemanticOperand selector = c.load(c.emit(Op::OP_ADD, address.getType(), address,
-                                             immediate(c, bits / 8, addressBits)),
+    SemanticOperand selector = c.load(c.getAddressPlus(1, bits / 8),
                                       integerType(16));
     loadSegmentRegister(c, SEGMENT, selector);
     c.write(0, offset);
@@ -598,10 +596,7 @@ void liftFarBranch(Context& c)
         CHECK(operand.m_kind == IA32DecodedOperand::KIND_MEMORY);
         SemanticOperand address = c.getAddress(0);
         offset = resize(c, c.load(address, integerType(bits)), nativeBits);
-        selector = c.load(c.emit(Op::OP_ADD, address.getType(), address,
-                                 immediate(c, bits / 8,
-                                           address.getType().getTotalBits())),
-                          integerType(16));
+        selector = c.load(c.getAddressPlus(0, bits / 8), integerType(16));
     }
     offset = snapshot(c, offset);
 
@@ -762,7 +757,7 @@ void liftFarReturn(Context& c)
         if (IS_IRET && (bits == 32) && !is64)
             c.branchIf(isSet(c, snapshot(c, flags), (uint32)1 << 17), notLifted);
         FarTarget target = checkFarTarget(c, resize(c, selector16, 32), offsetNative,
-                                          true, false, notLifted);
+                                          true, true, notLifted);
         if (IS_IRET && is64)
         {
             SemanticOperand ss16 = snapshot(c, resize(c, newSs, 16));

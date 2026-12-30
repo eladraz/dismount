@@ -1644,7 +1644,7 @@ public:
         check(foldArm64Carry(), 12, 0, 0x65F12128B694149FULL);
         check(foldIa32Carry(), 6, 0, 0x95F8FB19B223C48AULL);
         check(foldInteger(), 127, 0, 0x5E56E42177EEB1ABULL);
-        check(foldX87(), 8035, 0, 0xFB294F9FC61603A8ULL);
+        check(foldX87(), 8035, 0, 0x3C0EE97E680FECC6ULL);
         check(foldFloat(), 570, 0, 0x8ADFB07C63D6886EULL);
         check(foldWide(), 2017, 0, 0xAE62784B1A97D614ULL);
 

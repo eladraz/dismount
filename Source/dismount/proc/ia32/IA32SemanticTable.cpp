@@ -593,8 +593,7 @@ void liftBound(Context& c)
     // The upper bound follows the lower bound in memory
     SemanticOperand lowerAddress = c.getAddress(1);
     SemanticOperand lower = c.load(lowerAddress, type);
-    SemanticOperand upperAddress = c.emit(Op::OP_ADD, integerType(32),
-                                          lowerAddress, immediate(c, bits / 8, 32));
+    SemanticOperand upperAddress = c.getAddressPlus(1, bits / 8);
     SemanticOperand upper = c.load(upperAddress, type);
     SemanticOperand isAbove = compare(c, Op::COND_SIGNED_GREATER_EQUAL, index, lower);
     SemanticOperand isBelow = compare(c, Op::COND_SIGNED_LESS_EQUAL, index, upper);
@@ -1303,7 +1302,18 @@ void liftCmpxchg(Context& c)
     // The accumulator gets the old value, and the destination the source if
     // they were equal
     SemanticOperand newDestination = c.emit(Op::OP_SELECT, type, isEqual, source, old);
+    // The accumulator is written only when the compare fails. In 64 bit mode
+    // a 32 bit write of eax clears the upper half of rax, so a successful
+    // compare must leave the accumulator alone
+    SemanticOperand skip;
+    if (c.is64BitMode())
+    {
+        skip = c.newLabel();
+        c.branchIf(isEqual, skip);
+    }
     c.move(accumulator, old);
+    if (c.is64BitMode())
+        c.placeLabel(skip);
     if (!isLocked)
         c.write(0, newDestination);
 }

@@ -136,6 +136,13 @@ public:
     SemanticOperand getAddress(uint index);
 
     /*
+     * Return the address of memory operand 'index', plus 'offset' bytes.
+     * The offset wraps at the address size, so a 16 bit operand near the
+     * end of the segment continues at offset 0
+     */
+    SemanticOperand getAddressPlus(uint index, uint offset);
+
+    /*
      * Return the offset of memory operand 'index' without the segment base
      * (lea)
      */

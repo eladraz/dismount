@@ -1400,14 +1400,14 @@ void liftLoadControl(Context& c)
     synchronizeSummary(c);
 }
 
-// Return the address 'address' + offset
+// Return the address of the memory operand, plus 'offset' bytes. The add
+// wraps at the address size: a 16 bit offset near 0xffff continues at 0
 SemanticOperand offsetAddress(Context& c, const SemanticOperand& address,
                               uint offset)
 {
     if (offset == 0)
         return address;
-    const uint bits = address.getType().getTotalBits();
-    return c.emit(Op::OP_ADD, integerType(bits), address, immediate(c, offset, bits));
+    return c.getAddressPlus(0, offset);
 }
 
 // Return the 2 bit tag of the physical register i for the tag word: 0 valid, 1

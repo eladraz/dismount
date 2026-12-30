@@ -302,6 +302,20 @@ SemanticOperand IA32LiftContext::getAddress(uint index)
     return address;
 }
 
+SemanticOperand IA32LiftContext::getAddressPlus(uint index, uint offset)
+{
+    CHECK(index < 3);
+    if (offset == 0)
+        return getAddress(index);
+
+    // Add the displacement in the address size, then apply the segment base
+    const IA32DecodedOperand& operand = getOperand(index);
+    const SemanticType addressType = SemanticType::integer(operand.m_addressBits);
+    SemanticOperand moved = emit(Op::OP_ADD, addressType, getOffset(index),
+                                 getImmediate(offset, addressType));
+    return getLinearAddress(operand.m_segment, moved);
+}
+
 SemanticOperand IA32LiftContext::getRegister(uint registerId) const
 {
     return SemanticOperand::registerOperand(registerId,
