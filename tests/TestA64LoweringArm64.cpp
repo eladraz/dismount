@@ -25,7 +25,7 @@ namespace {
 // The rows the native run must pass on an arm64 host, and the rows the lift-back run
 // must pass on every host. Each lowering group that covers more rows raises the
 // constant to the new passed count, so a drop of the count fails the test
-const uint kRequireNativeRows = 2114;
+const uint kRequireNativeRows = 2752;
 
 // The ARM64 rows for the A64 target: the state is x28 and the memory base x27
 // (the lowering contract). A row the lowering refuses is a skip with its reason

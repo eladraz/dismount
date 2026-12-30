@@ -177,8 +177,58 @@ jobs:
         run: grep -E "error|undefined reference|cannot find" build.log | head -20 | sed 's/^/::error::/' || true
 
       - name: Run unit tests
+        shell: bash
         working-directory: dismount
-        run: ./out/bin/test_dismount
+        run: |
+          set -o pipefail
+          ./out/bin/test_dismount 2>&1 | tee test.log
+
+      # The A64 lowering runs natively on an arm64 host: the suites report how many
+      # rows ran there (a skipped native run prints 0 run)
+      - name: Check A64 native ran
+        if: runner.arch == 'ARM64'
+        shell: bash
+        working-directory: dismount
+        run: |
+          for suite in "arm64 a64 native" "riscv a64 native" "riscv module a64 native" "riscv rv64i a64 native" \
+                       "integer a64 native" "integer arm64 carry a64 native" "float a64 native" "convert a64 native" \
+                       "round a64 native" "classify a64 native" "fused a64 native" "x86-64 baseline64.asm a64 native"; do
+            grep -E "$suite: [1-9][0-9]* run" test.log || { echo "::error::$suite did not run natively"; exit 1; }
+          done
+
+      # The instruction words of the A64 emitter are compared with llvm-mc
+      - name: Check A64 words with llvm-mc
+        if: matrix.os == 'ubuntu-latest' && matrix.cc == 'default' && matrix.build_type == 'Release'
+        working-directory: dismount
+        run: |
+          sudo apt-get install -y llvm
+          MC=$(command -v llvm-mc || ls /usr/bin/llvm-mc-* | tail -1)
+          python3 tests/arm/tools/a64_golden.py --llvm-mc "$MC" --strict
+
+      # Generated code needs the JIT entitlement under the hardened runtime. The
+      # hosted runner does not enforce the hardened runtime, so these two steps
+      # check that the suite neither crashes nor fails when signed that way and
+      # print the code memory path that ran; the fallback without the entitlement
+      # is not proven by them
+      - name: Run the A64 lowering under the hardened runtime
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        working-directory: dismount
+        run: |
+          codesign -f -s - --options runtime --entitlements tests/arm/tools/allow-jit.plist out/bin/test_dismount
+          XSTL_TEST_FILTER=A64Lowering ./out/bin/test_dismount 2>&1 | tee jit.log
+          grep -E "A64 native code memory" jit.log
+          grep -E "arm64 a64 native: [1-9][0-9]* run, 0 failed" jit.log
+
+      - name: Run the A64 lowering without the JIT entitlement
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        working-directory: dismount
+        run: |
+          codesign -f -s - --options runtime out/bin/test_dismount
+          XSTL_TEST_FILTER=A64Lowering ./out/bin/test_dismount 2>&1 | tee nojit.log
+          grep -E "A64 native code memory" nojit.log
+          grep -E "arm64 a64 native: [0-9]+ run, 0 failed|arm64 a64 native: 0 run" nojit.log
 
       - name: Check assembler error reporting
         working-directory: dismount

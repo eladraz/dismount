@@ -302,15 +302,27 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/LoweringDifferential.cpp
 		tests/LoweringRowsArm64.cpp
 		tests/LoweringRowsRiscv.cpp
+		tests/LoweringCasesInteger.cpp
+		tests/LoweringCasesCarry.cpp
+		tests/LoweringCasesWide.cpp
+		tests/LoweringCasesFloat.cpp
 		tests/TestA64LoweringCore.cpp
 		tests/TestA64LoweringMemory.cpp
 		tests/TestA64LoweringAtomic.cpp
 		tests/TestA64LoweringAlu.cpp
+		tests/TestA64LoweringConvert.cpp
+		tests/TestA64LoweringFloat.cpp
+		tests/TestA64LoweringFloatRules.cpp
 		tests/TestA64LoweringWide.cpp
+		tests/TestA64LoweringVector.cpp
 		tests/TestA64LoweringInteger.cpp
 		tests/TestA64LoweringModule.cpp
 		tests/TestA64LoweringArm64.cpp
 		tests/TestA64LoweringRiscv.cpp
+		tests/TestA64LoweringCarry.cpp
+		tests/TestA64LoweringSynthetic.cpp
+		tests/TestA64LoweringSyntheticWide.cpp
+		tests/TestA64LoweringSyntheticFloat.cpp
 		tests/TestSemanticFloatRiscv.cpp
 		tests/TestArm64Semantics.cpp
 		tests/TestArm64SemanticsSve.cpp

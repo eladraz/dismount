@@ -157,6 +157,24 @@ const char* const MNEMONICS[] = {
 };
 const uint MNEMONIC_COUNT = sizeof(MNEMONICS) / sizeof(MNEMONICS[0]);
 
+// The mnemonics of the RV64I base instructions: the 230 rows of the AMD64 suite's
+// RV64I pass (gRv64iMnemonics). The system and fence instructions are left out
+// (they lower to traps and orderings), and so are the pseudo-instructions (they
+// are the same encodings as the base instructions)
+const char* const RV64I_MNEMONICS[] = {
+    "add", "sub", "and", "or", "xor", "addi", "andi", "ori", "xori",
+    "addw", "subw", "addiw",
+    "sll", "srl", "sra", "slli", "srli", "srai",
+    "sllw", "srlw", "sraw", "slliw", "srliw", "sraiw",
+    "slt", "sltu", "slti", "sltiu",
+    "lui", "auipc",
+    "lb", "lh", "lw", "ld", "lbu", "lhu", "lwu",
+    "sb", "sh", "sw", "sd",
+    "beq", "bne", "blt", "bge", "bltu", "bgeu",
+    "jal", "jalr"
+};
+const uint RV64I_MNEMONIC_COUNT = sizeof(RV64I_MNEMONICS) / sizeof(RV64I_MNEMONICS[0]);
+
 // The rows of the module mode that compute with the pc of the module and
 // address memory with it. Their memory window is placed at the module address
 // of the first auipc plus 0x1000 (windowBase()), so the loads and the stores
@@ -596,6 +614,42 @@ void considerAllRiscv(loweringdiff::LoweringSuite& suite, bool isModule)
     {
         for (uint i = 0; i < sizeof(MODULE_ROWS) / sizeof(MODULE_ROWS[0]); i++)
             considerModuleRow(suite, MODULE_ROWS[i]);
+    }
+}
+
+// The position of a name in RV64I_MNEMONICS, or -1
+static int rv64iMnemonicIndex(const char* name, uint length)
+{
+    for (uint i = 0; i < RV64I_MNEMONIC_COUNT; i++)
+    {
+        if ((strlen(RV64I_MNEMONICS[i]) == length) &&
+            (strncmp(RV64I_MNEMONICS[i], name, length) == 0))
+            return (int)i;
+    }
+    return -1;
+}
+
+// The RV64I rows: the 4 byte rows (8 hex digits of code) whose mnemonic is in
+// RV64I_MNEMONICS. The same selection as the AMD64 suite's RV64I rows
+void considerRv64iRows(loweringdiff::LoweringSuite& suite)
+{
+    static const RiscvRow rows[] = { RISCV64_SEMANTIC_ROWS };
+    for (uint i = 0; (i < sizeof(rows) / sizeof(rows[0])) && (rows[i].m_text != NULL); i++)
+    {
+        if (strlen(rows[i].m_code) != 8)
+            continue;
+        uint length = 0;
+        while ((rows[i].m_text[length] != 0) && (rows[i].m_text[length] != ' '))
+            length++;
+        const int index = rv64iMnemonicIndex(rows[i].m_text, length);
+        if (index < 0)
+            continue;
+        loweringdiff::RowDesc desc;
+        desc.m_text = rows[i].m_text;
+        desc.m_index = (uint)index;
+        desc.m_variant = VARIANT_NORMAL;
+        desc.m_data = &rows[i];
+        suite.runRow(desc);
     }
 }
 

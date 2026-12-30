@@ -62,6 +62,12 @@ using namespace riscvdis;
 extern const char* const MNEMONICS[];
 extern const uint MNEMONIC_COUNT;
 
+// The mnemonics of the RV64I base instructions (defined in LoweringRowsRiscv.cpp).
+// They are the set of the AMD64 suite's RV64I rows (gRv64iMnemonics in
+// TestSemanticLowering.cpp), which the census MNEMONICS doesn't cover in full
+extern const char* const RV64I_MNEMONICS[];
+extern const uint RV64I_MNEMONIC_COUNT;
+
 using loweringdiff::CASES_PER_ROW;
 using loweringdiff::STATE_BUFFER_SIZE;
 using loweringdiff::STATE_CLEAR_SIZE;
@@ -142,6 +148,11 @@ RowWords rowWords(const loweringdiff::RowDesc& row);
 // The rows of the suite (the base rows, the calls, the atomics, the fused and,
 // for the module suite, the module rows). Shared with TestA64LoweringRiscv.cpp
 void considerAllRiscv(loweringdiff::LoweringSuite& suite, bool isModule);
+
+// The RV64I rows: the 4 byte rows of the table whose mnemonic is in RV64I_MNEMONICS
+// (the suite's mnemonics are RV64I_MNEMONICS, and the rows of the calls, the
+// atomics and the fused forms are not in it)
+void considerRv64iRows(loweringdiff::LoweringSuite& suite);
 
 // The rows: { code bytes (hex, memory order), text, setup, expected }. The
 // expected text is not used: the oracle is the interpreter

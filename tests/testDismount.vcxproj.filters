@@ -153,6 +153,18 @@
     <ClCompile Include="LoweringRowsRiscv.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="LoweringCasesInteger.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="LoweringCasesCarry.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="LoweringCasesWide.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="LoweringCasesFloat.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestA64LoweringCore.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -165,7 +177,19 @@
     <ClCompile Include="TestA64LoweringAlu.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestA64LoweringConvert.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringFloat.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringFloatRules.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestA64LoweringWide.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringVector.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestA64LoweringInteger.cpp">
@@ -178,6 +202,18 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestA64LoweringRiscv.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringCarry.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringSynthetic.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringSyntheticWide.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringSyntheticFloat.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestSemanticFloatRiscv.cpp">
@@ -219,6 +255,18 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="LoweringRowsRiscv.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LoweringCasesInteger.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LoweringCasesCarry.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LoweringCasesWide.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LoweringCasesFloat.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(XSTL_PATH)\tests\tests.h">

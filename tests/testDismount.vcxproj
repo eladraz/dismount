@@ -205,15 +205,27 @@
     <ClCompile Include="LoweringDifferential.cpp" />
     <ClCompile Include="LoweringRowsArm64.cpp" />
     <ClCompile Include="LoweringRowsRiscv.cpp" />
+    <ClCompile Include="LoweringCasesInteger.cpp" />
+    <ClCompile Include="LoweringCasesCarry.cpp" />
+    <ClCompile Include="LoweringCasesWide.cpp" />
+    <ClCompile Include="LoweringCasesFloat.cpp" />
     <ClCompile Include="TestA64LoweringCore.cpp" />
     <ClCompile Include="TestA64LoweringMemory.cpp" />
     <ClCompile Include="TestA64LoweringAtomic.cpp" />
     <ClCompile Include="TestA64LoweringAlu.cpp" />
+    <ClCompile Include="TestA64LoweringConvert.cpp" />
+    <ClCompile Include="TestA64LoweringFloat.cpp" />
+    <ClCompile Include="TestA64LoweringFloatRules.cpp" />
     <ClCompile Include="TestA64LoweringWide.cpp" />
+    <ClCompile Include="TestA64LoweringVector.cpp" />
     <ClCompile Include="TestA64LoweringInteger.cpp" />
     <ClCompile Include="TestA64LoweringModule.cpp" />
     <ClCompile Include="TestA64LoweringArm64.cpp" />
     <ClCompile Include="TestA64LoweringRiscv.cpp" />
+    <ClCompile Include="TestA64LoweringCarry.cpp" />
+    <ClCompile Include="TestA64LoweringSynthetic.cpp" />
+    <ClCompile Include="TestA64LoweringSyntheticWide.cpp" />
+    <ClCompile Include="TestA64LoweringSyntheticFloat.cpp" />
     <ClCompile Include="TestSemanticFloatRiscv.cpp" />
     <ClCompile Include="TestArm64Semantics.cpp" />
     <ClCompile Include="TestArm64SemanticsSve.cpp" />
@@ -229,6 +241,10 @@
     <ClInclude Include="LoweringDifferential.h" />
     <ClInclude Include="LoweringRowsArm64.h" />
     <ClInclude Include="LoweringRowsRiscv.h" />
+    <ClInclude Include="LoweringCasesInteger.h" />
+    <ClInclude Include="LoweringCasesCarry.h" />
+    <ClInclude Include="LoweringCasesWide.h" />
+    <ClInclude Include="LoweringCasesFloat.h" />
     <ClInclude Include="$(XSTL_PATH)\tests\tests.h" />
   </ItemGroup>
   <ItemGroup>

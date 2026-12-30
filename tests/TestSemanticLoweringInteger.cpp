@@ -2,31 +2,17 @@
  * TestSemanticLoweringInteger.cpp
  *
  * Native tests of the integer operations of the AMD64 lowering which
- * AMD64LoweringInteger.cpp covers: the divisions and remainders (with the
- * behaviours of a division by zero: fault, zero, all ones), the leading and
- * trailing zero counts, the population count, the byte swap, the bit
- * reversal and the signed by unsigned high product. Each IR operation is
- * lowered with lowerBlock(), run natively on the host, and compared with the
+ * AMD64LoweringInteger.cpp covers. The entries (the operations, the widths, the
+ * behaviours, the carries) and their inputs (the edge values and the random
+ * values) are the synthetic integer table of LoweringCasesInteger.cpp, shared with
+ * the A64 test (TestA64LoweringSynthetic.cpp). Each entry is one IR operation
+ * lowered with AMD64Lowering, run natively on the host, and compared with the
  * SemanticInterpreter on the same guest registers: the destination, the next
  * address and the trap (kind and program counter) of the fault.
  *
- * The inputs are the edge values 0, 1, -1, the minimum and the maximum of each
- * width (and their neighbours), in every pair for the binary operations, with
- * random bits above the width (the lowering must read only the operand width).
  * A divide error on the host would kill the test: the lowering guards every
- * division.
- *
- * OP_ADD_CARRY (the adc and sbc of the A64 lifter) and OP_SUBTRACT_BORROW (the
- * sbb of the IA-32 lifter) are run the same way, with the carry in a
- * register and as a constant, 0 and 1, in every width. The IA-32 part
- * lifts the adc and sbb rows of 8, 16 and 32 bits (register and immediate
- * sources), legalizes them with the IA-32 guest and the AMD64 target, lowers
- * and runs them natively, and compares every IA-32 register of its own (the
- * flags included) with the SemanticInterpreter on the lifted block. The
- * A64 part lifts the adc, adcs, sbc, sbcs, ngc and ngcs words of 32 and 64
- * bits, legalizes them with the AArch64 guest and the AMD64 target, lowers
- * and runs them natively, and compares the 31 X registers and N, Z, C, V
- * with the SemanticInterpreter on the lifted block.
+ * division. The IA-32 rows of adc and sbb and the A64 rows of adc, sbc and ngc
+ * are lifted, legalized, lowered and run as well (below the table).
  *
  * The native runs need an executable mapping and an x86-64 Linux host; the
  * other hosts skip them.
@@ -76,19 +62,20 @@
 #include "dismount/StreamDisassemblerFactory.h"
 #include "dismount/proc/ia32/IA32Architecture.h"
 #include "dismount/proc/ia32/IA32Semantics.h"
+#include "LoweringCasesInteger.h"
+#include "LoweringCasesCarry.h"
 
 // The helpers and the test object are local to this file
 namespace {
 
-// The guest registers of the blocks: the two sources and the destination
-static const uint SRC0 = ia32dis::AMD64_REG_RSI;
-static const uint SRC1 = ia32dis::AMD64_REG_RDI;
-static const uint DEST = ia32dis::AMD64_REG_R8;
-// The carry in of OP_ADD_CARRY when it is a register (a boolean)
-static const uint CARRY = ia32dis::AMD64_REG_R9;
-
-// The guest address of the block, and the fall through address after it
-static const uint64 ROW_ADDRESS = 0x80001000ULL;
+// The guest registers of the table and the guest address of its blocks
+using integercases::SRC0;
+using integercases::SRC1;
+using integercases::DEST;
+using integercases::ROW_ADDRESS;
+using integercases::IntegerCase;
+using integercases::IntegerCaseTable;
+using integercases::IntegerSample;
 
 // The guest is the AMD64 description (only its registers are used)
 static ArchitectureDescriptionPtr getGuest()
@@ -298,53 +285,23 @@ static NativeFunction buildNative(const SemanticBlock& block,
 }
 #endif
 
-// The edge values of a width: the bit patterns of 0, 1, 2, -1, the minimum, the
-// maximum and their neighbours (the bits above the width are zero here)
-static void getEdges(uint bits, uint64* values, uint& count)
-{
-    const uint64 mask = (bits == 64) ? ~(uint64)0 : (((uint64)1 << bits) - 1);
-    const uint64 minimum = (uint64)1 << (bits - 1);
-    const uint64 maximum = minimum - 1;
-    const uint64 edges[] = {
-        0, 1, 2, 3, 7, mask, mask - 1, minimum, minimum + 1, maximum,
-        maximum - 1, 0x5555555555555555ULL & mask, 0xAAAAAAAAAAAAAAAAULL & mask,
-        (minimum >> 1) | 1, 0x0F0F0F0F0F0F0F0FULL & mask
-    };
-    count = sizeof(edges) / sizeof(edges[0]);
-    for (uint i = 0; i < count; i++)
-        values[i] = edges[i] & mask;
-}
-
-// The pseudo random numbers of the tests (xorshift64, fixed seed)
-static uint64 gRandom = 0x9E3779B97F4A7C15ULL;
 #ifdef LOWERING_INTEGER_NATIVE
 // The state of the native A64 runs (the registers at 0x1000 + 8 * id)
 static uint64 gArm64State[0x2000];
 #endif
-static uint64 nextRandom()
-{
-    gRandom ^= gRandom << 13;
-    gRandom ^= gRandom >> 7;
-    gRandom ^= gRandom << 17;
-    return gRandom;
-}
-
 class TestObjectTestSemanticLoweringInteger : public cTestObject {
 public:
     TestObjectTestSemanticLoweringInteger() : m_failures(0), m_cases(0),
-                                              m_arm64Cases(0), m_skipped(0) {}
+                                              m_arm64Cases(0), m_skipped(0),
+                                              m_table(NULL) {}
 
     virtual void test()
     {
         testRejections();
 #ifdef LOWERING_INTEGER_NATIVE
-        testDivisions();
-        testBitOperations();
-        testHighSignedUnsigned();
-        testMinMax();
-        testSaturate();
-        testAddCarry();
-        testSubtractBorrow();
+        IntegerCaseTable table;
+        m_table = &table;
+        runTable();
         testArm64AddCarry();
         testIa32CarryRows();
 #endif
@@ -406,381 +363,104 @@ private:
     }
 
 #ifdef LOWERING_INTEGER_NATIVE
-    // Build the block of one operation of 'bits' bits with its guest address
-    static void buildBlock(SemanticBlock& block, SemanticOperation::Operation operation,
-                           uint bits, SemanticOperation::Behavior behavior,
-                           bool isBinary)
+    // Every entry of the shared table: its block is lowered for the AMD64
+    // target and linked, and each of its samples runs natively and in the
+    // interpreter from the same inputs
+    void runTable()
     {
-        const SemanticType type = SemanticType::integer(bits);
-        const SemanticOperand x1 = SemanticOperand::registerOperand(SRC0, type);
-        const SemanticOperand x2 = SemanticOperand::registerOperand(SRC1, type);
-        const SemanticOperand x3 = SemanticOperand::registerOperand(DEST, type);
-        block.beginGuestInstruction(ProcessorAddress(
-                ProcessorAddress::PROCESSOR_64, ROW_ADDRESS), 4);
-        SemanticInstruction instruction = isBinary ?
-            SemanticInstruction(operation, type, x3, x1, x2) :
-            SemanticInstruction(operation, type, x3, x1);
-        instruction.setBehavior(behavior);
-        block.append(instruction);
-        block.setFallThroughAddress(ProcessorAddress(
-                ProcessorAddress::PROCESSOR_64, ROW_ADDRESS + 4));
+        for (uint e = 0; e < m_table->getCount(); e++)
+        {
+            const IntegerCase& entry = m_table->getCase(e);
+            SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_AMD_64);
+            IntegerCaseTable::buildBlock(entry, block);
+            SemanticBlock legalized(OpcodeSubsystems::DISASSEMBLER_AMD_64);
+            IntegerCaseTable::buildBlock(entry, legalized);
+            SemanticLegalizer legalizer(getGuest(), getTarget());
+            legalizer.legalize(legalized);
+            IntegerTestRegisterMap registerMap;
+            void* memory = NULL;
+            uint memorySize = 0;
+            NativeFunction function = buildNative(legalized, registerMap,
+                                                  memory, memorySize);
+            if (function == NULL)
+            {
+                m_skipped++;
+                continue;
+            }
+            for (uint s = 0; s < entry.m_sampleCount; s++)
+                compareCase(entry, block, function, m_table->getSample(entry, s));
+            munmap(memory, memorySize);
+        }
     }
 
-    // Run the block natively and in the interpreter on the sources 'values'
-    // (with random bits above the width) and compare. 'isBinary' tells whether
-    // the second source is used. Return false on a difference
-    bool compareCase(const char* name, SemanticBlock& block, NativeFunction function,
-                     uint bits, const uint64* values, bool isBinary,
-                     uint64 carry = 0)
+    // One sample: the native run and the interpreter (the oracle of the shared
+    // table) from the same inputs. Return false on a difference
+    bool compareCase(const IntegerCase& entry, const SemanticBlock& block,
+                     NativeFunction function, const IntegerSample& sample)
     {
-        const uint64 mask = (bits == 64) ? ~(uint64)0 : (((uint64)1 << bits) - 1);
-        uint64 inputs[2];
-        for (uint i = 0; i < 2; i++)
-        {
-            const uint64 noise = (bits == 64) ? 0 : (nextRandom() & ~mask);
-            inputs[i] = values[i] | noise;
-        }
+        loweringdiff::PreparedInput inputs[3];
+        const uint count = IntegerCaseTable::getInputs(entry, sample, inputs);
+        loweringdiff::PreparedOutcome expected;
+        loweringdiff::interpretPrepared(getGuest(), block, inputs, count, DEST,
+                                        entry.m_bits, expected);
 
-        IntegerNoMemory memory;
-        SemanticInterpreter interpreter(getGuest(), memory);
         uint64 state[0x400];
         memset(state, 0, sizeof(state));
-        interpreter.setRegister(SRC0, SemanticValue(inputs[0]));
-        state[(0x400 + SRC0 * 8) / 8] = inputs[0];
-        if (isBinary)
-        {
-            interpreter.setRegister(SRC1, SemanticValue(inputs[1]));
-            state[(0x400 + SRC1 * 8) / 8] = inputs[1];
-        }
-        // The carry of OP_ADD_CARRY (ignored by the other blocks)
-        interpreter.setRegister(CARRY, SemanticValue(carry & 1));
-        state[(0x400 + CARRY * 8) / 8] = carry & 1;
-        const SemanticInterpreter::ExitReason reason = interpreter.run(block);
+        for (uint i = 0; i < count; i++)
+            state[(0x400 + inputs[i].m_guest * 8) / 8] = inputs[i].m_value;
         function(state, NULL);
         m_cases++;
 
+        char name[160];
+        IntegerCaseTable::describe(entry, name, sizeof(name));
         const uint64 pc = state[0x100 / 8];
         const uint64 exitReason = state[0x110 / 8];
         const bool isTrap = (exitReason & 0xFF) == AMD64Lowering::EXIT_TRAP;
         const uint64 faultKind = (exitReason >> AMD64Lowering::EXIT_TRAP_KIND_SHIFT) & 0xFF;
-        if (reason == SemanticInterpreter::EXIT_TRAP)
+        if (expected.m_reason == SemanticInterpreter::EXIT_TRAP)
         {
             // A divide error: the same trap, the same guest instruction
             if (!isTrap || (faultKind != SemanticOperation::TRAP_FAULT) ||
-                (interpreter.getTrapKind() != SemanticOperation::TRAP_FAULT) ||
-                (pc != ROW_ADDRESS) || (interpreter.getNextAddress() != ROW_ADDRESS))
+                (expected.m_trapKind != SemanticOperation::TRAP_FAULT) ||
+                (pc != ROW_ADDRESS) || (expected.m_next != ROW_ADDRESS))
             {
-                reportCase(name, bits, inputs, "the trap differs from the interpreter");
+                reportCase(name, inputs, count, "the trap differs from the interpreter");
                 return false;
             }
             return true;
         }
-        if ((reason != SemanticInterpreter::EXIT_FALL_THROUGH) || isTrap)
+        if ((expected.m_reason != SemanticInterpreter::EXIT_FALL_THROUGH) || isTrap)
         {
-            reportCase(name, bits, inputs, "the exit differs from the interpreter");
+            reportCase(name, inputs, count, "the exit differs from the interpreter");
             return false;
         }
-        if (pc != interpreter.getNextAddress())
+        if (pc != expected.m_next)
         {
-            reportCase(name, bits, inputs, "the next address differs from the interpreter");
+            reportCase(name, inputs, count, "the next address differs from the interpreter");
             return false;
         }
-        const uint64 expected = interpreter.getRegister(DEST).getWord(0) & mask;
+        const uint64 mask = IntegerCaseTable::widthMask(entry.m_bits);
         const uint64 actual = state[(0x400 + DEST * 8) / 8] & mask;
-        if (expected != actual)
+        if (expected.m_destination != actual)
         {
             cout << "  " << name << " native " << HEXQWORD(actual)
-                 << " interpreter " << HEXQWORD(expected) << endl;
-            reportCase(name, bits, inputs, "the result differs from the interpreter");
+                 << " interpreter " << HEXQWORD(expected.m_destination) << endl;
+            reportCase(name, inputs, count, "the result differs from the interpreter");
             return false;
         }
         return true;
     }
 
-    void reportCase(const char* name, uint bits, const uint64* inputs,
-                    const char* message)
+    void reportCase(const char* name, const loweringdiff::PreparedInput* inputs,
+                    uint count, const char* message)
     {
-        fprintf(stderr, "TestSemanticLoweringInteger: %s<%u> [%s]: %s "
-                "(sources 0x%llx 0x%llx)\n", name, (unsigned)bits, __FILE__, message,
-                (unsigned long long)inputs[0], (unsigned long long)inputs[1]);
+        fprintf(stderr, "TestSemanticLoweringInteger: %s [%s]: %s (inputs", name,
+                __FILE__, message);
+        for (uint i = 0; i < count; i++)
+            fprintf(stderr, " reg%u=0x%llx", inputs[i].m_guest,
+                    (unsigned long long)inputs[i].m_value);
+        fprintf(stderr, ")\n");
         m_failures++;
-    }
-
-    // Lower and link a block; run every pair (binary) or every value (unary) of
-    // the edge values of its width, plus random values
-    void runBlock(const char* name, SemanticOperation::Operation operation,
-                  uint bits, SemanticOperation::Behavior behavior, bool isBinary)
-    {
-        // The interpreter runs the block as built; the lowering runs the
-        // block after the legalizer, as the translator does
-        SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_AMD_64);
-        buildBlock(block, operation, bits, behavior, isBinary);
-        SemanticBlock legalized(OpcodeSubsystems::DISASSEMBLER_AMD_64);
-        buildBlock(legalized, operation, bits, behavior, isBinary);
-        SemanticLegalizer legalizer(getGuest(), getTarget());
-        legalizer.legalize(legalized);
-        IntegerTestRegisterMap registerMap;
-        void* memory = NULL;
-        uint memorySize = 0;
-        NativeFunction function = buildNative(legalized, registerMap,
-                                              memory, memorySize);
-        if (function == NULL)
-        {
-            m_skipped++;
-            return;
-        }
-        uint64 edges[32];
-        uint count = 0;
-        getEdges(bits, edges, count);
-        for (uint i = 0; i < count; i++)
-        {
-            for (uint j = 0; j < (isBinary ? count : 1); j++)
-            {
-                const uint64 values[2] = { edges[i], edges[j] };
-                compareCase(name, block, function, bits, values, isBinary);
-            }
-        }
-        const uint randoms = 16;
-        for (uint i = 0; i < randoms; i++)
-        {
-            const uint64 values[2] = { nextRandom(), nextRandom() };
-            compareCase(name, block, function, bits, values, isBinary);
-        }
-        munmap(memory, memorySize);
-    }
-
-    // The divisions and remainders, every width, every behaviour
-    void testDivisions()
-    {
-        static const struct {
-            SemanticOperation::Operation m_operation;
-            const char* m_name;
-        } operations[] = {
-            { SemanticOperation::OP_DIVIDE_UNSIGNED, "divide_unsigned" },
-            { SemanticOperation::OP_DIVIDE_SIGNED, "divide_signed" },
-            { SemanticOperation::OP_REMAINDER_UNSIGNED, "remainder_unsigned" },
-            { SemanticOperation::OP_REMAINDER_SIGNED, "remainder_signed" }
-        };
-        static const SemanticOperation::Behavior behaviors[] = {
-            SemanticOperation::BEHAVIOR_DIVIDE_FAULT,
-            SemanticOperation::BEHAVIOR_DIVIDE_ZERO,
-            SemanticOperation::BEHAVIOR_DIVIDE_ALL_ONES
-        };
-        static const uint widths[] = { 8, 16, 32, 64 };
-        for (uint o = 0; o < sizeof(operations) / sizeof(operations[0]); o++)
-        {
-            for (uint b = 0; b < sizeof(behaviors) / sizeof(behaviors[0]); b++)
-            {
-                for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
-                {
-                    runBlock(operations[o].m_name, operations[o].m_operation,
-                             widths[w], behaviors[b], true);
-                }
-            }
-        }
-    }
-
-    // The unary bit operations, every width they have
-    void testBitOperations()
-    {
-        static const struct {
-            SemanticOperation::Operation m_operation;
-            const char* m_name;
-            uint m_minimum;
-        } operations[] = {
-            { SemanticOperation::OP_POPULATION_COUNT, "population_count", 8 },
-            { SemanticOperation::OP_COUNT_LEADING_ZEROS, "count_leading_zeros", 8 },
-            { SemanticOperation::OP_COUNT_TRAILING_ZEROS, "count_trailing_zeros", 8 },
-            { SemanticOperation::OP_BYTE_SWAP, "byte_swap", 8 },
-            { SemanticOperation::OP_BIT_REVERSE, "bit_reverse", 8 }
-        };
-        static const uint widths[] = { 8, 16, 32, 64 };
-        for (uint o = 0; o < sizeof(operations) / sizeof(operations[0]); o++)
-        {
-            for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
-            {
-                if (widths[w] < operations[o].m_minimum)
-                    continue;
-                runBlock(operations[o].m_name, operations[o].m_operation,
-                         widths[w], SemanticOperation::BEHAVIOR_DEFAULT, false);
-            }
-        }
-    }
-
-    // The high half of the signed by unsigned product, 16 to 64 bits
-    void testHighSignedUnsigned()
-    {
-        static const uint widths[] = { 16, 32, 64 };
-        for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
-        {
-            runBlock("multiply_high_signed_unsigned",
-                     SemanticOperation::OP_MULTIPLY_HIGH_SIGNED_UNSIGNED,
-                     widths[w], SemanticOperation::BEHAVIOR_DEFAULT, true);
-        }
-    }
-
-    // The minimum and the maximum, signed and unsigned, of 8 to 64
-    // bits (cmp and cmov). The edge values of each width are the signed and
-    // unsigned extremes, so both orders are checked at the sign bit
-    void testMinMax()
-    {
-        static const struct {
-            SemanticOperation::Operation m_operation;
-            const char* m_name;
-        } operations[] = {
-            { SemanticOperation::OP_MINIMUM_SIGNED, "minimum_signed" },
-            { SemanticOperation::OP_MAXIMUM_SIGNED, "maximum_signed" },
-            { SemanticOperation::OP_MINIMUM_UNSIGNED, "minimum_unsigned" },
-            { SemanticOperation::OP_MAXIMUM_UNSIGNED, "maximum_unsigned" }
-        };
-        static const uint widths[] = { 8, 16, 32, 64 };
-        for (uint o = 0; o < sizeof(operations) / sizeof(operations[0]); o++)
-        {
-            for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
-            {
-                runBlock(operations[o].m_name, operations[o].m_operation,
-                         widths[w], SemanticOperation::BEHAVIOR_DEFAULT, true);
-            }
-        }
-    }
-
-    // The saturating add and subtract of 64 bits (the lanes of the
-    // SIMD lifts): the edge values of the carry and the overflow are in the
-    // random inputs of runBlock(), which compares the native code with the
-    // interpreter
-    void testSaturate()
-    {
-        static const struct {
-            SemanticOperation::Operation m_operation;
-            const char* m_name;
-        } operations[] = {
-            { SemanticOperation::OP_ADD_SATURATE_SIGNED, "add_saturate_signed" },
-            { SemanticOperation::OP_ADD_SATURATE_UNSIGNED, "add_saturate_unsigned" },
-            { SemanticOperation::OP_SUBTRACT_SATURATE_SIGNED, "subtract_saturate_signed" },
-            { SemanticOperation::OP_SUBTRACT_SATURATE_UNSIGNED, "subtract_saturate_unsigned" }
-        };
-        for (uint o = 0; o < sizeof(operations) / sizeof(operations[0]); o++)
-        {
-            runBlock(operations[o].m_name, operations[o].m_operation, 64,
-                     SemanticOperation::BEHAVIOR_DEFAULT, true);
-        }
-        // The narrow lanes (8, 16 and 32 bits) of the SIMD lifts
-        static const uint widths[] = { 8, 16, 32 };
-        for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
-        {
-            for (uint o = 0; o < sizeof(operations) / sizeof(operations[0]); o++)
-            {
-                char name[64];
-                snprintf(name, sizeof(name), "%s%u", operations[o].m_name, widths[w]);
-                runBlock(name, operations[o].m_operation, widths[w],
-                         SemanticOperation::BEHAVIOR_DEFAULT, true);
-            }
-        }
-    }
-
-    // The block of OP_ADD_CARRY: DEST = SRC0 + SRC1 + carry. The carry is the
-    // register CARRY (a boolean) when constantCarry is negative, else the
-    // constant 0 or 1
-    static void buildCarryBlock(SemanticBlock& block, uint bits,
-                                int constantCarry,
-                                SemanticOperation::Operation operation)
-    {
-        const SemanticType type = SemanticType::integer(bits);
-        const SemanticType boolean = SemanticType::integer(1);
-        const SemanticOperand x1 = SemanticOperand::registerOperand(SRC0, type);
-        const SemanticOperand x2 = SemanticOperand::registerOperand(SRC1, type);
-        const SemanticOperand x3 = SemanticOperand::registerOperand(DEST, type);
-        const SemanticOperand carry = (constantCarry < 0) ?
-            SemanticOperand::registerOperand(CARRY, boolean) :
-            SemanticOperand::immediate(constantCarry, boolean);
-        block.beginGuestInstruction(ProcessorAddress(
-                ProcessorAddress::PROCESSOR_64, ROW_ADDRESS), 4);
-        block.append(SemanticInstruction(operation, type, x3, x1, x2, carry));
-        block.setFallThroughAddress(ProcessorAddress(
-                ProcessorAddress::PROCESSOR_64, ROW_ADDRESS + 4));
-    }
-
-    // Lower and link the OP_ADD_CARRY of 'bits' bits, and run it on every pair
-    // of the edge values with carry 0 and 1 (or the constant), plus random
-    // values. A register carry is swept; a constant one is the constant
-    // OP_SUBTRACT_BORROW (the sbb of the IA-32 lifter) takes the same
-    // carry operand, and it is the difference DEST = SRC0 - SRC1 - borrow
-    void runCarryChain(SemanticOperation::Operation operation, uint bits,
-                       int constantCarry)
-    {
-        const bool isSubtract =
-                    (operation == SemanticOperation::OP_SUBTRACT_BORROW);
-        const char* name = isSubtract ?
-            ((constantCarry < 0) ? "subtract_borrow" :
-             (constantCarry == 0) ? "subtract_borrow_constant_0" :
-                                    "subtract_borrow_constant_1") :
-            ((constantCarry < 0) ? "add_carry" :
-             (constantCarry == 0) ? "add_carry_constant_0" :
-                                    "add_carry_constant_1");
-        SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_AMD_64);
-        buildCarryBlock(block, bits, constantCarry, operation);
-        SemanticBlock legalized(OpcodeSubsystems::DISASSEMBLER_AMD_64);
-        buildCarryBlock(legalized, bits, constantCarry, operation);
-        SemanticLegalizer legalizer(getGuest(), getTarget());
-        legalizer.legalize(legalized);
-        IntegerTestRegisterMap registerMap;
-        void* memory = NULL;
-        uint memorySize = 0;
-        NativeFunction function = buildNative(legalized, registerMap,
-                                              memory, memorySize);
-        if (function == NULL)
-        {
-            m_skipped++;
-            return;
-        }
-        uint64 edges[32];
-        uint count = 0;
-        getEdges(bits, edges, count);
-        const uint carries = (constantCarry < 0) ? 2 : 1;
-        for (uint i = 0; i < count; i++)
-        {
-            for (uint j = 0; j < count; j++)
-            {
-                for (uint c = 0; c < carries; c++)
-                {
-                    const uint64 values[2] = { edges[i], edges[j] };
-                    const uint64 carry = (constantCarry < 0) ? c : constantCarry;
-                    compareCase(name, block, function, bits, values, true, carry);
-                }
-            }
-        }
-        for (uint i = 0; i < 16; i++)
-        {
-            const uint64 values[2] = { nextRandom(), nextRandom() };
-            compareCase(name, block, function, bits, values, true, nextRandom() & 1);
-        }
-        munmap(memory, memorySize);
-    }
-
-    // OP_ADD_CARRY in every width (8, 16, 32, 64), with the carry in a
-    // register and as the constants 0 and 1
-    void testAddCarry()
-    {
-        static const uint widths[] = { 8, 16, 32, 64 };
-        for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
-        {
-            runCarryChain(SemanticOperation::OP_ADD_CARRY, widths[w], -1);
-            runCarryChain(SemanticOperation::OP_ADD_CARRY, widths[w], 0);
-            runCarryChain(SemanticOperation::OP_ADD_CARRY, widths[w], 1);
-        }
-    }
-
-    // OP_SUBTRACT_BORROW (sbb) in every width, the borrow in a register
-    // and as the constants 0 and 1
-    void testSubtractBorrow()
-    {
-        static const uint widths[] = { 8, 16, 32, 64 };
-        for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
-        {
-            runCarryChain(SemanticOperation::OP_SUBTRACT_BORROW, widths[w], -1);
-            runCarryChain(SemanticOperation::OP_SUBTRACT_BORROW, widths[w], 0);
-            runCarryChain(SemanticOperation::OP_SUBTRACT_BORROW, widths[w], 1);
-        }
     }
 
     // The IA-32 rows of adc and sbb (8, 16 and 32 bits, with an immediate
@@ -868,9 +548,9 @@ private:
 
     // The register value of a state: the bits above the register width are
     // random (the lowering must read only the width), the flags are one bit
-    static uint64 ia32RandomRegister(uint bits)
+    uint64 ia32RandomRegister(uint bits)
     {
-        const uint64 value = nextRandom();
+        const uint64 value = m_table->nextRandom();
         return (bits >= 64) ? value : (bits == 1) ? (value & 1) : value;
     }
 
@@ -916,7 +596,7 @@ private:
         }
         uint64 edges[32];
         uint edgeCount = 0;
-        getEdges(32, edges, edgeCount);
+        IntegerCaseTable::edgeValues(32, edges, edgeCount);
         const uint runs = 2 * edgeCount * edgeCount + 64;
         for (uint run = 0; run < runs; run++)
         {
@@ -1017,31 +697,12 @@ private:
             runIa32CarryRow(rows[r]);
     }
 
-    // The A64 words of adc, adcs, sbc, sbcs, ngc and ngcs, 32 and 64 bit
-    // (ngc and ngcs are sbc and sbcs with the zero register as first source)
-    struct Arm64CarryRow {
-        uint32 m_word;
-        const char* m_name;
-    };
+    // The A64 words of the carry rows and their cases (LoweringCasesCarry.h)
+    typedef carrycases::CarryRow Arm64CarryRow;
 
     static const Arm64CarryRow* getArm64CarryRows(uint& count)
     {
-        static const Arm64CarryRow rows[] = {
-            { 0x9a020020, "adc x0, x1, x2" },
-            { 0x1a020020, "adc w0, w1, w2" },
-            { 0xba020020, "adcs x0, x1, x2" },
-            { 0x3a020020, "adcs w0, w1, w2" },
-            { 0xda020020, "sbc x0, x1, x2" },
-            { 0x5a020020, "sbc w0, w1, w2" },
-            { 0xfa020020, "sbcs x0, x1, x2" },
-            { 0x7a020020, "sbcs w0, w1, w2" },
-            { 0xda0203e0, "ngc x0, x2" },
-            { 0x5a0203e0, "ngc w0, w2" },
-            { 0xfa0203e0, "ngcs x0, x2" },
-            { 0x7a0203e0, "ngcs w0, w2" }
-        };
-        count = sizeof(rows) / sizeof(rows[0]);
-        return rows;
+        return carrycases::getRows(count);
     }
 
     // Lift a row, legalize it for AMD64, lower and link it, then run the
@@ -1116,24 +777,18 @@ private:
             return;
         }
 
-        const uint64 edges[] = {
-            0, 1, 2, ~(uint64)0, 0x8000000000000000ULL, 0x7FFFFFFFFFFFFFFFULL,
-            0x80000000ULL, 0x7FFFFFFFULL, 0xFFFFFFFFULL, 0x100000000ULL
-        };
-        const uint edgeCount = sizeof(edges) / sizeof(edges[0]);
-        for (uint i = 0; i < edgeCount; i++)
+        for (uint c = 0; c < carrycases::EDGE_CASES; c++)
         {
-            for (uint j = 0; j < edgeCount; j++)
-            {
-                for (uint c = 0; c < 2; c++)
-                    compareArm64Case(row, arm, block, function, edges[i],
-                                     edges[j], c);
-            }
+            uint64 x1 = 0;
+            uint64 x2 = 0;
+            uint carry = 0;
+            carrycases::edgeCase(c, x1, x2, carry);
+            compareArm64Case(row, arm, block, function, x1, x2, carry);
         }
-        for (uint i = 0; i < 16; i++)
+        for (uint i = 0; i < carrycases::RANDOM_CASES; i++)
         {
-            compareArm64Case(row, arm, block, function, nextRandom(),
-                             nextRandom(), nextRandom() & 1);
+            compareArm64Case(row, arm, block, function, m_table->nextRandom(),
+                             m_table->nextRandom(), m_table->nextRandom() & 1);
         }
         munmap(memory, memorySize);
     }
@@ -1147,10 +802,10 @@ private:
     {
         uint64 xs[31];
         for (uint i = 0; i < 31; i++)
-            xs[i] = nextRandom();
+            xs[i] = m_table->nextRandom();
         xs[1] = x1;
         xs[2] = x2;
-        const uint64 random = nextRandom();
+        const uint64 random = m_table->nextRandom();
         const uint64 flags[4] = {
             random & 1,          // N
             (random >> 1) & 1,   // Z
@@ -1235,6 +890,8 @@ private:
     uint m_arm64Cases;
     // The blocks which couldn't run (no executable memory)
     uint m_skipped;
+    // The synthetic table (built by test(); the rows after it draw from it)
+    IntegerCaseTable* m_table;
 };
 
 } // namespace

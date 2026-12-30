@@ -995,6 +995,15 @@ bool A64NativeBackend::available(cString& whyNot) const
         probe = cVirtualMemory::reserveCode(A64_SLOT_ALIGN);
         probe->beginCodeWrite(0, A64_SLOT_ALIGN);
         probe->endCodeWrite(0, A64_SLOT_ALIGN);
+        // Say once which way the code memory is written (the per-thread switch of
+        // the Apple MAP_JIT region, or the write then execute protection)
+        static bool reported = false;
+        if (!reported)
+        {
+            reported = true;
+            printf("A64 native code memory: %s\n", probe->isThreadSwitched() ?
+                   "per-thread write switch (MAP_JIT)" : "write then execute protection");
+        }
     } catch (cException&)
     {
         delete probe;
@@ -1695,6 +1704,139 @@ void LoweringSuite::report()
         TESTS_ASSERT(m_passed[i] != 0);
     }
     cout << m_config.m_passedLine << endl;
+}
+
+// ----------------------------------------------------------------------
+// The prepared blocks (see the header)
+// ----------------------------------------------------------------------
+
+namespace {
+
+// The memory of a prepared block: the blocks of the prepared cases access none
+class NoMemory : public SemanticMemory {
+public:
+    virtual bool read(uint64, uint8*, uint) { return false; }
+    virtual bool write(uint64, const uint8*, uint) { return false; }
+};
+
+// The memory window of a prepared run: a zeroed window at guest address 0 (the
+// blocks of the prepared cases address none)
+const uint PREPARED_WINDOW_SIZE = 16;
+
+// The bits of a width as a mask
+uint64 widthMask(uint bits)
+{
+    return (bits >= 64) ? ~(uint64)0 : (((uint64)1 << bits) - 1);
+}
+
+} // namespace
+
+void interpretPrepared(const ArchitectureDescriptionPtr& guest, const SemanticBlock& block,
+                       const PreparedInput* inputs, uint inputCount, uint destination,
+                       uint bits, PreparedOutcome& outcome)
+{
+    NoMemory memory;
+    SemanticInterpreter interpreter(guest, memory);
+    for (uint i = 0; i < inputCount; i++)
+        interpreter.setRegister(inputs[i].m_guest, SemanticValue(inputs[i].m_value));
+    outcome.m_reason = interpreter.run(block);
+    outcome.m_next = interpreter.getNextAddress();
+    outcome.m_trapKind = interpreter.getTrapKind();
+    outcome.m_trapNumber = interpreter.getTrapNumber();
+    outcome.m_destination = interpreter.getRegister(destination).getWord(0) & widthMask(bits);
+}
+
+bool lowerPrepared(LoweringBackend& backend, const ArchitectureDescriptionPtr& guest,
+                   const SemanticBlock& block, const SemanticRegisterMap& registerMap,
+                   SemanticLoweredBlock& lowered, cString& refusal)
+{
+    SemanticBlock legalized(block);
+    try
+    {
+        SemanticLegalizer legalizer(guest, backend.target());
+        legalizer.legalize(legalized);
+    } catch (cException& exception)
+    {
+        refusal = cString(exception.getMessage());
+        return false;
+    }
+    return backend.lower(legalized, registerMap, lowered, refusal);
+}
+
+PreparedStatus runPreparedCase(LoweringBackend& backend, const SemanticLoweredBlock& lowered,
+                               const SemanticRegisterMap& registerMap,
+                               const SemanticBlock& oracle,
+                               const ArchitectureDescriptionPtr& guest,
+                               const PreparedInput* inputs, uint inputCount,
+                               uint destination, uint bits, cString& failure)
+{
+    uint8* state = alignedState();
+    memset(state, 0, STATE_CLEAR_SIZE);
+    for (uint i = 0; i < inputCount; i++)
+        memcpy(state + registerMap.getStateOffset(inputs[i].m_guest), &inputs[i].m_value, 8);
+    uint8 window[PREPARED_WINDOW_SIZE];
+    memset(window, 0, sizeof(window));
+    RowMemory memory(window, sizeof(window), 0, 0);
+    const RunResult native = backend.run(lowered, state, memory);
+    if (!native.m_ran)
+    {
+        failure = cString("no executable memory (the host won't map it)");
+        return PREPARED_NOT_RUN;
+    }
+    if (native.m_error != NULL)
+    {
+        failure = cString(native.m_error);
+        return PREPARED_FAILED;
+    }
+
+    PreparedOutcome expected;
+    interpretPrepared(guest, oracle, inputs, inputCount, destination, bits, expected);
+    char text[256];
+    if (expected.m_reason == SemanticInterpreter::EXIT_TRAP)
+    {
+        const bool same = (native.m_kind == RUN_TRAP) && (native.m_address == expected.m_next) &&
+                          (native.m_trapKind == expected.m_trapKind) &&
+                          (native.m_trapNumber == expected.m_trapNumber);
+        if (!same)
+        {
+            snprintf(text, sizeof(text), "the trap exit (kind %d, address 0x%llx, trap kind "
+                     "%llu, number %llu) differs from the interpreter (address 0x%llx, trap "
+                     "kind %llu, number %llu)", (int)native.m_kind,
+                     (unsigned long long)native.m_address,
+                     (unsigned long long)native.m_trapKind,
+                     (unsigned long long)native.m_trapNumber,
+                     (unsigned long long)expected.m_next,
+                     (unsigned long long)expected.m_trapKind,
+                     (unsigned long long)expected.m_trapNumber);
+            failure = cString(text);
+            return PREPARED_FAILED;
+        }
+        return PREPARED_PASSED;
+    }
+    const bool sameExit = (native.m_kind == RUN_LABEL) &&
+        (native.m_address == expected.m_next) &&
+        (expected.m_reason == SemanticInterpreter::EXIT_FALL_THROUGH);
+    if (!sameExit)
+    {
+        snprintf(text, sizeof(text), "the label exit (kind %d, address 0x%llx) differs from "
+                 "the interpreter (reason %d, next 0x%llx)", (int)native.m_kind,
+                 (unsigned long long)native.m_address, (int)expected.m_reason,
+                 (unsigned long long)expected.m_next);
+        failure = cString(text);
+        return PREPARED_FAILED;
+    }
+    uint64 actual = 0;
+    memcpy(&actual, state + registerMap.getStateOffset(destination), 8);
+    actual &= widthMask(bits);
+    if (actual != expected.m_destination)
+    {
+        snprintf(text, sizeof(text), "the destination differs (native 0x%llx, interpreter "
+                 "0x%llx)", (unsigned long long)actual,
+                 (unsigned long long)expected.m_destination);
+        failure = cString(text);
+        return PREPARED_FAILED;
+    }
+    return PREPARED_PASSED;
 }
 
 } // namespace loweringdiff

@@ -523,6 +523,62 @@ private:
     cList<ReasonCount> m_reasons;
 };
 
+/*
+ * The prepared blocks: one block (a single operation, built by the test) run
+ * with given guest register inputs, without a row source. The block is lowered
+ * for the backend's target, the lowered code runs on the state of the register
+ * map, and the unlegalized block is interpreted from the same inputs (the
+ * oracle). The exit and one destination register are compared.
+ */
+
+// A register input of a prepared block: the guest register and its 64 bit value
+struct PreparedInput {
+    uint m_guest;
+    uint64 m_value;
+};
+
+// The outcome of the interpreter on a prepared block: why it stopped, the next
+// address (the trapping instruction's address for a trap), the trap kind and
+// number, and the destination register masked to the width of the block
+struct PreparedOutcome {
+    PreparedOutcome() : m_reason(SemanticInterpreter::EXIT_FALL_THROUGH), m_next(0),
+                        m_trapKind(0), m_trapNumber(0), m_destination(0) {}
+    SemanticInterpreter::ExitReason m_reason;
+    uint64 m_next;
+    uint64 m_trapKind;
+    uint64 m_trapNumber;
+    uint64 m_destination;
+};
+
+// The status of a case run on a backend
+enum PreparedStatus { PREPARED_PASSED, PREPARED_FAILED, PREPARED_NOT_RUN };
+
+// Interpret an unlegalized block of the guest from the register inputs (the
+// memory of the block is empty). 'destination' is the register compared, masked
+// to 'bits' bits
+void interpretPrepared(const ArchitectureDescriptionPtr& guest, const SemanticBlock& block,
+                       const PreparedInput* inputs, uint inputCount, uint destination,
+                       uint bits, PreparedOutcome& outcome);
+
+// Legalize a copy of the block for the backend's target and lower it with the
+// register map. Return false with the refusal text (the legalizer's or the
+// lowering's) when either refuses the block
+bool lowerPrepared(LoweringBackend& backend, const ArchitectureDescriptionPtr& guest,
+                   const SemanticBlock& block, const SemanticRegisterMap& registerMap,
+                   SemanticLoweredBlock& lowered, cString& refusal);
+
+// Run the lowered block on the inputs and compare it with the oracle (the
+// unlegalized block, interpreted from the same inputs): the exit (a fall through
+// is a label exit to the next address; a trap is compared by its kind, number and
+// address) and the destination register. 'failure' gets the difference (or the
+// reason the backend gave no code, with PREPARED_NOT_RUN)
+PreparedStatus runPreparedCase(LoweringBackend& backend, const SemanticLoweredBlock& lowered,
+                               const SemanticRegisterMap& registerMap,
+                               const SemanticBlock& oracle,
+                               const ArchitectureDescriptionPtr& guest,
+                               const PreparedInput* inputs, uint inputCount,
+                               uint destination, uint bits, cString& failure);
+
 } // namespace loweringdiff
 
 #endif // __TBA_DISMOUNT_TESTS_LOWERINGDIFFERENTIAL_H

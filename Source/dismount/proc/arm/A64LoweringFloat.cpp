@@ -1,25 +1,66 @@
 /*
  * A64LoweringFloat.cpp
  *
- * The scalar float operations of f32 and f64: arithmetic, square root, sign,
- * compare, select, fused multiply-add. The static rounding of an operation
- * is done with beginStaticRounding() and endStaticRounding().
+ * The scalar floating point operations of single and double precision:
+ * arithmetic, square root, sign, the fused multiply-add, the compare and the
+ * select. The operations are the A64 instructions of the same names (FADD,
+ * FSUB, FMUL, FDIV, FSQRT, FABS, FNEG, FMADD, FCMP / FCMPE, FCSEL), so a
+ * result is bit identical to the interpreter's for the default NaN rules of the
+ * guest (the entry FPCR of the block carries the guest's NaN mode: FPCR.DN is
+ * set for RISC-V by A64Lowering::getEntryFpcr). The vector floats and the
+ * conversions are the other groups'.
+ *
+ * Rounding: ROUND_DYNAMIC uses the FPCR of the block as it is. A static mode
+ * (nearest even, toward +infinity, -infinity, zero) brackets the one FP
+ * operation with beginStaticRounding() / endStaticRounding(); the operands are
+ * loaded before and the result stored after the bracket, because the bracket
+ * uses x16 and x17 and a slot access uses x17. Nearest away and round to odd
+ * have no FPCR field and are refused. The sign operations (ABS, NEG) are exact
+ * and never change the FPCR.
+ *
+ * Compare: the flags of FCMP are unordered NZCV 0011, equal 0110, less 1000,
+ * greater 0010. Each condition is one flag test of cset, or the or of two
+ * (the unordered relation joined with the relation test, as for
+ * COND_FLOAT_UNORDERED_OR_LESS):
+ *
+ *   Condition                       cset                  unordered?
+ *   ------------------------------  --------------------  ----------
+ *   COND_FLOAT_ORDERED              VC                    false
+ *   COND_FLOAT_UNORDERED            VS                    true
+ *   COND_FLOAT_EQUAL                EQ                    false
+ *   COND_FLOAT_NOT_EQUAL            NE                    true
+ *   COND_FLOAT_LESS                 MI                    false
+ *   COND_FLOAT_LESS_EQUAL           LS                    false
+ *   COND_FLOAT_GREATER              GT                    false
+ *   COND_FLOAT_GREATER_EQUAL        GE                    false
+ *   COND_FLOAT_UNORDERED_OR_EQUAL   VS | EQ               true
+ *   COND_FLOAT_UNORDERED_OR_LESS    VS | MI               true
+ *   COND_FLOAT_UNORDERED_OR_LE      VS | LS               true
+ *
+ * The signaling form (FCMPE) is the one the interpreter takes: the behavior
+ * BEHAVIOR_COMPARE_SIGNALING or BEHAVIOR_COMPARE_QUIET decides, else every
+ * condition but the quiet ones (ORDERED, UNORDERED, EQUAL, NOT_EQUAL and
+ * UNORDERED_OR_EQUAL) signals. The boolean is the same either way.
  *
  * Coverage of the IR operations (an operation which is not DONE throws
  * "A64 lowering: ..." naming the operation and the guest address):
  *
  *   Operation                          State  Note
  *   ---------------------------------  -----  -------------------------------
- *   OP_FLOAT_ADD                       TODO
- *   OP_FLOAT_SUBTRACT                  TODO
- *   OP_FLOAT_MULTIPLY                  TODO
- *   OP_FLOAT_DIVIDE                    TODO
- *   OP_FLOAT_SQUARE_ROOT               TODO
- *   OP_FLOAT_ABSOLUTE                  TODO
- *   OP_FLOAT_NEGATE                    TODO
- *   OP_FLOAT_MULTIPLY_ADD              TODO
- *   OP_COMPARE (float)                 TODO
- *   OP_SELECT (float)                  TODO
+ *   OP_FLOAT_ADD SUBTRACT MULTIPLY     DONE   f32, f64; fadd fsub fmul; static rounding
+ *   OP_FLOAT_DIVIDE                    DONE   f32, f64; fdiv; static rounding
+ *   OP_FLOAT_SQUARE_ROOT               DONE   f32, f64; fsqrt; static rounding
+ *   OP_FLOAT_ABSOLUTE OP_FLOAT_NEGATE  DONE   f32, f64; fabs, fneg (exact)
+ *   OP_FLOAT_MULTIPLY_ADD              DONE   f32, f64; fmadd, one rounding; static rounding
+ *   OP_COMPARE (float)                 DONE   f32, f64; the 11 COND_FLOAT_* conditions, ALWAYS, NEVER
+ *   OP_SELECT (float)                  DONE   f32, f64; cmp #0 + fcsel (a constant condition is folded)
+ *   other operations                   TODO   the groups of the other files
+ *
+ * Register contract of the group: v0, v1, v2 are the operands and the result,
+ * x9, x10, x11 the scratch of the constants and the condition (loadOperandFp
+ * and loadOperand); x16 and x17 only inside the rounding bracket and the slot
+ * accesses (see A64BlockLowering.h). Nothing is kept between IR instructions.
+ *
  * Author: Elad Raz <e@eladraz.com>
  */
 #include "dismount/dismount.h"
@@ -28,16 +69,239 @@
 #include "dismount/semantics/SemanticType.h"
 #include "A64BlockLowering.h"
 
+namespace {
+
+// The bits of a scalar float of single or double precision, 0 for the others
+// (f16, f80, the vector floats)
+uint scalarFloatBits(const SemanticType& type)
+{
+    if ((type.getKind() != SemanticType::KIND_FLOAT) || type.isVector() ||
+        type.isScalable())
+        return 0;
+    switch (type.getFloatFormat())
+    {
+    case SemanticType::FLOAT_SINGLE: return 32;
+    case SemanticType::FLOAT_DOUBLE: return 64;
+    default: return 0;
+    }
+}
+
+bool isSameFloat(const SemanticOperand& operand, uint bits)
+{
+    return scalarFloatBits(operand.getType()) == bits;
+}
+
+a64::FpType fpTypeOf(uint bits)
+{
+    return (bits == 64) ? a64::FpType::D64 : a64::FpType::S32;
+}
+
+// The conditions which don't signal for a quiet NaN (the interpreter's table)
+bool isQuietCondition(SemanticOperation::Condition condition)
+{
+    return (condition == SemanticOperation::COND_FLOAT_ORDERED) ||
+           (condition == SemanticOperation::COND_FLOAT_UNORDERED) ||
+           (condition == SemanticOperation::COND_FLOAT_EQUAL) ||
+           (condition == SemanticOperation::COND_FLOAT_NOT_EQUAL) ||
+           (condition == SemanticOperation::COND_FLOAT_UNORDERED_OR_EQUAL);
+}
+
+// The cset conditions of a float compare: 'first', or 'first' or 'second'
+// when isOr. Return false for a condition which is not a float compare
+bool floatCondition(SemanticOperation::Condition condition, a64::Cond& first,
+                    a64::Cond& second, bool& isOr)
+{
+    isOr = false;
+    second = a64::Cond::AL;
+    switch (condition)
+    {
+    case SemanticOperation::COND_FLOAT_ORDERED:          first = a64::Cond::VC; break;
+    case SemanticOperation::COND_FLOAT_UNORDERED:        first = a64::Cond::VS; break;
+    case SemanticOperation::COND_FLOAT_EQUAL:            first = a64::Cond::EQ; break;
+    case SemanticOperation::COND_FLOAT_NOT_EQUAL:        first = a64::Cond::NE; break;
+    case SemanticOperation::COND_FLOAT_LESS:             first = a64::Cond::MI; break;
+    case SemanticOperation::COND_FLOAT_LESS_EQUAL:       first = a64::Cond::LS; break;
+    case SemanticOperation::COND_FLOAT_GREATER:          first = a64::Cond::GT; break;
+    case SemanticOperation::COND_FLOAT_GREATER_EQUAL:    first = a64::Cond::GE; break;
+    case SemanticOperation::COND_FLOAT_UNORDERED_OR_EQUAL:
+        first = a64::Cond::VS; second = a64::Cond::EQ; isOr = true; break;
+    case SemanticOperation::COND_FLOAT_UNORDERED_OR_LESS:
+        first = a64::Cond::VS; second = a64::Cond::MI; isOr = true; break;
+    case SemanticOperation::COND_FLOAT_UNORDERED_OR_LESS_EQUAL:
+        first = a64::Cond::VS; second = a64::Cond::LS; isOr = true; break;
+    default:
+        return false;
+    }
+    return true;
+}
+
+// The FP operation of a two source arithmetic operation
+bool binaryArithmetic(SemanticOperation::Operation operation, a64::FpOp2& op)
+{
+    switch (operation)
+    {
+    case SemanticOperation::OP_FLOAT_ADD:      op = a64::FpOp2::FADD; return true;
+    case SemanticOperation::OP_FLOAT_SUBTRACT: op = a64::FpOp2::FSUB; return true;
+    case SemanticOperation::OP_FLOAT_MULTIPLY: op = a64::FpOp2::FMUL; return true;
+    case SemanticOperation::OP_FLOAT_DIVIDE:   op = a64::FpOp2::FDIV; return true;
+    default: return false;
+    }
+}
+
+} // namespace
+
 namespace a64lowering {
 
-bool isSupportedFloat(SemanticOperation::Operation, const SemanticType&)
+bool isSupportedFloat(SemanticOperation::Operation operation,
+                      const SemanticType& type)
 {
-    return false;
+    if (scalarFloatBits(type) == 0)
+        return false;
+    switch (operation)
+    {
+    case SemanticOperation::OP_FLOAT_ADD:
+    case SemanticOperation::OP_FLOAT_SUBTRACT:
+    case SemanticOperation::OP_FLOAT_MULTIPLY:
+    case SemanticOperation::OP_FLOAT_DIVIDE:
+    case SemanticOperation::OP_FLOAT_SQUARE_ROOT:
+    case SemanticOperation::OP_FLOAT_ABSOLUTE:
+    case SemanticOperation::OP_FLOAT_NEGATE:
+    case SemanticOperation::OP_FLOAT_MULTIPLY_ADD:
+    case SemanticOperation::OP_COMPARE:
+    case SemanticOperation::OP_SELECT:
+        return true;
+    default:
+        return false;
+    }
 }
 
 } // namespace a64lowering
 
-bool BlockLowering::lowerFloat(const SemanticInstruction&)
+bool BlockLowering::lowerFloat(const SemanticInstruction& instruction)
 {
-    return false;
+    const SemanticOperation::Operation operation = instruction.getOperation();
+    if (!a64lowering::isSupportedFloat(operation, instruction.getType()))
+        return false;
+
+    const uint bits = scalarFloatBits(instruction.getType());
+    const a64::FpType type = fpTypeOf(bits);
+    const SemanticOperand& destination = instruction.getDestination();
+    const SemanticOperation::RoundingMode mode = instruction.getRoundingMode();
+    const SemanticOperation::Behavior behavior = instruction.getBehavior();
+
+    if (operation == SemanticOperation::OP_COMPARE)
+    {
+        if ((behavior != SemanticOperation::BEHAVIOR_DEFAULT) &&
+            (behavior != SemanticOperation::BEHAVIOR_COMPARE_QUIET) &&
+            (behavior != SemanticOperation::BEHAVIOR_COMPARE_SIGNALING))
+            fail("this behavior of the float compare is not implemented");
+        if (destination.getType().getTotalBits() != 1)
+            fail("the result of a float compare is a single boolean");
+        if (!isSameFloat(instruction.getSource(0), bits) ||
+            !isSameFloat(instruction.getSource(1), bits))
+            fail("the operands of a float compare have different widths");
+
+        const SemanticOperation::Condition condition = instruction.getCondition();
+        if ((condition == SemanticOperation::COND_ALWAYS) ||
+            (condition == SemanticOperation::COND_NEVER))
+        {
+            m_emitter.moveImmediate(a64::Width::W, a64::X9,
+                (condition == SemanticOperation::COND_ALWAYS) ? 1 : 0);
+            storeDestination(9, 8);
+            return true;
+        }
+        a64::Cond first = a64::Cond::EQ;
+        a64::Cond second = a64::Cond::AL;
+        bool isOr = false;
+        if (!floatCondition(condition, first, second, isOr))
+            fail("this condition is not a float compare");
+
+        // The operands are loaded before the compare; the boolean is one byte
+        loadOperandFp(instruction.getSource(0), 0, bits, 9);
+        loadOperandFp(instruction.getSource(1), 1, bits, 10);
+        const bool signaling =
+            (behavior == SemanticOperation::BEHAVIOR_COMPARE_SIGNALING) ||
+            ((behavior != SemanticOperation::BEHAVIOR_COMPARE_QUIET) &&
+             !isQuietCondition(condition));
+        m_emitter.fcmp(type, 0, 1, signaling);
+        m_emitter.cset(a64::Width::W, a64::X9, first);
+        if (isOr)
+        {
+            m_emitter.cset(a64::Width::W, a64::X10, second);
+            m_emitter.logicReg(a64::LogicOp::ORR, a64::Width::W, a64::X9, a64::X9,
+                               a64::X10);
+        }
+        storeDestination(9, 8);
+        return true;
+    }
+
+    if (operation == SemanticOperation::OP_SELECT)
+    {
+        const SemanticOperand& condition = instruction.getSource(0);
+        if (condition.getType().getTotalBits() != 1)
+            fail("the condition of a float select is a boolean");
+        if ((scalarFloatBits(destination.getType()) != bits) ||
+            !isSameFloat(instruction.getSource(1), bits) ||
+            !isSameFloat(instruction.getSource(2), bits))
+            fail("a value of the select is not of the width of the destination");
+
+        if (isConstant(condition))
+        {
+            // The chosen value only (the condition is a constant)
+            loadOperandFp((getConstant(condition, 1) != 0) ? instruction.getSource(1) :
+                          instruction.getSource(2), 0, bits, 9);
+        } else
+        {
+            loadOperand(condition, 9, 1);
+            loadOperandFp(instruction.getSource(1), 0, bits, 10);
+            loadOperandFp(instruction.getSource(2), 1, bits, 11);
+            m_emitter.cmpImm(a64::Width::W, a64::X9, 0);
+            m_emitter.fcsel(type, 0, 0, 1, a64::Cond::NE);
+        }
+        storeDestinationFp(0, bits);
+        return true;
+    }
+
+    // The arithmetic: the sources are the operands, v0 to v2, loaded before any
+    // rounding bracket
+    if (behavior != SemanticOperation::BEHAVIOR_DEFAULT)
+        fail("this behavior of the float operation is not implemented");
+    if ((mode == SemanticOperation::ROUND_NEAREST_AWAY) ||
+        (mode == SemanticOperation::ROUND_TO_ODD))
+        fail("the rounding mode has no FPCR RMode field");
+    if ((scalarFloatBits(destination.getType()) != bits))
+        fail("the destination is not of the width of the operation");
+
+    const bool isMultiplyAdd = (operation == SemanticOperation::OP_FLOAT_MULTIPLY_ADD);
+    a64::FpOp2 binary = a64::FpOp2::FADD;
+    const bool isBinary = binaryArithmetic(operation, binary);
+    const uint sources = isMultiplyAdd ? 3 : (isBinary ? 2 : 1);
+    for (uint s = 0; s < sources; s++)
+    {
+        if (!isSameFloat(instruction.getSource(s), bits))
+            fail("a source is not of the width of the destination");
+    }
+    for (uint s = 0; s < sources; s++)
+        loadOperandFp(instruction.getSource(s), s, bits, 9 + s);
+
+    // The operations which round take the mode; a static one is the bracket
+    const bool isRounding = (operation != SemanticOperation::OP_FLOAT_ABSOLUTE) &&
+                            (operation != SemanticOperation::OP_FLOAT_NEGATE);
+    const bool isBracketed = isRounding && (mode != SemanticOperation::ROUND_DYNAMIC);
+    if (isBracketed)
+        beginStaticRounding(mode);
+    if (isBinary)
+        m_emitter.fpArith(binary, type, 0, 0, 1);
+    else if (isMultiplyAdd)
+        m_emitter.fpFused(a64::FpOp3::FMADD, type, 0, 0, 1, 2);
+    else if (operation == SemanticOperation::OP_FLOAT_SQUARE_ROOT)
+        m_emitter.fpUnary(a64::FpOp1::FSQRT, type, 0, 0);
+    else if (operation == SemanticOperation::OP_FLOAT_ABSOLUTE)
+        m_emitter.fpUnary(a64::FpOp1::FABS, type, 0, 0);
+    else
+        m_emitter.fpUnary(a64::FpOp1::FNEG, type, 0, 0);
+    if (isBracketed)
+        endStaticRounding();
+    storeDestinationFp(0, bits);
+    return true;
 }
