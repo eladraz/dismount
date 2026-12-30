@@ -2,8 +2,8 @@
  * A64LoweringX87Coverage.cpp
  *
  * The coverage of the x87 group of the A64 lowering (see A64LoweringX87.cpp):
- * the 80-bit operations which are inline, the ones which are helper exits, and
- * the finder of the guest instructions which are one helper exit.
+ * the 80-bit operations which are inline, the ones which leave to the runtime, and
+ * the finder of the guest instructions which are one instruction exit.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -95,7 +95,7 @@ bool isSupportedX87(SemanticOperation::Operation operation,
     return isExtendedType(type) && !isControlX87(operation);
 }
 
-bool findX87Helper(const SemanticBlock& block, uint index, uint& guest,
+bool findX87Exit(const SemanticBlock& block, uint index, uint& guest,
                    uint& first, uint& end)
 {
     // The guest instruction which starts at or before 'index' (the last one
@@ -126,7 +126,7 @@ bool findX87Helper(const SemanticBlock& block, uint index, uint& guest,
             ((*g).m_firstInstruction < end))
             end = (*g).m_firstInstruction;
     }
-    // The helper exit when an operation of the guest instruction is an 80-bit
+    // The instruction exit when an operation of the guest instruction is an 80-bit
     // one which is not inline
     uint position = 0;
     for (cList<SemanticInstruction>::iterator i = block.getInstructions().begin();

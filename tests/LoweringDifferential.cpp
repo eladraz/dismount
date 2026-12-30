@@ -306,6 +306,8 @@ RunResult decodeExit(const uint8* state, uint pcSlot, uint exitSlot, uint64 modu
         result.m_kind = RUN_CALL;
     else if (exitReason == SemanticExit::EXIT_RETURN)
         result.m_kind = RUN_RETURN;
+    else if (exitReason == SemanticExit::EXIT_INSTRUCTION)
+        result.m_kind = RUN_INSTRUCTION;
     else if ((exitReason & 0xFF) == SemanticExit::EXIT_HELPER)
     {
         result.m_kind = RUN_HELPER;
@@ -1379,7 +1381,7 @@ RunResult A64LiftBackBackend::run(const SemanticLoweredBlock& code, uint8* state
 LoweringSuite::LoweringSuite(const SuiteConfig& config, RowSource& source,
                              LoweringBackend& backend) :
     m_config(config), m_source(source), m_backend(backend),
-    m_run(0), m_failed(0), m_skipped(0), m_helperRuns(0), m_helperUnchecked(0),
+    m_run(0), m_failed(0), m_skipped(0), m_instructionRuns(0), m_instructionUnchecked(0),
     m_passedRows(0),
     m_passed(config.m_mnemonicCount), m_rowSkipped(config.m_mnemonicCount),
     m_roundingSkipped(config.m_mnemonicCount)
@@ -1616,8 +1618,8 @@ bool LoweringSuite::compareCase(const RowDesc& row, const SemanticBlock& oracle,
         interpreter.setRegister(input.m_guest, value);
     }
     const SemanticInterpreter::ExitReason reason = interpreter.run(oracle);
-    if (native.m_kind == RUN_HELPER)
-        return compareHelperCase(row, oracle, native, state, inputs, base, checks, nan,
+    if (native.m_kind == RUN_INSTRUCTION)
+        return compareInstructionCase(row, oracle, native, state, inputs, base, checks, nan,
                                  windowSize, memory.m_bytes, interpreter, reason);
 
     if (!compareExit(row, interpreter, reason, native))
@@ -1707,15 +1709,15 @@ static void applyCaseInputs(SemanticInterpreter& interpreter, const CaseInputs& 
     }
 }
 
-// The lowered code of a row left to a helper exit: the helper of the guest
-// instruction (number 0, the row is one instruction) runs in the runtime. The
-// check is the lowering's part and the helper's part: the exit state is the
-// input state (nothing of the instruction ran natively before the exit; the
-// registers are compared with the inputs), the exit names the next address of
-// the instruction, and SemanticInterpreter::runGuestInstruction over that state
-// gives the registers, the exit and the memory of the oracle run. An exit of
-// the oracle which is a trap or a fault is not dispatched: it is counted
-bool LoweringSuite::compareHelperCase(const RowDesc& row, const SemanticBlock& oracle,
+// The lowered code of a row left to an instruction exit: the runtime runs the
+// guest instruction (the row is one instruction, number 0). The check is the
+// lowering's part and the runtime's part: the exit state is the input state
+// (nothing of the instruction ran natively before the exit; the registers are
+// compared with the inputs), the exit names the address of the instruction, and
+// SemanticInterpreter::runGuestInstruction over that state gives the registers,
+// the exit and the memory of the oracle run. An exit of the oracle which is a
+// trap or a fault is not dispatched: it is counted
+bool LoweringSuite::compareInstructionCase(const RowDesc& row, const SemanticBlock& oracle,
                                       const RunResult& native, const uint8* state,
                                       const CaseInputs& inputs, uint64 base,
                                       const cList<RegisterCheck>& checks, NanRule nan,
@@ -1723,21 +1725,21 @@ bool LoweringSuite::compareHelperCase(const RowDesc& row, const SemanticBlock& o
                                       const SemanticInterpreter& interpreter,
                                       SemanticInterpreter::ExitReason reason)
 {
-    if (!m_source.helperAllowed(row))
+    if (!m_source.instructionExitAllowed(row))
     {
-        reportCase(row, "the lowered code exits to a helper, which the row doesn't allow");
+        reportCase(row, "the lowered code leaves the instruction to the runtime, which the row doesn't allow");
         return false;
     }
-    if ((native.m_helperNumber != 0) ||
-        (native.m_address != interpreter.getNextAddress()))
+    if (native.m_address !=
+        (*oracle.getGuestInstructions().begin()).m_address.getAddress())
     {
-        reportCase(row, "the helper exit names another guest instruction or address");
+        reportCase(row, "the instruction exit names another address");
         return false;
     }
     if ((reason != SemanticInterpreter::EXIT_FALL_THROUGH) &&
         (reason != SemanticInterpreter::EXIT_BRANCH))
     {
-        m_helperUnchecked++;
+        m_instructionUnchecked++;
         return true;
     }
     WindowCopy beforeMemory(inputs.m_window, windowSize, base);
@@ -1753,23 +1755,23 @@ bool LoweringSuite::compareHelperCase(const RowDesc& row, const SemanticBlock& o
     if ((helperReason != reason) ||
         (helper.getNextAddress() != interpreter.getNextAddress()))
     {
-        reportCase(row, "the helper exit differs from the oracle run");
+        reportCase(row, "the instruction exit differs from the oracle run");
         return false;
     }
     for (cList<RegisterCheck>::iterator c = checks.begin(); c != checks.end(); c++)
     {
         if (helper.getRegister((*c).m_guest) != interpreter.getRegister((*c).m_guest))
         {
-            reportCase(row, "the helper result differs from the oracle run (a register)");
+            reportCase(row, "the instruction exit differs from the oracle run (a register)");
             return false;
         }
     }
     if (memcmp(helperMemory.m_bytes, oracleWindow, windowSize) != 0)
     {
-        reportCase(row, "the helper result differs from the oracle run (the memory)");
+        reportCase(row, "the instruction exit differs from the oracle run (the memory)");
         return false;
     }
-    m_helperRuns++;
+    m_instructionRuns++;
     return true;
 }
 
@@ -1872,9 +1874,9 @@ void LoweringSuite::report()
 {
     cout << m_config.m_rowsLabel << ": " << m_run << " run, " << m_failed << " failed, "
          << m_skipped << " skipped" << endl;
-    if ((m_helperRuns != 0) || (m_helperUnchecked != 0))
-        cout << m_config.m_rowsLabel << ": helper exits " << m_helperRuns << " checked, "
-             << m_helperUnchecked << " of a trap or a fault (not dispatched)" << endl;
+    if ((m_instructionRuns != 0) || (m_instructionUnchecked != 0))
+        cout << m_config.m_rowsLabel << ": instruction exits " << m_instructionRuns << " checked, "
+             << m_instructionUnchecked << " of a trap or a fault (not dispatched)" << endl;
     for (uint i = 0; i < m_config.m_mnemonicCount; i++)
     {
         cout << m_config.m_label << " coverage: " << m_config.m_mnemonics[i] << " "

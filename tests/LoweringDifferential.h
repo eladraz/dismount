@@ -46,10 +46,11 @@ namespace loweringdiff {
 // How a run left the code: to a guest label (a fall through, or a branch to a
 // constant address), or to a guest address by a branch, call or return, or a
 // trap. RUN_UNKNOWN is an exit the backend can't name (never expected)
-// RUN_HELPER: the code left to a helper exit (the runtime completes the guest
-// instruction, see compareHelperCase)
+// RUN_HELPER: the code left to a helper exit (a helper number of the guest).
+// RUN_INSTRUCTION: the code left the whole guest instruction to the runtime
+// (see compareInstructionCase)
 enum RunKind { RUN_LABEL, RUN_BRANCH, RUN_CALL, RUN_RETURN, RUN_TRAP, RUN_UNKNOWN,
-               RUN_HELPER };
+               RUN_HELPER, RUN_INSTRUCTION };
 
 // The size of the state a case clears, the buffer the state lives in (at least
 // the clear and the temporaries of the layouts), the cases of a row, the largest
@@ -472,9 +473,9 @@ public:
     virtual RunKind expectedExit(const RowDesc& row) const = 0;
     // The NaN rule of the vector results of a row
     virtual NanRule nanRule(const RowDesc& row) const = 0;
-    // True when the lowering may leave a row to a helper exit (the row's guest
+    // True when the lowering may leave a row to an instruction exit (the row's guest
     // instruction is completed by SemanticInterpreter::runGuestInstruction)
-    virtual bool helperAllowed(const RowDesc& row) const { (void)row; return false; }
+    virtual bool instructionExitAllowed(const RowDesc& row) const { (void)row; return false; }
     // Does a refusal of the legalizer or the lowering skip the row (reason set)
     virtual bool refusalSkip(const RowDesc& row, const cString& refusal,
                              cString& reason) const = 0;
@@ -557,8 +558,8 @@ private:
     bool compareRegisters(const RowDesc& row, const SemanticInterpreter& interpreter,
                           const uint8* state, const cList<RegisterCheck>& checks,
                           NanRule nan);
-    // A case whose code left to a helper exit (RUN_HELPER): see the definition
-    bool compareHelperCase(const RowDesc& row, const SemanticBlock& oracle,
+    // A case whose code left to an instruction exit (RUN_INSTRUCTION): see the definition
+    bool compareInstructionCase(const RowDesc& row, const SemanticBlock& oracle,
                            const RunResult& native, const uint8* state,
                            const CaseInputs& inputs, uint64 base,
                            const cList<RegisterCheck>& checks, NanRule nan,
@@ -573,9 +574,9 @@ private:
     uint m_run;
     uint m_failed;
     uint m_skipped;
-    // The helper exits checked, and the ones of an interpreter trap or fault (not checked)
-    uint m_helperRuns;
-    uint m_helperUnchecked;
+    // The instruction exits checked, and the ones of an interpreter trap or fault (not checked)
+    uint m_instructionRuns;
+    uint m_instructionUnchecked;
     uint m_passedRows;
     // The passing, skipped and rounding refused rows of each mnemonic
     cSArray<uint> m_passed;

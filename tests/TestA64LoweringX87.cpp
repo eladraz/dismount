@@ -253,7 +253,7 @@ public:
     }
 
     // The predicate of the target: true for every 80-bit operation that is not a
-    // branch, a trap, a helper, a label or a nop (the inline ones and the helper exits),
+    // branch, a trap, a helper, a label or a nop (the inline ones and the instruction exits),
     // and the inline ones are exactly the DONE rows of the file comment
     void testCoverage()
     {
@@ -284,7 +284,7 @@ public:
                 (operation == SemanticOperation::OP_TRAP) ||
                 (operation == SemanticOperation::OP_HELPER))
                 continue;
-            // Every other operation on an 80-bit value is covered (inline or helper)
+            // Every other operation on an 80-bit value is covered (inline or an exit)
             TESTS_ASSERT(target->isSupported(operation, extended));
             covered++;
             bool isInline = false;
@@ -299,30 +299,30 @@ public:
         TESTS_ASSERT(target->isSupported(SemanticOperation::OP_MOVE, SemanticType::integer(80)));
     }
 
-    // A block which is one helper exit of guest instruction 0 (resume = the next guest
-    // address): the pc store, the reason (number 0) store and the branch to the exit
-    void checkHelperExit(const SemanticBlock& block, uint64 resume, uint number)
+    // A block which is one instruction exit of its guest instruction: the pc store
+    // (the address of the instruction), the reason store and the branch to the exit
+    void checkInstructionExit(const SemanticBlock& block, uint64 address)
     {
-        TESTS_ASSERT(number == 0);
         A64Lowering lowering;
         lowering.setFeatures(ArmFeatureSet());
         SemanticLoweredBlock result;
         lowering.lowerBlock(block, X87RegisterMap(), result);
         TESTS_ASSERT(result.m_code.getSize() == 20);
         char text[64];
-        snprintf(text, sizeof(text), "movz x9, #0x%x", (unsigned)resume);
+        snprintf(text, sizeof(text), "movz x9, #0x%x", (unsigned)address);
         TESTS_ASSERT(wordAt(result.m_code, 0) == assembled(text, 0));
         TESTS_ASSERT(wordAt(result.m_code, 1) == assembled("str x9, [x28, #0x400]", 4));
-        TESTS_ASSERT(wordAt(result.m_code, 2) == assembled("movz x10, #0x5", 8));
+        TESTS_ASSERT(wordAt(result.m_code, 2) == assembled("movz x10, #0x6", 8));
         TESTS_ASSERT(wordAt(result.m_code, 3) == assembled("str x10, [x28, #0x408]", 12));
         TESTS_ASSERT(wordAt(result.m_code, 4) == placeholderBranch(16));
         TESTS_ASSERT(result.m_dependencies.length() == 1);
     }
 
-    // A guest instruction with an 80-bit operation which is not inline is one helper
-    // exit: the pc is the next guest address, the helper number is the index of the
-    // instruction, and the operations of the instruction before the exit lower to nothing
-    void testHelperExits()
+    // A guest instruction with an 80-bit operation which is not inline is one
+    // instruction exit: the pc is its own address, there is no number, and its
+    // operations lower to nothing. A helper (OP_HELPER) is told apart: its reason
+    // is EXIT_HELPER with the number, and its pc is the next guest address
+    void testInstructionExits()
     {
         const SemanticType extended = SemanticType::floating(SemanticType::FLOAT_EXTENDED);
         const SemanticType integer64 = SemanticType::integer(64);
@@ -336,9 +336,23 @@ public:
             block.append(SemanticInstruction(SemanticOperation::OP_MOVE, integer64, i1, i0));
             block.append(SemanticInstruction(SemanticOperation::OP_FLOAT_ADD, extended, t2, t0,
                                              t1));
-            checkHelperExit(block, 0x1004, 0);
+            checkInstructionExit(block, 0x1000);
         }
-        {   // The second instruction is the helper (number 1) between two inline moves
+        {   // A helper in the same place: number 8 (the fpatan of IA-32)
+            SemanticBlock block = newBlock();
+            block.append(SemanticInstruction(SemanticOperation::OP_HELPER, SemanticType(),
+                                             SemanticOperand(),
+                                             SemanticOperand::immediate(8, SemanticType::integer(32))));
+            A64Lowering lowering;
+            lowering.setFeatures(ArmFeatureSet());
+            SemanticLoweredBlock result;
+            lowering.lowerBlock(block, X87RegisterMap(), result);
+            TESTS_ASSERT(result.m_code.getSize() == 4 * 6);
+            TESTS_ASSERT(wordAt(result.m_code, 0) == assembled("movz x9, #0x1004", 0));
+            TESTS_ASSERT(wordAt(result.m_code, 2) == assembled("movz x10, #0x5", 8));
+            TESTS_ASSERT(wordAt(result.m_code, 3) == assembled("movk x10, #0x8, lsl #16", 12));
+        }
+        {   // The second instruction leaves to the runtime between two inline moves
             SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE);
             block.beginGuestInstruction(ProcessorAddress(ProcessorAddress::PROCESSOR_64,
                                                          0x1000), 4);
@@ -360,16 +374,15 @@ public:
             lowering.setFeatures(ArmFeatureSet());
             SemanticLoweredBlock result;
             lowering.lowerBlock(block, X87RegisterMap(), result);
-            // The first guest instruction (4 words), the exit of the second (6 words: the
-            // number needs a movk), the third (4 words) and the fall-through (1 word)
-            TESTS_ASSERT(result.m_code.getSize() == 4 * (4 + 6 + 4 + 1));
-            TESTS_ASSERT(wordAt(result.m_code, 4) == assembled("movz x9, #0x1008", 16));
+            // The first guest instruction (4 words), the exit of the second (5 words),
+            // the third (4 words) and the fall-through (1 word)
+            TESTS_ASSERT(result.m_code.getSize() == 4 * (4 + 5 + 4 + 1));
+            TESTS_ASSERT(wordAt(result.m_code, 4) == assembled("movz x9, #0x1004", 16));
             TESTS_ASSERT(wordAt(result.m_code, 5) == assembled("str x9, [x28, #0x400]", 20));
-            TESTS_ASSERT(wordAt(result.m_code, 6) == assembled("movz x10, #0x5", 24));
-            TESTS_ASSERT(wordAt(result.m_code, 7) == assembled("movk x10, #0x1, lsl #16", 28));
-            TESTS_ASSERT(wordAt(result.m_code, 8) == assembled("str x10, [x28, #0x408]", 32));
-            TESTS_ASSERT(wordAt(result.m_code, 9) == placeholderBranch(36));
-            TESTS_ASSERT(wordAt(result.m_code, 14) == placeholderBranch(56));
+            TESTS_ASSERT(wordAt(result.m_code, 6) == assembled("movz x10, #0x6", 24));
+            TESTS_ASSERT(wordAt(result.m_code, 7) == assembled("str x10, [x28, #0x408]", 28));
+            TESTS_ASSERT(wordAt(result.m_code, 8) == placeholderBranch(32));
+            TESTS_ASSERT(wordAt(result.m_code, 13) == placeholderBranch(52));
         }
     }
 
@@ -625,7 +638,7 @@ public:
     virtual void test()
     {
         testCoverage();
-        testHelperExits();
+        testInstructionExits();
         testMovesAndMemory();
         testValues();
         testRegisterFile();

@@ -513,7 +513,7 @@ public:
                 supported += expected ? 1 : 0;
                 // The target: the listed operations on the float types (the other groups
                 // claim the moves of the float types, and the vector floats). The 80 bit
-                // operations are the x87 group's: inline or one helper exit (A64LoweringX87.cpp)
+                // operations are the x87 group's: inline or one instruction exit (A64LoweringX87.cpp)
                 const bool isExtended = (t == 5);
                 if (listed && (t >= 2) && (t <= 5))
                     TESTS_ASSERT(target->isSupported(operation, types[t]) ==
@@ -849,7 +849,7 @@ public:
             TESTS_ASSERT(message.find(cString("the operation is not implemented")) <
                          message.length());
         }
-        {   // extended precision arithmetic is one helper exit of its guest instruction
+        {   // extended precision arithmetic is one instruction exit of its guest instruction
             // (the x87 group), not a refusal
             SemanticBlock block = newBlock();
             const SemanticType type = floatOf(SemanticType::FLOAT_EXTENDED);

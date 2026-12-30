@@ -259,6 +259,18 @@ const char* emitFloatPacked(const WideContext& c, SemanticOperation::Operation o
                             const SemanticType& type, const WideSource* sources,
                             uint count);
 
+// The 128 bit integer divide and remainder (A64LoweringWideDivide.cpp): isWideDivide()
+// is the forms it writes; emitWideDivide() writes them, or returns the reason it refuses
+bool isWideDivide(SemanticOperation::Operation operation);
+const char* emitWideDivide(const WideContext& c, SemanticOperation::Operation operation,
+                           const WideSource* sources, a64::Label fault);
+
+// The lane and logic operations of the 128 bit values (A64LoweringWideLanes.cpp): the
+// extraction, insertion and broadcast of lanes, the vector logic, and the minimum and
+// maximum of integer lanes. emitWideLanes() writes them, or returns the reason it refuses
+const char* emitWideLanes(const WideContext& c, SemanticOperation::Operation operation,
+                          const SemanticType& type, const WideSource* sources);
+
 } // namespace a64wide
 
 #endif // __TBA_DISMOUNT_PROC_ARM_A64LOWERINGWIDESUPPORT_H

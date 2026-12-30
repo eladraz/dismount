@@ -147,6 +147,12 @@
     <ClCompile Include="Source\dismount\proc\arm\A64Lowering.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64BlockLowering.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringCore.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64TargetArchitecture.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -159,19 +165,43 @@
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringAlu.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringShift.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringConvertInteger.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringAtomicLoops.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringInteger.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringSaturate.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringFloat.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringFloatNan.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringConvert.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringConvertNearest.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringFloatRules.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringWide.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringWideDivide.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringWideLanes.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringPacked.cpp">
@@ -190,6 +220,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringVector.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringVectorLanes.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringAtomic.cpp">
@@ -408,6 +441,12 @@
     <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterBits.cpp">
       <Filter>assembler\proc\arm</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterBitfield.cpp">
+      <Filter>assembler\proc\arm</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterFixup.cpp">
+      <Filter>assembler\proc\arm</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterInteger.cpp">
       <Filter>assembler\proc\arm</Filter>
     </ClCompile>
@@ -418,6 +457,9 @@
       <Filter>assembler\proc\arm</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterSimd.cpp">
+      <Filter>assembler\proc\arm</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\assembler\proc\arm\A64EmitterSimdMove.cpp">
       <Filter>assembler\proc\arm</Filter>
     </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\ArmInstructionSet.cpp">
@@ -632,6 +674,9 @@
     <ClInclude Include="Include\dismount\assembler\proc\arm\A64Emitter.h">
       <Filter>assembler\proc\arm</Filter>
     </ClInclude>
+    <ClInclude Include="Source\dismount\assembler\proc\arm\A64EmitterSupport.h">
+      <Filter>assembler\proc\arm</Filter>
+    </ClInclude>
     <ClInclude Include="Include\dismount\assembler\proc\riscv\RiscvAssembler.h">
       <Filter>assembler\proc\riscv</Filter>
     </ClInclude>
@@ -834,6 +879,12 @@
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\dismount\proc\arm\A64LoweringWideSupport.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\dismount\proc\arm\A64LoweringShared.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\dismount\proc\arm\A64LoweringFloatSupport.h">
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="Include\dismount\proc\arm\ArmSemantics.h">

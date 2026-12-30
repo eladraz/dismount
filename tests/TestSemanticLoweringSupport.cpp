@@ -39,6 +39,7 @@
 #include "dismount/semantics/SemanticLoweredBlock.h"
 #include "dismount/semantics/SemanticLoweringSupport.h"
 #include "dismount/proc/ia32/AMD64Lowering.h"
+#include "dismount/proc/ia32/IA32Semantics.h"
 
 namespace {
 
@@ -314,8 +315,32 @@ public:
                      AMD64Lowering::EXIT_HELPER_NUMBER_SHIFT);
         // The published numbers
         TESTS_ASSERT(SemanticExit::EXIT_HELPER == 5);
+        TESTS_ASSERT(SemanticExit::EXIT_INSTRUCTION == 6);
         TESTS_ASSERT(SemanticExit::EXIT_TRAP_KIND_SHIFT == 8);
         TESTS_ASSERT(SemanticExit::EXIT_TRAP_NUMBER_SHIFT == 16);
+    }
+
+    // The published helper numbers of IA-32: append only, never renumbered
+    void testHelperNumbers()
+    {
+        TESTS_ASSERT(ia32dis::IA32_HELPER_CPUID == 0);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_RDTSC == 1);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_IN == 2);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_OUT == 3);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_DECIMAL_ADJUST == 4);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_X87_F2XM1 == 5);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_X87_FYL2X == 6);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_X87_FYL2XP1 == 7);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_X87_FPATAN == 8);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_X87_FPTAN == 9);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_X87_FSIN == 10);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_X87_FCOS == 11);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_X87_FSINCOS == 12);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_RECIPROCAL_ESTIMATE == 13);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_RECIPROCAL_SQRT_ESTIMATE == 14);
+        TESTS_ASSERT(ia32dis::IA32_HELPER_RDTSCP == 15);
+        // A new helper raises the count and adds its line above
+        TESTS_ASSERT(ia32dis::IA32_HELPERS_COUNT == 16);
     }
 
     // The labels, the offsets and the context of a three instruction block
@@ -640,6 +665,7 @@ public:
         testLabelNames();
         testLabelPredicates();
         testExitValues();
+        testHelperNumbers();
         testWalkLabels();
         testFallThrough();
         testNoFallThroughAfterLeave();

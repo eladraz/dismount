@@ -45,11 +45,11 @@
  * The x87 rows whose lowering is inline (the 80-bit data movement and the ST(i)
  * file, see A64LoweringX87.cpp) are compared with the x87 registers (fpr0..7,
  * fpu_status, fpu_control, fpu_tag). The other 80-bit operations (the arithmetic,
- * the conversions, fild and fistp) are one helper exit: the lowered code leaves
- * with the helper number of the guest instruction and the next guest address,
- * and the state is checked against the inputs before the exit. The helper's
+ * the conversions, fild and fistp) are one instruction exit: the lowered code
+ * leaves with EXIT_INSTRUCTION and the address of the instruction, and the
+ * state is checked against the inputs before the exit. The runtime's
  * result is SemanticInterpreter::runGuestInstruction over that state
- * (compareHelperCase); this is not yet a dispatch of a state transfer from the
+ * (compareInstructionCase); this is not yet a dispatch of a state transfer from the
  * lowered state. The mm rows and the rows with x87 state tokens are skipped (the
  * state tokens are not applied yet).
  * The fence test checks the 80-bit load of 'fld tword' lowers. The structural TSO
@@ -840,9 +840,9 @@ public:
     // The number of rows the source skipped (the reasons are the suite's)
     uint skipped() const { return m_skipped; }
 
-    // The x87 rows may leave to a helper exit (the lowering's inline x87 is the
-    // data movement; the other 80-bit operations are one helper exit per guest instruction)
-    virtual bool helperAllowed(const loweringdiff::RowDesc& row) const
+    // The x87 rows may leave to an instruction exit (the lowering's inline x87 is the
+    // data movement; the other 80-bit operations are one instruction exit per guest instruction)
+    virtual bool instructionExitAllowed(const loweringdiff::RowDesc& row) const
     {
         return ((const X86Row*)row.m_data)->m_x87;
     }
@@ -2105,7 +2105,7 @@ public:
                     "a64 lift-back", liftBackTotals, false);
         }
         // The x87 corpora (IA-32, 16 and 32 bit): the lift-back run of every row. The 80-bit
-        // arithmetic is a helper exit (not dispatched here), so the pins are the rows run
+        // arithmetic is an instruction exit (not dispatched here), so the pins are the rows run
         Totals x87Totals;
         for (uint i = 0; i < sizeof(kX87Pins) / sizeof(kX87Pins[0]); i++)
         {

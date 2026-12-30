@@ -24,37 +24,39 @@ namespace ia32dis {
 /*
  * The runtime helpers of IA-32 (OP_HELPER s0). A helper works on the guest
  * state of the translator (or the interpreter's registers) directly.
+ * The numbers are an interface (translated code exits with them): append
+ * only, never renumber or reuse one.
  */
 enum {
     // cpuid: eax, ecx -> eax, ebx, ecx, edx
-    IA32_HELPER_CPUID,
+    IA32_HELPER_CPUID = 0,
     // rdtsc: -> edx:eax
-    IA32_HELPER_RDTSC,
+    IA32_HELPER_RDTSC = 1,
     // in: d = port s1, s2 is the size in bytes
-    IA32_HELPER_IN,
+    IA32_HELPER_IN = 2,
     // out: port s1 = s2, the size is the type of the instruction
-    IA32_HELPER_OUT,
+    IA32_HELPER_OUT = 3,
     // The BCD adjusts (daa, das, aaa, aas): on al, ah and the flags
-    IA32_HELPER_DECIMAL_ADJUST,
+    IA32_HELPER_DECIMAL_ADJUST = 4,
     // The x87 functions which are not exact (the results depend on the
     // implementation of the processor). A helper does the whole instruction
     // on the guest state: it checks the stack, computes the result, updates
     // the registers, the tags and the status word
-    IA32_HELPER_X87_F2XM1,
-    IA32_HELPER_X87_FYL2X,
-    IA32_HELPER_X87_FYL2XP1,
-    IA32_HELPER_X87_FPATAN,
-    IA32_HELPER_X87_FPTAN,
-    IA32_HELPER_X87_FSIN,
-    IA32_HELPER_X87_FCOS,
-    IA32_HELPER_X87_FSINCOS,
+    IA32_HELPER_X87_F2XM1 = 5,
+    IA32_HELPER_X87_FYL2X = 6,
+    IA32_HELPER_X87_FYL2XP1 = 7,
+    IA32_HELPER_X87_FPATAN = 8,
+    IA32_HELPER_X87_FPTAN = 9,
+    IA32_HELPER_X87_FSIN = 10,
+    IA32_HELPER_X87_FCOS = 11,
+    IA32_HELPER_X87_FSINCOS = 12,
     // rcpps / rcpss: d = the estimate of 1 / s1 (the table of the processor
     // isn't public, so the interpreter doesn't run it)
-    IA32_HELPER_RECIPROCAL_ESTIMATE,
+    IA32_HELPER_RECIPROCAL_ESTIMATE = 13,
     // rsqrtps / rsqrtss: d = the estimate of 1 / sqrt(s1)
-    IA32_HELPER_RECIPROCAL_SQRT_ESTIMATE,
+    IA32_HELPER_RECIPROCAL_SQRT_ESTIMATE = 14,
     // rdtscp: -> edx:eax and ecx (IA32_TSC_AUX)
-    IA32_HELPER_RDTSCP,
+    IA32_HELPER_RDTSCP = 15,
     // The number of helpers. Must be last
     IA32_HELPERS_COUNT
 };

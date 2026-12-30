@@ -73,21 +73,32 @@ libdismount_la_SOURCES = Source/dismount/DefaultOpcodeDataFormatter.cpp         
                          Source/dismount/proc/arm/ArmArchitecture.cpp           \
                          Source/dismount/proc/arm/Arm64Architecture.cpp \
                          Source/dismount/proc/arm/A64Lowering.cpp \
+                         Source/dismount/proc/arm/A64BlockLowering.cpp \
+                         Source/dismount/proc/arm/A64LoweringCore.cpp \
                          Source/dismount/proc/arm/A64TargetArchitecture.cpp \
                          Source/dismount/proc/arm/A64LoweringModule.cpp \
                          Source/dismount/proc/arm/A64LoweringMemory.cpp \
                          Source/dismount/proc/arm/A64LoweringAlu.cpp \
+                         Source/dismount/proc/arm/A64LoweringShift.cpp \
+                         Source/dismount/proc/arm/A64LoweringConvertInteger.cpp \
+                         Source/dismount/proc/arm/A64LoweringAtomicLoops.cpp \
                          Source/dismount/proc/arm/A64LoweringInteger.cpp \
+                         Source/dismount/proc/arm/A64LoweringSaturate.cpp \
                          Source/dismount/proc/arm/A64LoweringFloat.cpp \
+                         Source/dismount/proc/arm/A64LoweringFloatNan.cpp \
                          Source/dismount/proc/arm/A64LoweringConvert.cpp \
+                         Source/dismount/proc/arm/A64LoweringConvertNearest.cpp \
                          Source/dismount/proc/arm/A64LoweringFloatRules.cpp \
                          Source/dismount/proc/arm/A64LoweringWide.cpp \
+                         Source/dismount/proc/arm/A64LoweringWideDivide.cpp \
+                         Source/dismount/proc/arm/A64LoweringWideLanes.cpp \
                          Source/dismount/proc/arm/A64LoweringPacked.cpp \
                          Source/dismount/proc/arm/A64LoweringPackedLanes.cpp \
                          Source/dismount/proc/arm/A64LoweringPackedSsse.cpp \
                          Source/dismount/proc/arm/A64LoweringPackedConvert.cpp \
                          Source/dismount/proc/arm/A64LoweringFloatPacked.cpp \
                          Source/dismount/proc/arm/A64LoweringVector.cpp \
+                         Source/dismount/proc/arm/A64LoweringVectorLanes.cpp \
                          Source/dismount/proc/arm/A64LoweringAtomic.cpp \
                          Source/dismount/proc/arm/A64LoweringX87.cpp \
                          Source/dismount/proc/arm/A64LoweringX87Coverage.cpp \
@@ -155,9 +166,12 @@ libdismount_la_SOURCES = Source/dismount/DefaultOpcodeDataFormatter.cpp         
                          Source/dismount/assembler/proc/arm/A64EmitterMemory.cpp \
                          Source/dismount/assembler/proc/arm/A64EmitterAtomic.cpp \
                          Source/dismount/assembler/proc/arm/A64EmitterBits.cpp \
+                         Source/dismount/assembler/proc/arm/A64EmitterBitfield.cpp \
+                         Source/dismount/assembler/proc/arm/A64EmitterFixup.cpp \
                          Source/dismount/assembler/proc/arm/A64EmitterInteger.cpp \
                          Source/dismount/assembler/proc/arm/A64EmitterFloat.cpp \
                          Source/dismount/assembler/proc/arm/A64EmitterSimd.cpp \
+                         Source/dismount/assembler/proc/arm/A64EmitterSimdMove.cpp \
                          Source/dismount/proc/arm/ArmInstructionSet.cpp \
                          Source/dismount/proc/arm/ArmFeatures.cpp \
                          Source/dismount/proc/arm/ArmOpcode.cpp \

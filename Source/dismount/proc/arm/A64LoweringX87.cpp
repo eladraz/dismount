@@ -7,7 +7,8 @@
  * register file ST(i) of the eight fpr slots. The bytes 10-15 of a slot are
  * written as 0 by this group, so a slot can be copied as a whole. The
  * arithmetic of the values is not here: it is refused (see the coverage
- * table), until a helper exit is written for it.
+ * table), the whole guest instruction is an
+ * instruction exit (EXIT_INSTRUCTION) then.
  *
  * Coverage of the IR operations on an 80-bit value (an operation which is not
  * DONE is refused by lowerOperation() with "A64 lowering: operation <name> ...":
@@ -29,7 +30,7 @@
  *   EXTRACT from 80 bits               -      the wide group's
  *   constants of 80 bits               DONE   the low qword, the word of the sign (see constantWord)
  *   constants with MODULE_RELATIVE     -      refused (the value depends on the module base)
- *   arithmetic, conversions, compares  -      refused: the software float and the helper exits
+ *   arithmetic, conversions, compares  -      the instruction exit (the runtime runs the instruction)
  *
  * Register contract of the group: x9 holds the guest address of a LOAD or a
  * STORE (x9 + 8 for the word), x10 and x11 the low and high words of a value,
@@ -54,10 +55,10 @@
 
 namespace a64lowering {
 
-// The coverage and the helper guests (A64LoweringX87Coverage.cpp)
+// The coverage and the guest instructions which leave to the runtime (A64LoweringX87Coverage.cpp)
 bool isExtendedType(const SemanticType& type);
 bool isExtendedOperand(const SemanticOperand& operand);
-bool findX87Helper(const SemanticBlock& block, uint index, uint& guest,
+bool findX87Exit(const SemanticBlock& block, uint index, uint& guest,
                    uint& first, uint& end);
 
 } // namespace a64lowering
@@ -137,11 +138,11 @@ void BlockLowering::x87RegisterAddress(const SemanticOperand& file,
 bool BlockLowering::lowerX87(const SemanticInstruction& instruction)
 {
     // A guest instruction with an 80-bit operation which is not inline is one
-    // helper exit, written at its first IR instruction (see the file comment)
+    // instruction exit, written at its first IR instruction (see the file comment)
     uint guest = 0;
     uint first = 0;
     uint end = 0;
-    if (a64lowering::findX87Helper(getBlock(), getIndex(), guest, first, end))
+    if (a64lowering::findX87Exit(getBlock(), getIndex(), guest, first, end))
     {
         if (getIndex() == first)
         {
@@ -153,12 +154,8 @@ bool BlockLowering::lowerX87(const SemanticInstruction& instruction)
             {
                 if (number != guest)
                     continue;
-                const uint64 resume = (*g).m_address.getAddress() + (*g).m_size;
-                const uint64 reason = (uint64)SemanticExit::EXIT_HELPER |
-                    ((uint64)guest << SemanticExit::EXIT_HELPER_NUMBER_SHIFT);
-                if ((reason >> 32) != 0)
-                    fail("the x87 helper number doesn't fit the exit reason");
-                emitExitConstant(resume, (uint)reason);
+                emitExitConstant((*g).m_address.getAddress(),
+                                 (uint)SemanticExit::EXIT_INSTRUCTION);
             }
         }
         // The rest of the guest instruction lowers to nothing, and the flow

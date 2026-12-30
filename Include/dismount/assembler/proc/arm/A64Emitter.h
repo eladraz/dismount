@@ -397,5 +397,4 @@ private:
 };
 
 } // namespace a64
-
 #endif // __TBA_DISMOUNT_ASSEMBLER_PROC_ARM_A64EMITTER_H
