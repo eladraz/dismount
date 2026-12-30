@@ -78,6 +78,9 @@
     <ClCompile Include="TestRV64LoweringMemory.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestRV64LoweringModule.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestRV64EmitterConstants.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

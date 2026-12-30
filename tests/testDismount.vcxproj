@@ -181,6 +181,7 @@
     <ClCompile Include="TestRV64LoweringDriver.cpp" />
     <ClCompile Include="TestRV64LoweringCore.cpp" />
     <ClCompile Include="TestRV64LoweringMemory.cpp" />
+    <ClCompile Include="TestRV64LoweringModule.cpp" />
     <ClCompile Include="TestRV64LoweringFloat.cpp" />
     <ClCompile Include="TestRV64LoweringConvert.cpp" />
     <ClCompile Include="TestRV64LoweringShift.cpp" />
