@@ -197,6 +197,7 @@
     <ClCompile Include="TestRV64LoweringAtomic.cpp" />
     <ClCompile Include="TestRV64LoweringLitmus.cpp" />
     <ClCompile Include="TestRV64LoweringVector.cpp" />
+    <ClCompile Include="TestRV64LoweringX86.cpp" />
     <ClCompile Include="TestRV64EmitterAtomic.cpp" />
     <ClCompile Include="TestRV64EmitterConstants.cpp" />
     <ClCompile Include="TestRiscvDisassembler.cpp" />
