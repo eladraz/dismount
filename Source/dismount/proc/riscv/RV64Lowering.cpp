@@ -79,7 +79,6 @@ void lowerOnce(const SemanticBlock& block, const SemanticRegisterMap& registerMa
 namespace rv64lowering {
 
 // The coverage of the groups which are not written yet answers false
-bool isSupportedModule(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedAlu(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedInteger(SemanticOperation::Operation, const SemanticType&) { return false; }
 bool isSupportedBits(SemanticOperation::Operation, const SemanticType&) { return false; }
@@ -204,7 +203,6 @@ bool RV64BlockLowering::lowerOperation(const SemanticInstruction& instruction)
 
 // The group methods: each answers false until its group file is written. The
 // group file defines the method and removes the stub from this file
-bool RV64BlockLowering::lowerModule(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerAlu(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerInteger(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerBits(const SemanticInstruction&) { return false; }
@@ -213,12 +211,6 @@ bool RV64BlockLowering::lowerWide(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerLanes(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerVector(const SemanticInstruction&) { return false; }
 bool RV64BlockLowering::lowerAtomic(const SemanticInstruction&) { return false; }
-
-// Until the module group is written, a module relative constant is refused
-void RV64BlockLowering::loadModuleBase(rv64::Reg)
-{
-    fail("the module base is not implemented");
-}
 
 uint RV64BlockLowering::getCodeOffset() const
 {
@@ -260,11 +252,6 @@ void RV64BlockLowering::finishBlock()
         addDependency((*e).m_name, (*e).m_offset, fixupSize((*e).m_kind),
                       BinaryDependencies::DEP_RELATIVE, (uint)(*e).m_kind);
     }
-}
-
-bool RV64BlockLowering::hasModuleRelativeForm(const SemanticInstruction&) const
-{
-    return false;
 }
 
 const SemanticInstruction& RV64BlockLowering::getInstruction() const

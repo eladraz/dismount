@@ -9,7 +9,7 @@
  *   - the operands and the constants: the values truncated to their width,
  *     the constants of one to six words, the float constants through fmv;
  *   - the refusals: the state and the memory base, a guest register in a target
- *     register, the reserved scratch registers, the module base stub;
+ *     register, the reserved scratch registers;
  *   - the local branches: the short form, and the long form (inverted branch
  *     over a jal) that a block whose branches are out of range is lowered with;
  *   - the patch of the references (patchFixup) at the edges of the fields.
@@ -589,19 +589,6 @@ public:
             scratchRefused++;
         }
         TESTS_ASSERT(scratchRefused == 4);
-
-        // A module relative constant has no base until the module group is written
-        bool moduleRefused = false;
-        XSTL_TRY
-        {
-            DriverBlock b(block, map, result);
-            b.operand(SemanticOperand::immediate(8, type, SemanticOperand::MODULE_RELATIVE), 10, 64);
-        }
-        XSTL_CATCH(cException&)
-        {
-            moduleRefused = true;
-        }
-        TESTS_ASSERT(moduleRefused);
 
         // The floating point callee-saved registers are reserved (fs0 is f8): a
         // float operand loaded into it is refused by the emitter
