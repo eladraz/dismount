@@ -339,6 +339,9 @@
     <ClCompile Include="TestRV64LoweringSynthetic.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestRV64LoweringWide.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestRV64LoweringBits.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
