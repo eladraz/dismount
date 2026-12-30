@@ -9,7 +9,6 @@
 #include "xStl/stream/ioStream.h"
 #include "xStl/stream/fileStream.h"
 #include "xStl/data/datastream.h"
-#include "xStl/../../tests/tests.h"
 #include "dismount/FlowMapper.h"
 #include "dismount/FlowMapperException.h"
 
@@ -111,18 +110,28 @@ FlowMapper::MapAction FlowMapper::handleSingleOpcode(OpcodePtr& opcode,
             markVisited(ProcessorAddress(ProcessorAddress::PROCESSOR_32,
                                          opcode->getSwitchTableOffset() - m_memoryInterface->getImageBase()));
 
-        // Get the address to jump to from the opcode operand
+        // Get the address to jump to from the opcode operand. A parsed
+        // destination of 0 is valid; only a missing operand means unknown
         OpcodeFormatterPtr opcodeFormatter = m_disassembler->getOpcodeFormat(opcode, *m_formatter);
         ProcessorAddress jmpAddress(gNullPointerProcessorAddress);
         uint operandType = opcodeFormatter->parseOperandAddress(jmpAddress);
+        bool hasJumpAddress = (0 != operandType);
+
+        // An absolute [disp32] is a virtual address. The section maps and the
+        // stream addresses are RVAs, so the image base is taken off first
+        if (hasJumpAddress && (ia32dis::OPND_MODRM_dWORDPTR == operandType))
+            jmpAddress.setAddress(jmpAddress.getAddress() -
+                                  m_memoryInterface->getImageBase());
 
         // Check if the 'relocated' address is in a writable section
         if (ia32dis::OPND_MODRM_dWORDPTR == operandType)
         {
             // If it is, omit the destination address (We only use the caller address)
-            if (isWritable(ProcessorAddress(ProcessorAddress::PROCESSOR_32,
-                                            jmpAddress.getAddress() - m_memoryInterface->getImageBase())))
+            if (isWritable(jmpAddress))
+            {
                 jmpAddress.setAddress(0);
+                hasJumpAddress = false;
+            }
             else
             {
                 if (jmpAlways)
@@ -139,7 +148,7 @@ FlowMapper::MapAction FlowMapper::handleSingleOpcode(OpcodePtr& opcode,
            (Break if this is an unconditional JMP) */
         XSTL_TRY
         {
-            if ((0 != jmpAddress.getAddress()) &&
+            if (hasJumpAddress &&
                 !isExecutable(jmpAddress))
             {
                 if (jmpAlways)
@@ -158,7 +167,7 @@ FlowMapper::MapAction FlowMapper::handleSingleOpcode(OpcodePtr& opcode,
         // Check if we visited the address before
         XSTL_TRY
         {
-            if ((0 != jmpAddress.getAddress()) && isVisited(jmpAddress))
+            if (hasJumpAddress && isVisited(jmpAddress))
             {
                 // If we have potential subsets
                 if (0 != m_potentialSubsets.length())
@@ -212,11 +221,13 @@ FlowMapper::MapAction FlowMapper::handleSingleOpcode(OpcodePtr& opcode,
         if (!m_disassembler->getNextOpcodeLocation(nextOpcode))
             XSTL_THROW(FlowMapperException);
 
-        // Mark a jump to the operand address
+        // Mark a jump to the operand address. An unparsed destination is
+        // recorded as unknown so walk() does not treat address 0 as missing
         saveStack->push(JumpInstruction(jmpAddress,
                                         nextOpcode,
                                         opcode,
-                                        ProcessorAddress(gNullPointerProcessorAddress)));
+                                        ProcessorAddress(gNullPointerProcessorAddress),
+                                        !hasJumpAddress));
 
         // Finally, if this is an uncoditional JMP, end this block
         if (jmpAlways)
@@ -230,7 +241,8 @@ bool FlowMapper::walk(const ProcessorAddress& startAddress,
                       const ProcessorAddress& returnAddress,
                       const OpcodePtr& callingOpcode,
                       const ProcessorAddress& forcedEndAddress,
-                      const bool isFaultTolerant /* = false */)
+                      const bool isFaultTolerant /* = false */,
+                      const bool isUnknownDestination /* = false */)
 {
     // Get the caller address
     ProcessorAddress callerAddress(gNullPointerProcessorAddress);
@@ -238,7 +250,7 @@ bool FlowMapper::walk(const ProcessorAddress& startAddress,
         XSTL_THROW(FlowMapperException);
 
     // Create a subset for branches for whom we couldn't parse the destination address
-    if (0 == startAddress.getAddress())
+    if (isUnknownDestination)
     {
         m_tempListMap.append(CodeSubset(ProcessorAddress(gNullPointerProcessorAddress),
                                         ProcessorAddress(gNullPointerProcessorAddress),
@@ -265,17 +277,18 @@ bool FlowMapper::walk(const ProcessorAddress& startAddress,
                                                               forcedEndAddress,
                                                               isFaultTolerant);
 
+            // Keep the last opcode of the walk: a block which runs off the
+            // end of the stream has no terminator, and the subset still
+            // needs the address of that last opcode
+            endOpcode = opcode;
+
             // Decide what to do based on the returned action
             if (FlowMapper::MAP_BREAK == action)
             {
-                // Set the end opcode as the current opcode
-                endOpcode = opcode;
                 break;
             }
             else if (FlowMapper::MAP_POTENTIAL == action)
             {
-                // Set a potential subset and the end opcode as the current opcode
-                endOpcode = opcode;
                 isPotential = true;
                 break;
             }
@@ -292,7 +305,10 @@ bool FlowMapper::walk(const ProcessorAddress& startAddress,
         // End of stream. Nothing to do.
     }
 
-    // Get the subset end address
+    // Get the subset end address. An empty stream at the start address
+    // produces no opcode
+    if (endOpcode.isEmpty())
+        XSTL_THROW(FlowMapperException);
     ProcessorAddress endAddress(gNullPointerProcessorAddress);
     if (!endOpcode->getOpcodeAddress(endAddress))
         XSTL_THROW(FlowMapperException);
@@ -364,13 +380,19 @@ uint FlowMapper::map(const ProcessorAddress::uintAddress start,
                                            dummyAddress);
         m_walkStack.pop(currWalkParameters);
 
-        // Jump to the start address for the walk
-        if (0 != currWalkParameters.m_jmpAddress.getAddress())
+        // Jump to the start address for the walk. Address 0 is a valid start.
+        // jumpToAddress treats a raw offset of 0 as a relative seek, so a
+        // mapping of virtual 0 to raw 0 is done by address
+        if (!currWalkParameters.m_isUnknownDestination)
         {
             uint rawAddress =
                 m_memoryInterface->virtualToRawAddress(currWalkParameters.m_jmpAddress.getAddress());
-            if (0 == rawAddress) continue;
-            m_disassembler->jumpToAddress(currWalkParameters.m_jmpAddress, rawAddress);
+            if (0 != rawAddress)
+                m_disassembler->jumpToAddress(currWalkParameters.m_jmpAddress, rawAddress);
+            else if (0 == currWalkParameters.m_jmpAddress.getAddress())
+                m_disassembler->jumpToAddress(currWalkParameters.m_jmpAddress);
+            else
+                continue;
         }
 
         // Perform the walk
@@ -378,7 +400,8 @@ uint FlowMapper::map(const ProcessorAddress::uintAddress start,
                  currWalkParameters.m_returnAddress,
                  currWalkParameters.m_callingOpcode,
                  currWalkParameters.m_forcedEndAddress,
-                 isFaultTolerant))
+                 isFaultTolerant,
+                 currWalkParameters.m_isUnknownDestination))
             return 0;
     }
 
@@ -486,8 +509,12 @@ bool FlowMapper::loadMapList(BasicInputPtr& inputObject)
 
 void FlowMapper::initHasVisited()
 {
-    // Create the array, initialized to zero
-    uint visitedLength = 8 * ((m_inputStream->length() / 8) + 1);
+    // Opcode addresses follow the memory interface (RVAs for a PE), which
+    // can be past the end of the input stream
+    uint cover = m_inputStream->length();
+    if (m_memoryInterface->getMemorySize() > cover)
+        cover = m_memoryInterface->getMemorySize();
+    uint visitedLength = 8 * ((cover / 8) + 1);
     m_hasVisited = cBuffer(visitedLength);
     for (uint i = 0; i < visitedLength; i++)
         m_hasVisited[i] = 0;
@@ -495,13 +522,19 @@ void FlowMapper::initHasVisited()
 
 void FlowMapper::markVisited(const ProcessorAddress& address)
 {
-    m_hasVisited[(uint)address.getAddress() / 8] |=
+    uint index = (uint)address.getAddress() / 8;
+    if (index >= m_hasVisited.getSize())
+        return;
+    m_hasVisited[index] |=
         (1 << ((uint)address.getAddress() % 8));
 }
 
 bool FlowMapper::isVisited(const ProcessorAddress& address)
 {
-    return (0 != (m_hasVisited[(uint)address.getAddress() / 8] &
+    uint index = (uint)address.getAddress() / 8;
+    if (index >= m_hasVisited.getSize())
+        return false;
+    return (0 != (m_hasVisited[index] &
                   (1 << ((uint)address.getAddress() % 8))));
 }
 

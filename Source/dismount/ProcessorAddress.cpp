@@ -19,6 +19,9 @@ ProcessorAddress::ProcessorAddress(ProcessorAddress::ProcessorAddressType type,
                                    uintAddress address) :
     m_type(type)
 {
+    // The union is wider than a 16 bit address: clear the unused bytes so a
+    // later 32/64 bit view of this object is not leftover stack data
+    m_value.m_64bitProcessorAddress = 0;
     setAddress(address);
 }
 
@@ -64,7 +67,7 @@ ProcessorAddress::intAddress ProcessorAddress::castRelativeAddress() const
     switch (m_type)
     {
     case PROCESSOR_16:
-        return (int64)((int16)m_value.m_32bitProcessorAddress);
+        return (int64)((int16)m_value.m_16bitProcessorAddress);
     case PROCESSOR_20:
     case PROCESSOR_32:
         return (int64)((int32)m_value.m_32bitProcessorAddress);

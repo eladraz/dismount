@@ -134,7 +134,7 @@ private:
     /* Arrays containing information about which addresses are
        defined as read, write and executable */
     // TODO: Create a dedicated data structure for this
-    //cBuffer m_readMap;
+    cBuffer m_readMap;
     cBuffer m_writeMap;
     cBuffer m_execMap;
 };

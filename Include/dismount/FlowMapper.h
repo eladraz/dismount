@@ -169,13 +169,19 @@ private:
         OpcodePtr m_callingOpcode;
         ProcessorAddress m_forcedEndAddress;
 
+        // False when the branch destination could not be parsed. Address 0
+        // is a valid destination, so it cannot mark an unknown target
+        bool m_isUnknownDestination;
+
         JumpInstruction(ProcessorAddress jmpAddress,
                         ProcessorAddress returnAddress,
                         OpcodePtr callingOpcode,
-                        ProcessorAddress forcedEndAddress) : m_jmpAddress(jmpAddress),
+                        ProcessorAddress forcedEndAddress,
+                        bool isUnknownDestination = false) : m_jmpAddress(jmpAddress),
                                                              m_returnAddress(returnAddress),
                                                              m_callingOpcode(callingOpcode),
-                                                             m_forcedEndAddress(forcedEndAddress)
+                                                             m_forcedEndAddress(forcedEndAddress),
+                                                             m_isUnknownDestination(isUnknownDestination)
         {}
     };
 
@@ -210,13 +216,16 @@ private:
      *                    determines where the map will stop, if it hasn't
      *                    yet stopped of its own accord.
      * isFaultTolerant - See the map function
+     * isUnknownDestination - True when the branch destination could not
+     *                    be parsed. Address 0 is a valid start otherwise
      *
      */
     bool walk(const ProcessorAddress& startAddress,
               const ProcessorAddress& returnAddress,
               const OpcodePtr& callingOpcode,
               const ProcessorAddress& forcedEndAddress,
-              const bool isFaultTolerant = false);
+              const bool isFaultTolerant = false,
+              const bool isUnknownDestination = false);
 
     /*
      * Reads the next opcode, parse it and decide how to continue, based
