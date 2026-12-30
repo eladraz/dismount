@@ -30,8 +30,8 @@ namespace {
 
 // The rows the suites must pass: the base rows, the module rows (native runs and the
 // lift-back runs), raised as the groups of the lowering land
-const uint kRequireBaseRows = 103;
-const uint kRequireModuleRows = 95;
+const uint kRequireBaseRows = 568;
+const uint kRequireModuleRows = 581;
 
 // The RISC-V rows for the RV64 target: the state is s11 and the memory base s10 (the
 // lowering contract). A row the lowering refuses is a skip with its reason

@@ -185,6 +185,7 @@
     <ClCompile Include="TestRV64LoweringFloat.cpp" />
     <ClCompile Include="TestRV64LoweringConvert.cpp" />
     <ClCompile Include="TestRV64LoweringShift.cpp" />
+    <ClCompile Include="TestRV64LoweringAlu.cpp" />
     <ClCompile Include="TestRV64EmitterAtomic.cpp" />
     <ClCompile Include="TestRV64EmitterConstants.cpp" />
     <ClCompile Include="TestRiscvDisassembler.cpp" />
