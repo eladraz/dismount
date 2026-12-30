@@ -575,7 +575,7 @@ void pushReturnFrame(Context& c)
 {
     const uint bits = operandBitsOf(c);
     c.push(resize(c, c.getRegister(IA32_REG_CS), bits));
-    c.push(SemanticOperand::guestAddress(
+    c.push(c.getAddressConstant(
                 IA32OperandDecoder::getNextAddress(c.getInstruction()),
                 integerType(bits)));
 }

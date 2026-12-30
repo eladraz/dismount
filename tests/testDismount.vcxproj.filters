@@ -78,6 +78,9 @@
     <ClCompile Include="TestAMD64Semantics.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestIA32SemanticsModule.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestArmArchitecture.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -207,7 +210,13 @@
     <ClCompile Include="TestA64LoweringModule.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestA64LoweringPic.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestA64LoweringArm64.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringX86.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestA64LoweringRiscv.cpp">

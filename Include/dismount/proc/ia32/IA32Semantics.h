@@ -82,10 +82,14 @@ public:
      *               gs bases are added to the addresses. False for real
      *               mode, where every address adds its segment base. 64 bit
      *               mode is always flat
+     * isModuleRelative - True for the position independent mode (see
+     *               AMD64Architecture::setModuleRelative): the code
+     *               addresses are MODULE_RELATIVE constants
      */
     IA32LiftContext(const IA32Opcode& instruction,
                     SemanticBlock& block,
-                    bool isFlat);
+                    bool isFlat,
+                    bool isModuleRelative);
 
     // Return the decoded instruction
     const IA32Opcode& getInstruction() const;
@@ -160,6 +164,12 @@ public:
     // Return the address of the instruction / of the next instruction
     SemanticOperand getCurrentAddress() const;
     SemanticOperand getNextAddress() const;
+    // Return a code address constant of 'type' (a branch target, a return
+    // address): a MODULE_RELATIVE constant in the position independent mode
+    SemanticOperand getAddressConstant(uint64 address,
+                                       const SemanticType& type) const;
+    // Return the flags of the code addresses: MODULE_RELATIVE or NO_FLAGS
+    uint8 getAddressFlags() const;
 
     // Return the condition of jcc, setcc, cmovcc (the low 4 bits of the
     // opcode)
@@ -223,6 +233,8 @@ private:
     SemanticBlock& m_block;
     // See constructor
     bool m_isFlat;
+    // See constructor
+    bool m_isModuleRelative;
     // The decoded operands
     IA32DecodedOperand m_operands[3];
     uint m_operandsCount;
@@ -404,9 +416,15 @@ public:
      *                DISASSEMBLER_AMD_64 (64 bit mode)
      * segmentModel - See SegmentModel. Ignored in 64 bit mode (always
      *                SEGMENTS_FLAT)
+     * architecture - The description of the lifter (getArchitecture()), or
+     *                NULL for the default one of the type. An AMD64Architecture
+     *                with setModuleRelative(true) makes the lifter position
+     *                independent (the code addresses are MODULE_RELATIVE)
      */
     IA32SemanticLifter(OpcodeSubsystems::DisassemblerType type,
-                       SegmentModel segmentModel = SEGMENTS_DEFAULT);
+                       SegmentModel segmentModel = SEGMENTS_DEFAULT,
+                       const ArchitectureDescriptionPtr& architecture =
+                            ArchitectureDescriptionPtr());
 
     // See SemanticLifter
     virtual ArchitectureDescriptionPtr getArchitecture() const;
@@ -432,6 +450,8 @@ private:
     bool m_isFlat;
     // The IA-32 description (AMD64Architecture in 64 bit mode)
     ArchitectureDescriptionPtr m_architecture;
+    // True when m_architecture is a position independent AMD64Architecture
+    bool m_isModuleRelative;
 };
 
 #endif // __TBA_DISMOUNT_PROC_IA32_IA32SEMANTICS_H

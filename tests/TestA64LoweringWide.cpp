@@ -498,6 +498,15 @@ public:
                                           "ins v0.d[0], x10", "str q0, [x28, #0x310]" };
             checkBlock(block, baseFeatures(), texts);
         }
+        {   // zero extension of 128 bits to 128 bits: the value itself (the q register copied)
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(SemanticType::integer(128));
+            const SemanticOperand t1 = block.newTemporary(SemanticType::integer(128));
+            block.append(SemanticInstruction(SemanticOperation::OP_ZERO_EXTEND,
+                                             SemanticType::integer(128), t1, t0));
+            const char* const texts[] = { "ldr q0, [x28, #0x300]", "str q0, [x28, #0x310]" };
+            checkBlock(block, baseFeatures(), texts);
+        }
         {   // bit cast of a float to an integer of its size
             SemanticBlock block = newBlock();
             const SemanticOperand t0 = block.newTemporary(SemanticType::floating(SemanticType::FLOAT_DOUBLE));

@@ -195,7 +195,8 @@ const ArchitectureRegister AMD64Architecture::gRegisters[AMD64_REGISTERS_COUNT] 
 };
 
 AMD64Architecture::AMD64Architecture() :
-    m_ia32(OpcodeSubsystems::DISASSEMBLER_INTEL_32)
+    m_ia32(OpcodeSubsystems::DISASSEMBLER_INTEL_32),
+    m_isModuleRelative(false)
 {
     // The array has exactly AMD64_REGISTERS_COUNT entries, so a too long
     // initializer doesn't compile. A short one leaves the last entries empty
@@ -230,6 +231,16 @@ bool AMD64Architecture::isVectorLengthScalable() const
 bool AMD64Architecture::isLittleEndian() const
 {
     return true;
+}
+
+void AMD64Architecture::setModuleRelative(bool isModuleRelative)
+{
+    m_isModuleRelative = isModuleRelative;
+}
+
+bool AMD64Architecture::isModuleRelative() const
+{
+    return m_isModuleRelative;
 }
 
 ArchitectureDescription::MemoryModel AMD64Architecture::getMemoryModel() const

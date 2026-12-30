@@ -23,6 +23,9 @@
  *   Part 3  The refusals: an odd width operation outside the table (DIVIDE)
  *           and an odd width register throw, and leave the block unchanged.
  *   Part 4  A block without odd values is unchanged (its temporaries too).
+ *   Part 5  A source register of an odd width (7 bits) in a concatenation: its
+ *           low bits are read, as the interpreter reads them, and the widened
+ *           block gives the same bits (checked by hand as well).
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -410,6 +413,22 @@ bool runScratch(const ArchitectureDescriptionPtr& architecture,
     return true;
 }
 
+// Run a block from a state where 'registerId' holds 'input', and return the
+// scratch register
+bool runRegisterScratch(const ArchitectureDescriptionPtr& architecture,
+                        SemanticBlock& block, uint registerId, uint32 input,
+                        SemanticValue& value)
+{
+    WidenNoMemory memory;
+    SemanticInterpreter interpreter(architecture, memory);
+    interpreter.setRegister(registerId, SemanticValue(input));
+    const SemanticInterpreter::ExitReason reason = interpreter.run(block);
+    if (reason != SemanticInterpreter::EXIT_FALL_THROUGH)
+        return false;
+    value = interpreter.getRegister(kWidenScratch);
+    return true;
+}
+
 class TestObjectTestSemanticLegalizerWiden : public cTestObject {
 public:
     TestObjectTestSemanticLegalizerWiden() : m_failures(0)
@@ -762,6 +781,67 @@ public:
         TESTS_ASSERT(m_failures == failuresBefore);
     }
 
+    // Part 5: a source register of an odd width is the low N bits of the
+    // register (the interpreter reads it at the operand width), widened for a
+    // concatenation of 8 bits. The unwidened block is the oracle; the
+    // hand-computed value of each row is checked too
+    void testRegisterSources()
+    {
+        const uint failuresBefore = m_failures;
+        ArchitectureDescriptionPtr architecture(
+                new IA32Architecture(OpcodeSubsystems::DISASSEMBLER_INTEL_32));
+        SemanticLegalizer legalizer(architecture, architecture);
+        const SemanticType seven = SemanticType::integer(7);
+        const SemanticType one = SemanticType::integer(1);
+        const SemanticType byte = SemanticType::integer(8);
+        const SemanticType wide = SemanticType::integer(64);
+        const uint32 values[] = { 0, 0x7f, 0x80, 0x12345678, 0xffffff3a, 0x55 };
+        for (uint v = 0; v < sizeof(values) / sizeof(values[0]); v++)
+        {
+            for (uint form = 0; form < 2; form++)
+            {
+                // form 0: the register is the low part, form 1 the high part
+                const uint registerId = (form == 0) ? IA32_REG_EAX : IA32_REG_ECX;
+                SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+                const SemanticOperand joined = block.newTemporary(byte);
+                const SemanticOperand part = SemanticOperand::registerOperand(
+                                                            registerId, seven);
+                const SemanticOperand bit = SemanticOperand::immediate(1, one);
+                if (form == 0)
+                    block.append(SemanticInstruction(SemanticOperation::OP_CONCAT,
+                            byte, joined, part, bit));
+                else
+                    block.append(SemanticInstruction(SemanticOperation::OP_CONCAT,
+                            byte, joined, bit, part));
+                block.append(SemanticInstruction(SemanticOperation::OP_ZERO_EXTEND,
+                        wide, SemanticOperand::registerOperand(kWidenScratch, wide),
+                        joined));
+                // The expected value, by hand: the low 7 bits of the register
+                const uint32 low7 = values[v] & 0x7f;
+                const uint32 expected = (form == 0) ? (low7 | 0x80) : ((low7 << 1) | 1);
+                SemanticBlock widened(block);
+                legalizer.widenNarrowValues(widened);
+                // Both blocks run with the register holding the value
+                SemanticValue original;
+                SemanticValue rewritten;
+                const bool ran = runRegisterScratch(architecture, block,
+                                                    registerId, values[v], original) &&
+                                 runRegisterScratch(architecture, widened,
+                                                    registerId, values[v], rewritten);
+                if (!ran)
+                {
+                    fail("register source", "the block does not fall through");
+                    continue;
+                }
+                if (original.getWord(0) != expected)
+                    fail("register source", "the unwidened block is not the low 7 bits");
+                if (rewritten.getWord(0) != original.getWord(0))
+                    fail("register source", "the widened block differs from the interpreter");
+            }
+        }
+        TESTS_ASSERT(m_failures == failuresBefore);
+    }
+
     virtual void test()
     {
         const uint failuresBefore = m_failures;
@@ -769,6 +849,7 @@ public:
         testLiftedRows();
         testRefusals();
         testNoOddValues();
+        testRegisterSources();
         TESTS_ASSERT(m_failures == failuresBefore);
         cout << "SemanticLegalizer widening tests passed" << endl;
     }

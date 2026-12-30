@@ -181,6 +181,7 @@
     <ClCompile Include="TestArmAArch32Disassembler.cpp" />
     <ClCompile Include="TestSemantics.cpp" />
     <ClCompile Include="TestAMD64Semantics.cpp" />
+    <ClCompile Include="TestIA32SemanticsModule.cpp" />
     <ClCompile Include="TestArmArchitecture.cpp" />
     <ClCompile Include="TestRiscvArchitecture.cpp" />
     <ClCompile Include="TestRiscvSemantics.cpp" />
@@ -223,7 +224,9 @@
     <ClCompile Include="TestA64LoweringVector.cpp" />
     <ClCompile Include="TestA64LoweringInteger.cpp" />
     <ClCompile Include="TestA64LoweringModule.cpp" />
+    <ClCompile Include="TestA64LoweringPic.cpp" />
     <ClCompile Include="TestA64LoweringArm64.cpp" />
+    <ClCompile Include="TestA64LoweringX86.cpp" />
     <ClCompile Include="TestA64LoweringRiscv.cpp" />
     <ClCompile Include="TestA64LoweringCarry.cpp" />
     <ClCompile Include="TestA64LoweringSynthetic.cpp" />

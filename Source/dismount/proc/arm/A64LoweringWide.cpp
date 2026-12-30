@@ -19,7 +19,7 @@
  *   OP_MOVE                            DONE   128 bits (q registers); a float of 8 or 16 bits (and its vectors) to the same bits
  *   OP_LOAD                            DONE   128 bits (ldr q, [base, x9]); a float of 8 or 16 bits (ldar/ldapr for orders)
  *   OP_STORE                           DONE   the same types (str q, or the strb/strh forms, stlr for orders)
- *   OP_ZERO_EXTEND                     DONE   128 bits (not a vector) from a scalar of 1 to 64 bits
+ *   OP_ZERO_EXTEND                     DONE   128 bits (not a vector) from a scalar of 1 to 64 bits, or from 128 bits (a copy)
  *   OP_BITCAST                         DONE   any value of 1, 8, 16, 32, 64 or 128 bits; the bits are copied
  *   OP_CONCAT                          DONE   64 + 64 -> 128 bits (ins d[0], d[1]); 8..32 + 8..32 -> 16, 32, 64 bits
  *   OP_EXTRACT                         DONE   constant position: 1..64 bits of a value of 1..128 bits (a lane index for a vector source); 128 bits at position 0
@@ -295,7 +295,18 @@ const char* emitWide(const WideContext& c, SemanticOperation::Operation operatio
     case SemanticOperation::OP_ZERO_EXTEND:
     {
         const WideSource& s = sources[0];
-        if (s.type.isVector() || (s.bits > 64))
+        if (s.type.isVector() || type.isVector())
+            return "the zero extension of vectors is not implemented";
+        if (s.bits == 128)
+        {
+            // A zero extension of 128 bits to 128 bits is the value itself
+            if (bits != 128)
+                return "a zero extension from 128 bits to a narrow value is not valid";
+            loadVector(c, s, 0);
+            slotFp(c, a64::MemOp::STORE, 0, dest, 128);
+            return NULL;
+        }
+        if (s.bits > 64)
             return "the zero extension of vectors is not implemented";
         loadInt(c, s, 10, s.bits);
         e.vMovi(a64::VecArr::B16, 0, 0);

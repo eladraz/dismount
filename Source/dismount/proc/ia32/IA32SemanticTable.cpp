@@ -486,7 +486,7 @@ void liftCall(Context& c)
     // The target is read before the return address is pushed (call [esp])
     SemanticOperand target = snapshot(c, c.read(0));
     const uint bits = operandBitsOf(c);
-    c.push(SemanticOperand::guestAddress(
+    c.push(c.getAddressConstant(
                 IA32OperandDecoder::getNextAddress(c.getInstruction()),
                 integerType(bits)));
     c.emit(SemanticInstruction(Op::OP_CALL, SemanticType(), SemanticOperand(),

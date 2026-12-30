@@ -97,10 +97,12 @@ SemanticType getEntryDataType(const IA32SemanticEntry& entry,
 
 IA32LiftContext::IA32LiftContext(const IA32Opcode& instruction,
                                  SemanticBlock& block,
-                                 bool isFlat) :
+                                 bool isFlat,
+                                 bool isModuleRelative) :
     m_instruction(instruction),
     m_block(block),
     m_isFlat(isFlat || IA32OperandDecoder::is64BitMode(instruction)),
+    m_isModuleRelative(isModuleRelative),
     m_operandsCount(IA32OperandDecoder::getOperandsCount(instruction))
 {
     for (uint i = 0; i < m_operandsCount; i++)
@@ -176,7 +178,7 @@ SemanticOperand IA32LiftContext::read(uint index, const SemanticType& type)
     case IA32DecodedOperand::KIND_IMMEDIATE:
         return getImmediate(operand.m_immediate, type);
     case IA32DecodedOperand::KIND_BRANCH_TARGET:
-        return SemanticOperand::guestAddress(operand.m_immediate, type);
+        return getAddressConstant(operand.m_immediate, type);
     default:
         // A far pointer isn't a value
         CHECK_FAIL();
@@ -211,14 +213,29 @@ SemanticOperand IA32LiftContext::getOffset(uint index)
     CHECK(operand.m_kind == IA32DecodedOperand::KIND_MEMORY);
     const SemanticType addressType = SemanticType::integer(operand.m_addressBits);
 
-    // [rip + disp32]: the address of the next instruction is known
+    // [rip + disp32]: the address of the next instruction is known. In the
+    // position independent mode an address size which truncates it truncates
+    // the run time address (the module base added), so the truncation is an
+    // operation of the block
+    if (operand.m_isRipRelative && m_isModuleRelative && (operand.m_addressBits < 64))
+    {
+        const SemanticOperand full = getAddressConstant(
+                IA32OperandDecoder::getNextAddress(m_instruction) +
+                (uint64)operand.m_displacement, SemanticType::integer(64));
+        const SemanticOperand result = newTemporary(addressType);
+        emit(SemanticInstruction(Op::OP_TRUNCATE, addressType, result, full));
+        return result;
+    }
     if (operand.m_isRipRelative)
     {
         const uint64 mask = (operand.m_addressBits == 64) ? ~(uint64)0 :
                             (((uint64)1 << operand.m_addressBits) - 1);
-        return getImmediate((int64)((IA32OperandDecoder::getNextAddress(m_instruction) +
-                                     (uint64)operand.m_displacement) & mask),
-                            addressType);
+        const uint8 flags = (operand.m_addressBits == 64) ? getAddressFlags() :
+                            (uint8)SemanticOperand::NO_FLAGS;
+        return SemanticOperand::immediate(
+                (int64)((IA32OperandDecoder::getNextAddress(m_instruction) +
+                         (uint64)operand.m_displacement) & mask),
+                addressType, flags);
     }
 
     // base + index * scale + displacement, in the address size: the offset
@@ -254,9 +271,9 @@ SemanticOperand IA32LiftContext::getLinearAddress(uint segment,
     if (offset.getType().getTotalBits() < linearType.getTotalBits())
     {
         if (offset.getKind() == SemanticOperand::KIND_IMMEDIATE)
-            linear = getImmediate(offset.getValue() &
+            linear = SemanticOperand::immediate(offset.getValue() &
                     (((int64)1 << offset.getType().getTotalBits()) - 1),
-                    linearType);
+                    linearType, offset.getFlags());
         else
             linear = emit(Op::OP_ZERO_EXTEND, linearType, offset);
     }
@@ -329,15 +346,26 @@ SemanticOperand IA32LiftContext::getImmediate(int64 value,
 
 SemanticOperand IA32LiftContext::getCurrentAddress() const
 {
-    return SemanticOperand::guestAddress(
-                IA32OperandDecoder::getAddress(m_instruction), getNativeType());
+    return getAddressConstant(IA32OperandDecoder::getAddress(m_instruction),
+                              getNativeType());
 }
 
 SemanticOperand IA32LiftContext::getNextAddress() const
 {
-    return SemanticOperand::guestAddress(
-                IA32OperandDecoder::getNextAddress(m_instruction),
-                getNativeType());
+    return getAddressConstant(IA32OperandDecoder::getNextAddress(m_instruction),
+                              getNativeType());
+}
+
+SemanticOperand IA32LiftContext::getAddressConstant(uint64 address,
+                                                    const SemanticType& type) const
+{
+    return SemanticOperand::guestAddress(address, type, getAddressFlags());
+}
+
+uint8 IA32LiftContext::getAddressFlags() const
+{
+    return m_isModuleRelative ? SemanticOperand::MODULE_RELATIVE :
+                                SemanticOperand::NO_FLAGS;
 }
 
 SemanticOperation::Condition IA32LiftContext::getOpcodeCondition() const
@@ -379,6 +407,15 @@ SemanticOperand IA32LiftContext::emit(SemanticOperation::Operation operation,
                                       const SemanticOperand& source1,
                                       const SemanticOperand& source2)
 {
+    // A MODULE_RELATIVE constant folds with a constant (see
+    // SemanticOperand::foldConstants). Absolute constants are not folded here
+    if (!source2.isValid())
+    {
+        SemanticOperand folded;
+        if (SemanticOperand::foldConstants(operation, type, source0, source1,
+                                           folded))
+            return folded;
+    }
     SemanticOperand result = m_block.newTemporary(type);
     m_block.append(SemanticInstruction(operation, type, result,
                                        source0, source1, source2));
@@ -848,13 +885,29 @@ bool isLockable(const char* name, const IA32LiftContext& context)
 // IA32SemanticLifter
 /////////////////////////////////////////////////////////////////////////////
 
+namespace {
+
+// Return true if the description is a position independent AMD64Architecture
+bool isModuleRelativeArchitecture(const ArchitectureDescriptionPtr& architecture)
+{
+    if ((architecture.getPointer() == NULL) ||
+        (architecture->getType() != OpcodeSubsystems::DISASSEMBLER_AMD_64))
+        return false;
+    return ((const AMD64Architecture*)architecture.getPointer())->isModuleRelative();
+}
+
+} // namespace
+
 IA32SemanticLifter::IA32SemanticLifter(OpcodeSubsystems::DisassemblerType type,
-                                       SegmentModel segmentModel) :
+                                       SegmentModel segmentModel,
+                                       const ArchitectureDescriptionPtr& architecture) :
     m_type(type),
     m_isFlat((segmentModel == SEGMENTS_FLAT) ||
              ((segmentModel == SEGMENTS_DEFAULT) &&
               (type != OpcodeSubsystems::DISASSEMBLER_INTEL_16))),
-    m_architecture(ArchitectureDescriptionFactory::getArchitecture(type))
+    m_architecture((architecture.getPointer() != NULL) ? architecture :
+                   ArchitectureDescriptionFactory::getArchitecture(type)),
+    m_isModuleRelative(isModuleRelativeArchitecture(m_architecture))
 {
 }
 
@@ -1120,7 +1173,7 @@ bool IA32SemanticLifter::lift(const OpcodePtr& instruction,
     }
 
     const IA32Opcode& ia32 = *(const IA32Opcode*)instruction.getPointer();
-    IA32LiftContext context(ia32, block, m_isFlat);
+    IA32LiftContext context(ia32, block, m_isFlat, m_isModuleRelative);
 
     // The lock prefix of an instruction which can't be locked is an invalid
     // opcode

@@ -123,10 +123,26 @@ public:
     virtual bool isSupported(SemanticOperation::Operation operation,
                              const SemanticType& type) const;
 
+    /*
+     * The position independent mode of a shared object (an ET_DYN module).
+     * When it is on, the lifter marks the code addresses of the module as
+     * SemanticOperand::MODULE_RELATIVE: the rip relative operands, the
+     * return addresses pushed by call, the targets of the relative branches
+     * and the next addresses of the exits. The values are offsets in the
+     * link address space of the module. The default is off: the absolute
+     * addresses of an ET_EXEC guest, and the IR of every non position
+     * independent lifting, are unchanged. See IA32SemanticLifter.
+     */
+    void setModuleRelative(bool isModuleRelative);
+    bool isModuleRelative() const;
+
 private:
     // The IA-32 description, for what is the same (the flags, the floating
     // point environments, the supported operations)
     IA32Architecture m_ia32;
+
+    // See setModuleRelative()
+    bool m_isModuleRelative;
 
     // The registers, indexed by the ia32dis::IA32_REG_* and AMD64_REG_* ids
     static const ArchitectureRegister gRegisters[ia32dis::AMD64_REGISTERS_COUNT];

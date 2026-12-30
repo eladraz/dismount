@@ -280,6 +280,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestArmAArch32Disassembler.cpp
 		tests/TestSemantics.cpp
 		tests/TestAMD64Semantics.cpp
+		tests/TestIA32SemanticsModule.cpp
 		tests/TestSemanticFloat.cpp
 		tests/TestArmArchitecture.cpp
 		tests/TestRiscvArchitecture.cpp
@@ -320,6 +321,8 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestA64LoweringInteger.cpp
 		tests/TestA64LoweringModule.cpp
 		tests/TestA64LoweringArm64.cpp
+		tests/TestA64LoweringX86.cpp
+		tests/TestA64LoweringPic.cpp
 		tests/TestA64LoweringRiscv.cpp
 		tests/TestA64LoweringCarry.cpp
 		tests/TestA64LoweringSynthetic.cpp

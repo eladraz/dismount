@@ -116,11 +116,15 @@ private:
     void refuseRegister(const SemanticOperand& operand) const;
 
     // The operand in the carrier: an odd temporary or immediate changes its
-    // type (the value is masked), the other operands are kept
+    // type (the value is masked), the other operands are kept. A destination
+    // register of an odd width is refused
     SemanticOperand carried(const SemanticOperand& operand) const;
-    // The carried operand, which must be of 'width' bits
-    SemanticOperand carriedOf(const SemanticOperand& operand,
-                              uint width) const;
+    // The source operand in the carrier: as carried(), but an odd register is
+    // read (the bits above its width are the register's own), and the low N
+    // bits are kept, as the interpreter reads a register at the operand width
+    SemanticOperand carriedSource(const SemanticOperand& operand);
+    // The carried source operand, which must be of 'width' bits
+    SemanticOperand carriedOf(const SemanticOperand& operand, uint width);
 
     // Append an instruction of 'width' bits: dst = operation(s0, s1, s2)
     void add(SemanticOperation::Operation operation, uint width,
@@ -203,10 +207,35 @@ SemanticOperand WidenBlock::carried(const SemanticOperand& operand) const
     return operand;
 }
 
-SemanticOperand WidenBlock::carriedOf(const SemanticOperand& operand,
-                                      uint width) const
+SemanticOperand WidenBlock::carriedSource(const SemanticOperand& operand)
 {
-    const SemanticOperand result = carried(operand);
+    if ((operand.getKind() != SemanticOperand::KIND_REGISTER) ||
+        !isOddType(operand.getType()))
+        return carried(operand);
+    // The register holds its own width: its low N bits are the value, read
+    // at the carrier (TRUNCATE or ZERO_EXTEND of the register), then masked
+    const ArchitectureRegister& reg = m_guest->getRegister(operand.getIndex());
+    const uint bits = operand.getType().getTotalBits();
+    if (reg.m_bits < bits)
+        refuseRegister(operand);
+    const uint width = carrierOf(operand.getType());
+    const SemanticOperand whole = SemanticOperand::registerOperand(
+                        operand.getIndex(), SemanticType::integer(reg.m_bits));
+    SemanticOperand value = whole;
+    if (reg.m_bits > width)
+        value = compute(SemanticOperation::OP_TRUNCATE, width, whole);
+    else if (reg.m_bits < width)
+        value = compute(SemanticOperation::OP_ZERO_EXTEND, width, whole);
+    if (bits == width)
+        return value;
+    return compute(SemanticOperation::OP_AND, width, value,
+                   constant(maskOf(bits), width));
+}
+
+SemanticOperand WidenBlock::carriedOf(const SemanticOperand& operand,
+                                      uint width)
+{
+    const SemanticOperand result = carriedSource(operand);
     if ((result.getKind() != SemanticOperand::KIND_NONE) &&
         (result.getType().getTotalBits() != width))
         legalizeFail("legalizer: operand width differs from the operation");
@@ -319,7 +348,7 @@ void WidenBlock::rewrite(const SemanticInstruction& instruction, uint index)
         if (!isOddType(type))
             refuseOperation(instruction);
         if (operation == SemanticOperation::OP_SELECT)
-            add(operation, width, carried(destination), carried(source0),
+            add(operation, width, carried(destination), carriedSource(source0),
                 carriedOf(source1, width), carriedOf(source2, width));
         else
             add(operation, width, carried(destination),
@@ -437,7 +466,7 @@ void WidenBlock::rewrite(const SemanticInstruction& instruction, uint index)
         // A zero extension of a zero-extended carrier is the same value, so
         // the source is the value of the operand (its own width is the
         // carrier of the source)
-        const SemanticOperand value = carried(source0);
+        const SemanticOperand value = carriedSource(source0);
         if (value.getType().getTotalBits() == width)
             add(SemanticOperation::OP_MOVE, width, carried(destination), value);
         else
@@ -448,12 +477,12 @@ void WidenBlock::rewrite(const SemanticInstruction& instruction, uint index)
     case SemanticOperation::OP_SIGN_EXTEND:
     {
         const uint from = source0.getType().getTotalBits();
-        store(destination, signExtendTo(carried(source0), from, width));
+        store(destination, signExtendTo(carriedSource(source0), from, width));
         break;
     }
     case SemanticOperation::OP_TRUNCATE:
     {
-        const SemanticOperand value = carried(source0);
+        const SemanticOperand value = carriedSource(source0);
         const SemanticOperand low = (value.getType().getTotalBits() == width) ?
                 value : compute(SemanticOperation::OP_TRUNCATE, width, value);
         store(destination, low);
@@ -471,7 +500,7 @@ void WidenBlock::rewrite(const SemanticInstruction& instruction, uint index)
             const uint sourceWidth = carrierOf(source0.getType());
             const SemanticOperand shifted = compute(
                     SemanticOperation::OP_SHIFT_RIGHT_LOGICAL, sourceWidth,
-                    carried(source0), constant((uint64)source1.getValue(),
+                    carriedSource(source0), constant((uint64)source1.getValue(),
                                                sourceWidth));
             value = (sourceWidth == width) ? shifted :
                     compute(SemanticOperation::OP_TRUNCATE, width, shifted);
@@ -480,7 +509,7 @@ void WidenBlock::rewrite(const SemanticInstruction& instruction, uint index)
             // A legal source (the lanes of a vector register, luti2): the
             // extract of the destination's carrier width, which is then masked
             value = m_result.newTemporary(SemanticType::integer(width));
-            add(SemanticOperation::OP_EXTRACT, width, value, carried(source0),
+            add(SemanticOperation::OP_EXTRACT, width, value, carriedSource(source0),
                 source1);
         }
         store(destination, value);
@@ -490,8 +519,8 @@ void WidenBlock::rewrite(const SemanticInstruction& instruction, uint index)
     {
         // d = s1:s0, s0 is the low part of L bits
         const uint low = source0.getType().getTotalBits();
-        const SemanticOperand lowPart = zeroExtend(carried(source0), width);
-        const SemanticOperand highPart = zeroExtend(carried(source1), width);
+        const SemanticOperand lowPart = zeroExtend(carriedSource(source0), width);
+        const SemanticOperand highPart = zeroExtend(carriedSource(source1), width);
         const SemanticOperand shifted = compute(
                 SemanticOperation::OP_SHIFT_LEFT, width, highPart,
                 constant(low, width));
@@ -519,8 +548,8 @@ void WidenBlock::rewrite(const SemanticInstruction& instruction, uint index)
             refuseOperation(instruction);
         const SemanticOperation::Condition condition =
                                             instruction.getCondition();
-        SemanticOperand x = carried(source0);
-        SemanticOperand y = carried(source1);
+        SemanticOperand x = carriedSource(source0);
+        SemanticOperand y = carriedSource(source1);
         switch (condition)
         {
         case SemanticOperation::COND_EQUAL:
@@ -555,8 +584,8 @@ void WidenBlock::rewrite(const SemanticInstruction& instruction, uint index)
     case SemanticOperation::OP_WRITE_REGISTER_INDEXED:
         if (isOddType(type))
             refuseOperation(instruction);
-        add(operation, bits, carried(destination), carried(source0),
-            carried(source1), carried(source2));
+        add(operation, bits, carried(destination), carriedSource(source0),
+            carriedSource(source1), carriedSource(source2));
         break;
 
     // The rotate through the carry, the double shifts and the flag writes

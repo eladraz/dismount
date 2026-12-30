@@ -63,10 +63,10 @@ namespace {
 // The entries the native run must pass on an arm64 host, and the entries the
 // lift-back must pass on every host. Each lowering group that covers more of the
 // table raises its constant to the new passed count, so a drop of the count fails.
-// The lift-back count is the measured one (x86-64 Linux). The native count is not
-// measured yet (no arm64 host here): it stays 0 until the arm64 run pins it
-const uint kRequireNativeWideEntries = 0;
-const uint kRequireLiftBackWideEntries = 1985;
+// Both counts are the measured ones (x86-64 Linux for the lift-back, an arm64 host
+// for the native run)
+const uint kRequireNativeWideEntries = 2017;
+const uint kRequireLiftBackWideEntries = 2017;
 
 // The skipped entries listed per refusal reason
 const uint kListedSkipRows = 3;
@@ -150,14 +150,13 @@ struct KnownFailure {
     const char* m_finding;
 };
 
-// The known failures of the A64 target: the legalizer refuses the 7 bit registers of
-// a concatenation (the 7 bit guest registers are not widened for the A64 target). A
-// listed entry that passes is a failure of the test
+// The known failures of the A64 target: none. The array holds the sentinel only (it
+// is never read: the count is 0), so that the list is a valid array. A listed entry
+// that passes is a failure of the test
 const KnownFailure kKnownFailures[] = {
-    { "concat [truncate i1, concat i8", "is not widened",
-      "the legalizer refuses a 7 bit register of a concatenation" }
+    { NULL, NULL, NULL }
 };
-const uint kKnownFailureCount = sizeof(kKnownFailures) / sizeof(kKnownFailures[0]);
+const uint kKnownFailureCount = 0;
 
 // The storage of the state of a run (alignedState() gives its 16 byte aligned part)
 const uint STATE_BYTES = STATE_WORDS * 8;
@@ -255,7 +254,7 @@ private:
     uint m_skipped;
     uint m_trials;
     // The known failures of each class (the inputs of its first entry are printed)
-    uint m_classCount[kKnownFailureCount];
+    uint m_classCount[sizeof(kKnownFailures) / sizeof(kKnownFailures[0])];
     cList<SkipReason> m_reasons;
 };
 
