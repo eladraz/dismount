@@ -24,6 +24,18 @@
  * SEQUENTIAL loop is followed by DMB ISH. The single instructions with AL
  * (LSE) are fully ordered and need no barrier.
  *
+ * The RISC-V AMOs with only the .aq bit or only the .rl bit (and the .aq or .rl
+ * forms of the other atomics) are lowered at the strength of their memory order
+ * on the A64 target (A or L on the exclusive pair, or swpa and swpl): the
+ * acquire side orders the later accesses after the read of the operation, and
+ * the release side orders the earlier accesses before its write. RVWMO treats
+ * the AMO as one memory operation, so an .aq-only AMO also orders its write
+ * before the later accesses, and an .rl-only AMO its read after the earlier
+ * ones: that is weaker here. It is accepted because C11 and C++ acquire and
+ * release read-modify-writes need only that strength, and the compilers emit
+ * .aqrl for the sequentially consistent operations and for the psABI's compare
+ * and swap, which keep the full barrier.
+ *
  * Register contract: x9 holds the guest address (loaded before the base is
  * computed), x10 the operand (the expected value for a compare-exchange),
  * x11 the replacement or the new value, x12 the old value of the loops, x13 the

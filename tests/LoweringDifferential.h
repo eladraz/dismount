@@ -35,7 +35,9 @@
 #include "dismount/semantics/SemanticBlock.h"
 #include "dismount/semantics/SemanticLowering.h"
 #include "dismount/semantics/SemanticLoweredBlock.h"
+#include "dismount/semantics/SemanticOperation.h"
 #include "dismount/semantics/SemanticInterpreter.h"
+#include "dismount/proc/arm/ArmFeatures.h"
 
 class cVirtualMemory;
 
@@ -129,6 +131,12 @@ public:
     // The A64 backends need it for the FPCR of the entry; the others ignore it
     virtual void setGuest(OpcodeSubsystems::DisassemblerType guest) { (void)guest; }
 
+    // The mode the ROUND_DYNAMIC operations of the code run in (the guest's
+    // dynamic rounding mode, from the control register the state holds). The A64
+    // backends enter the code with it; the others ignore it (they run the host's
+    // mode). The default of the A64 backends is ROUND_NEAREST_EVEN
+    virtual void setDynamicRounding(SemanticOperation::RoundingMode mode) { (void)mode; }
+
     /*
      * Lower a legalized block with the register map. Return false and the
      * refusal text when the lowering refuses the block (or the map uses other
@@ -212,6 +220,15 @@ public:
     virtual uint memoryBaseRegister() const;
     virtual void setModuleRelative(bool moduleRelative);
     virtual void setGuest(OpcodeSubsystems::DisassemblerType guest);
+    // The dynamic rounding mode the entry FPCR is built with (the default is
+    // ROUND_NEAREST_EVEN); see LoweringBackend::setDynamicRounding
+    virtual void setDynamicRounding(SemanticOperation::RoundingMode mode);
+    /*
+     * The features the code is lowered with. The default is the features of
+     * A64Lowering() (the host's), so the litmus tests can lower the baseline
+     * (load-exclusive loops) on a host with FEAT_LSE too
+     */
+    void setFeatures(const ArmFeatureSet& features);
     virtual bool lower(const SemanticBlock& block,
                        const SemanticRegisterMap& registerMap,
                        SemanticLoweredBlock& out, cString& refusal);
@@ -224,6 +241,8 @@ private:
 
     bool m_moduleRelative;
     OpcodeSubsystems::DisassemblerType m_guest;
+    SemanticOperation::RoundingMode m_dynamicMode;
+    ArmFeatureSet m_features;
     // The state slots of the register map of the last lowering
     uint m_pcSlot;
     uint m_exitSlot;
@@ -233,6 +252,7 @@ private:
     uint m_linkedPcSlot;
     uint m_linkedExitSlot;
     OpcodeSubsystems::DisassemblerType m_linkedGuest;
+    SemanticOperation::RoundingMode m_linkedDynamicMode;
     A64ImageLayout m_layout;
     cVirtualMemory* m_region;
     void (*m_function)(void* state, void* bias);
@@ -254,6 +274,10 @@ public:
     virtual uint memoryBaseRegister() const;
     virtual void setModuleRelative(bool moduleRelative);
     virtual void setGuest(OpcodeSubsystems::DisassemblerType guest);
+    // The dynamic rounding mode of the entry (as A64NativeBackend)
+    virtual void setDynamicRounding(SemanticOperation::RoundingMode mode);
+    // The features the code is lowered with (as A64NativeBackend::setFeatures)
+    void setFeatures(const ArmFeatureSet& features);
     virtual bool lower(const SemanticBlock& block,
                        const SemanticRegisterMap& registerMap,
                        SemanticLoweredBlock& out, cString& refusal);
@@ -263,6 +287,8 @@ public:
 private:
     bool m_moduleRelative;
     OpcodeSubsystems::DisassemblerType m_guest;
+    SemanticOperation::RoundingMode m_dynamicMode;
+    ArmFeatureSet m_features;
     uint m_pcSlot;
     uint m_exitSlot;
     // The image of the last block (valid while m_linked)
@@ -271,6 +297,7 @@ private:
     uint m_linkedPcSlot;
     uint m_linkedExitSlot;
     OpcodeSubsystems::DisassemblerType m_linkedGuest;
+    SemanticOperation::RoundingMode m_linkedDynamicMode;
     A64ImageLayout m_layout;
     cBuffer m_image;
 };

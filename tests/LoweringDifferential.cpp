@@ -493,11 +493,23 @@ bool buildA64Image(const SemanticLoweredBlock& code, uint64 base, uint32 entryFp
     return true;
 }
 
+#ifdef LOWERINGDIFF_A64_NATIVE
+// The host's floating point control register of the calling thread
+uint64 readHostFpcr()
+{
+    uint64 value = 0;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(value));
+    return value;
+}
+#endif
+
 // Lower a block for an A64 backend: the state is x28 and the memory base x27 (the
 // lowering contract), and the image of the block must place (the layout is
 // checked at lowering time, so the run can't refuse a lowered block)
 bool lowerA64(const SemanticBlock& block, const SemanticRegisterMap& registerMap,
-              bool moduleRelative, OpcodeSubsystems::DisassemblerType guest,
+              bool moduleRelative, const ArmFeatureSet& features,
+              OpcodeSubsystems::DisassemblerType guest,
+              SemanticOperation::RoundingMode dynamicMode,
               SemanticLoweredBlock& out, cString& refusal)
 {
     if ((registerMap.getStateRegister() != 28) || (registerMap.getMemoryBaseRegister() != 27))
@@ -507,6 +519,7 @@ bool lowerA64(const SemanticBlock& block, const SemanticRegisterMap& registerMap
     }
     A64Lowering lowering;
     lowering.setModuleRelative(moduleRelative);
+    lowering.setFeatures(features);
     try
     {
         lowering.lowerBlock(block, registerMap, out);
@@ -525,8 +538,7 @@ bool lowerA64(const SemanticBlock& block, const SemanticRegisterMap& registerMap
             return false;
         }
     }
-    const uint32 entryFpcr = A64Lowering::getEntryFpcr(guest,
-                                    SemanticOperation::ROUND_NEAREST_EVEN);
+    const uint32 entryFpcr = A64Lowering::getEntryFpcr(guest, dynamicMode);
     cBuffer image;
     A64ImageLayout layout;
     if (!buildA64Image(out, 0, entryFpcr, registerMap.getProgramCounterOffset(),
@@ -959,8 +971,11 @@ void Amd64NativeBackend::unlink()
 
 A64NativeBackend::A64NativeBackend() :
     m_moduleRelative(false), m_guest(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE),
+    m_dynamicMode(SemanticOperation::ROUND_NEAREST_EVEN),
+    m_features(A64Lowering().getFeatures()),
     m_pcSlot(0x100), m_exitSlot(0x110), m_linked(false), m_linkedPcSlot(0),
     m_linkedExitSlot(0), m_linkedGuest(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE),
+    m_linkedDynamicMode(SemanticOperation::ROUND_NEAREST_EVEN),
     m_region(NULL), m_function(NULL)
 {
 }
@@ -1038,11 +1053,22 @@ void A64NativeBackend::setGuest(OpcodeSubsystems::DisassemblerType guest)
     m_guest = guest;
 }
 
+void A64NativeBackend::setDynamicRounding(SemanticOperation::RoundingMode mode)
+{
+    m_dynamicMode = mode;
+}
+
+void A64NativeBackend::setFeatures(const ArmFeatureSet& features)
+{
+    m_features = features;
+}
+
 bool A64NativeBackend::lower(const SemanticBlock& block,
                              const SemanticRegisterMap& registerMap,
                              SemanticLoweredBlock& out, cString& refusal)
 {
-    if (!lowerA64(block, registerMap, m_moduleRelative, m_guest, out, refusal))
+    if (!lowerA64(block, registerMap, m_moduleRelative, m_features, m_guest, m_dynamicMode,
+                  out, refusal))
         return false;
     m_pcSlot = registerMap.getProgramCounterOffset();
     m_exitSlot = registerMap.getExitReasonOffset();
@@ -1054,7 +1080,8 @@ RunResult A64NativeBackend::run(const SemanticLoweredBlock& code, uint8* state,
 {
     RunResult result;
     if (!m_linked || (m_linkedPcSlot != m_pcSlot) || (m_linkedExitSlot != m_exitSlot) ||
-        (m_linkedGuest != m_guest) || !sameBlock(m_linkedBlock, code))
+        (m_linkedGuest != m_guest) || (m_linkedDynamicMode != m_dynamicMode) ||
+        !sameBlock(m_linkedBlock, code))
     {
         unlink();
         if (!link(code))
@@ -1074,7 +1101,16 @@ RunResult A64NativeBackend::run(const SemanticLoweredBlock& code, uint8* state,
     // The window bias: the guest address g is at bias + g
     const void* bias = reinterpret_cast<const void*>(
             (uintptr_t)memory.m_bytes - (uintptr_t)memory.m_base);
+    // The run must give the host FPCR back: the exit stub restores the value the
+    // entry saved, so the host's rounding mode is the same after every run
+    const uint64 hostFpcr = readHostFpcr();
     m_function(state, const_cast<void*>(bias));
+    result.m_ran = true;
+    if (readHostFpcr() != hostFpcr)
+    {
+        result.m_error = "the run does not restore the host FPCR";
+        return result;
+    }
     return decodeExit(state, m_linkedPcSlot, m_linkedExitSlot, memory.m_moduleBase);
 #else
     (void)code;
@@ -1088,8 +1124,7 @@ bool A64NativeBackend::link(const SemanticLoweredBlock& code)
 {
 #ifdef LOWERINGDIFF_A64_NATIVE
     const cString moduleSymbol = A64Lowering().getModuleBaseSymbol();
-    const uint32 entryFpcr = A64Lowering::getEntryFpcr(m_guest,
-                                    SemanticOperation::ROUND_NEAREST_EVEN);
+    const uint32 entryFpcr = A64Lowering::getEntryFpcr(m_guest, m_dynamicMode);
     // The layout depends on the block only: it is sized at base 0, then placed
     cBuffer image;
     cString error;
@@ -1127,6 +1162,7 @@ bool A64NativeBackend::link(const SemanticLoweredBlock& code)
     m_linkedPcSlot = m_pcSlot;
     m_linkedExitSlot = m_exitSlot;
     m_linkedGuest = m_guest;
+    m_linkedDynamicMode = m_dynamicMode;
     return true;
 #else
     (void)code;
@@ -1144,8 +1180,10 @@ void A64NativeBackend::unlink()
 
 A64LiftBackBackend::A64LiftBackBackend() :
     m_moduleRelative(false), m_guest(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE),
-    m_pcSlot(0x100), m_exitSlot(0x110), m_linked(false), m_linkedPcSlot(0),
-    m_linkedExitSlot(0), m_linkedGuest(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE)
+    m_dynamicMode(SemanticOperation::ROUND_NEAREST_EVEN),
+    m_features(A64Lowering().getFeatures()), m_pcSlot(0x100), m_exitSlot(0x110), m_linked(false), m_linkedPcSlot(0),
+    m_linkedExitSlot(0), m_linkedGuest(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE),
+    m_linkedDynamicMode(SemanticOperation::ROUND_NEAREST_EVEN)
 {
 }
 
@@ -1190,11 +1228,22 @@ void A64LiftBackBackend::setGuest(OpcodeSubsystems::DisassemblerType guest)
     m_guest = guest;
 }
 
+void A64LiftBackBackend::setDynamicRounding(SemanticOperation::RoundingMode mode)
+{
+    m_dynamicMode = mode;
+}
+
+void A64LiftBackBackend::setFeatures(const ArmFeatureSet& features)
+{
+    m_features = features;
+}
+
 bool A64LiftBackBackend::lower(const SemanticBlock& block,
                                const SemanticRegisterMap& registerMap,
                                SemanticLoweredBlock& out, cString& refusal)
 {
-    if (!lowerA64(block, registerMap, m_moduleRelative, m_guest, out, refusal))
+    if (!lowerA64(block, registerMap, m_moduleRelative, m_features,
+                  m_guest, m_dynamicMode, out, refusal))
         return false;
     m_pcSlot = registerMap.getProgramCounterOffset();
     m_exitSlot = registerMap.getExitReasonOffset();
@@ -1208,10 +1257,10 @@ RunResult A64LiftBackBackend::run(const SemanticLoweredBlock& code, uint8* state
     // The lift-back runs every block it is given: its failures are case failures
     RunResult result;
     result.m_ran = true;
-    const uint32 entryFpcr = A64Lowering::getEntryFpcr(m_guest,
-                                    SemanticOperation::ROUND_NEAREST_EVEN);
+    const uint32 entryFpcr = A64Lowering::getEntryFpcr(m_guest, m_dynamicMode);
     if (!m_linked || (m_linkedPcSlot != m_pcSlot) || (m_linkedExitSlot != m_exitSlot) ||
-        (m_linkedGuest != m_guest) || !sameBlock(m_linkedBlock, code))
+        (m_linkedGuest != m_guest) || (m_linkedDynamicMode != m_dynamicMode) ||
+        !sameBlock(m_linkedBlock, code))
     {
         m_linked = false;
         const cString moduleSymbol = A64Lowering().getModuleBaseSymbol();
@@ -1226,6 +1275,7 @@ RunResult A64LiftBackBackend::run(const SemanticLoweredBlock& code, uint8* state
         m_linkedPcSlot = m_pcSlot;
         m_linkedExitSlot = m_exitSlot;
         m_linkedGuest = m_guest;
+        m_linkedDynamicMode = m_dynamicMode;
         m_linked = true;
     }
     // The module base slot of the image (the run's module base)

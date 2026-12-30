@@ -17,6 +17,8 @@
  *           doubled, the atomic order, and a label with a branch (the guest
  *           instruction indices and the label operands are kept).
  *   Part 3  A weak guest (RISC-V) on the A64 target gets no fence.
+ *   Part 3b A weak guest's sequential load (the IR of RISC-V lr.aqrl) gets a
+ *           full fence before it, on the A64 target and on the AMD64 one.
  *   Part 4  Corpus sweep: the IA-32 corpus rows of semantics/corpus/baseline.asm
  *           and flags.asm are assembled, lifted and legalized for the A64 target.
  *           No row may be refused with the memory model message. The rows
@@ -142,6 +144,18 @@ bool isFence(const SemanticInstruction& instruction, uint8 access)
 {
     return (instruction.getOperation() == SemanticOperation::OP_FENCE) &&
            (instruction.getFenceAccess() == access);
+}
+
+// A load of 'type' from 'address' into 'result', with the memory order
+SemanticInstruction loadWith(const SemanticOperand& result,
+                             const SemanticOperand& address,
+                             const SemanticType& type,
+                             SemanticOperation::MemoryOrder order)
+{
+    SemanticInstruction load(SemanticOperation::OP_LOAD, type, result, address);
+    load.setAttributes(SemanticInstruction::ATTRIBUTE_MAY_FAULT);
+    load.setMemoryOrder(order);
+    return load;
 }
 
 // Lift the IA-32 instruction of 'bytes' (exactly 'size' bytes) at 'address'
@@ -336,6 +350,7 @@ public:
         testLoadAddStore();
         testHandBuilt();
         testWeakGuest();
+        testSequentialLoad();
         testCorpusSweep();
         TESTS_ASSERT(m_failures == failuresBefore);
         cout << "SemanticLegalizer total store order tests passed" << endl;
@@ -526,6 +541,47 @@ private:
         TESTS_ASSERT(countAllFences(block.getInstructions()) == 0);
         TESTS_ASSERT(block.getInstructions().length() == 2);
         TESTS_ASSERT(m_failures == failuresBefore);
+    }
+
+    // Part 3b: the sequential load of a weak guest (the IR of RISC-V lr.aqrl) gets
+    // a full fence before it, on the A64 target and on the AMD64 one. The relaxed
+    // and the acquire loads of the same block get none
+    void testSequentialLoad()
+    {
+        const uint failuresBefore = m_failures;
+        checkSequentialLoad(getA64Target());
+        checkSequentialLoad(ArchitectureDescriptionPtr(new AMD64Architecture()));
+        TESTS_ASSERT(m_failures == failuresBefore);
+    }
+
+    void checkSequentialLoad(const ArchitectureDescriptionPtr& target)
+    {
+        const ArchitectureDescriptionPtr guest(new RiscvArchitecture(
+                    RiscvInstructionSet::RISCV_RV64, 128, false));
+        const SemanticType word = SemanticType::integer(32);
+        const SemanticOperand address = SemanticOperand::immediate(0x1000,
+                                                    SemanticType::integer(64));
+        SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        block.append(loadWith(block.newTemporary(word), address, word,
+                              SemanticOperation::ORDER_RELAXED));
+        block.append(loadWith(block.newTemporary(word), address, word,
+                              SemanticOperation::ORDER_SEQUENTIAL));
+        block.append(loadWith(block.newTemporary(word), address, word,
+                              SemanticOperation::ORDER_ACQUIRE));
+        SemanticLegalizer legalizer(guest, target);
+        legalizer.legalize(block);
+        const cList<SemanticInstruction>& list = block.getInstructions();
+        TESTS_ASSERT(list.length() == 4);
+        TESTS_ASSERT(countAllFences(list) == 1);
+        TESTS_ASSERT(instructionAt(list, 0).getOperation() == SemanticOperation::OP_LOAD);
+        TESTS_ASSERT(isFence(instructionAt(list, 1), SemanticOperation::FENCE_ALL));
+        TESTS_ASSERT(instructionAt(list, 1).getMemoryOrder() ==
+                     SemanticOperation::ORDER_SEQUENTIAL);
+        TESTS_ASSERT(instructionAt(list, 2).getOperation() == SemanticOperation::OP_LOAD);
+        TESTS_ASSERT(instructionAt(list, 2).getMemoryOrder() ==
+                     SemanticOperation::ORDER_SEQUENTIAL);
+        TESTS_ASSERT(instructionAt(list, 3).getMemoryOrder() ==
+                     SemanticOperation::ORDER_ACQUIRE);
     }
 
     // Part 4: the IA-32 corpus rows legalize for the A64 target, and none of

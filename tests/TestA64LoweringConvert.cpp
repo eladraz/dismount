@@ -437,6 +437,64 @@ public:
 
     // The float to integer conversions with ARM saturation: the 64 bit result is native
     // (no clamp), and a narrow result is clamped to its bounds in the integer domain
+    // Nearest, ties away from zero: the integer rounded on its bits (the clz, the
+    // shifts and the round bit) and scaled exactly; the double to single tie
+    // sequence with the FPCR brackets toward zero and toward +infinity; a widening
+    // is exact
+    void testNearestAway()
+    {
+        const SemanticType d = floatOf(SemanticType::FLOAT_DOUBLE);
+        const SemanticType s = floatOf(SemanticType::FLOAT_SINGLE);
+        {   // signed 32 bit to single: |x| in x9, the rounded integer in x13, 2^sh in v1
+            const char* const texts[] = {
+                "ldr w9, [x28, #0x300]", "sxtw x9, w9", "cmp x9, #0", "cset x10, lt",
+                "csneg x9, x9, x9, ge", "clz x11, x9", "mov x12, #40", "sub x12, x12, x11",
+                "mov x14, #0", "cmp x12, #0", "csel x12, x14, x12, lt", "lsr x13, x9, x12",
+                "sub x14, x12, #1", "lsr x15, x9, x14", "ubfx x15, x15, #0, #1",
+                "cmp x12, #0", "cset x14, gt", "and x15, x15, x14", "add x13, x13, x15",
+                "ucvtf s0, x13", "add x14, x12, #127", "lsl w14, w14, #23", "fmov s1, w14",
+                "fmul s0, s0, s1", "cmp x10, #0", "fneg s1, s0", "fcsel s0, s1, s0, ne",
+                "str s0, [x28, #0x310]" };
+            checkConvert(SemanticOperation::OP_SIGNED_TO_FLOAT, SemanticType::integer(32), s,
+                         SemanticOperation::ROUND_NEAREST_AWAY, texts);
+        }
+        {   // unsigned 64 bit to double: no sign, sh = bit length - 53
+            const char* const texts[] = {
+                "ldr x9, [x28, #0x300]", "clz x11, x9", "mov x12, #11", "sub x12, x12, x11",
+                "mov x14, #0", "cmp x12, #0", "csel x12, x14, x12, lt", "lsr x13, x9, x12",
+                "sub x14, x12, #1", "lsr x15, x9, x14", "ubfx x15, x15, #0, #1",
+                "cmp x12, #0", "cset x14, gt", "and x15, x15, x14", "add x13, x13, x15",
+                "ucvtf d0, x13", "add x14, x12, #1023", "lsl x14, x14, #52", "fmov d1, x14",
+                "fmul d0, d0, d1", "str d0, [x28, #0x310]" };
+            checkConvert(SemanticOperation::OP_UNSIGNED_TO_FLOAT, SemanticType::integer(64), d,
+                         SemanticOperation::ROUND_NEAREST_AWAY, texts);
+        }
+        {   // double to single: d and u by the brackets (toward zero, then +infinity), the
+            // tie test 2|x| >= d + u, the midpoint of the largest single, the sign
+            const char* const texts[] = {
+                "ldr d0, [x28, #0x300]", "fmov x9, d0", "fabs d1, d0",
+                "mrs x16, fpcr", "mov x17, x16", "and x17, x17, #0xffffffffff3fffff",
+                "orr x17, x17, #0xc00000", "msr fpcr, x17", "fcvt s2, d1", "msr fpcr, x16",
+                "fcvt d2, s2",
+                "mrs x16, fpcr", "mov x17, x16", "and x17, x17, #0xffffffffff3fffff",
+                "orr x17, x17, #0x400000", "msr fpcr, x17", "fcvt s3, d1", "msr fpcr, x16",
+                "fcvt d3, s3",
+                "fadd d4, d2, d3", "fadd d5, d1, d1", "fcmp d5, d4", "fcsel d6, d3, d2, ge",
+                "movn x10, #0xffff", "movk x10, #0xf000, lsl #16", "movk x10, #0x47ef, lsl #48",
+                "fmov d7, x10", "fcmp d1, d7", "movz x11, #0x7ff0, lsl #48", "fmov d5, x11",
+                "fcsel d6, d5, d6, ge", "cmp x9, #0", "fneg d7, d6", "fcsel d6, d7, d6, lt",
+                "fcvt s0, d6", "str s0, [x28, #0x310]" };
+            checkConvert(SemanticOperation::OP_FLOAT_CONVERT, d, s,
+                         SemanticOperation::ROUND_NEAREST_AWAY, texts);
+        }
+        {   // single to double: exact, the rounding mode is not used
+            const char* const texts[] = { "ldr s0, [x28, #0x300]", "fcvt d0, s0",
+                                          "str d0, [x28, #0x310]" };
+            checkConvert(SemanticOperation::OP_FLOAT_CONVERT, s, d,
+                         SemanticOperation::ROUND_NEAREST_AWAY, texts);
+        }
+    }
+
     void testFloatToInteger()
     {
         const SemanticType d = floatOf(SemanticType::FLOAT_DOUBLE);
@@ -468,12 +526,12 @@ public:
         const SemanticType s = floatOf(SemanticType::FLOAT_SINGLE);
         const SemanticType h = floatOf(SemanticType::FLOAT_HALF);
         bool thrown = false;
-        {   // int to float has no nearest away
+        {   // int to float has no round to odd
             SemanticBlock block = newBlock();
             const SemanticOperand t0 = block.newTemporary(SemanticType::integer(32));
             const SemanticOperand t1 = block.newTemporary(s);
             SemanticInstruction instruction(SemanticOperation::OP_SIGNED_TO_FLOAT, s, t1, t0);
-            instruction.setRoundingMode(SemanticOperation::ROUND_NEAREST_AWAY);
+            instruction.setRoundingMode(SemanticOperation::ROUND_TO_ODD);
             block.append(instruction);
             const cString message = lowerFailure(block, thrown);
             TESTS_ASSERT(thrown && (message.find(cString("lowering:")) < message.length()));
@@ -534,6 +592,7 @@ public:
         testRounding();
         testFloatConvert();
         testIntegerToFloat();
+        testNearestAway();
         testFloatToInteger();
         testRefusals();
         printf("A64 lowering convert tests passed (%u words scanned, %u registers, %u refusals)\n",

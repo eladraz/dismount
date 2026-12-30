@@ -34,6 +34,7 @@
 #include "dismount/semantics/SemanticOperand.h"
 #include "dismount/semantics/SemanticOperation.h"
 #include "dismount/semantics/SemanticType.h"
+#include "xStl/os/processorFeatures.h"
 #include "dismount/semantics/SemanticLegalizer.h"
 #include "dismount/semantics/SemanticLowering.h"
 #include "dismount/semantics/SemanticLoweredBlock.h"
@@ -327,7 +328,9 @@ public:
     void testFeaturesAndModuleBase()
     {
         A64Lowering lowering;
-        TESTS_ASSERT(!lowering.getFeatures().has(ArmFeatures::FEAT_LSE));
+        // The large system extension is on when the host reports it
+        TESTS_ASSERT(lowering.getFeatures().has(ArmFeatures::FEAT_LSE) ==
+                     cProcessorFeatures::isSupported(cProcessorFeatures::ARM64_ATOMICS));
         TESTS_ASSERT(!lowering.getFeatures().has(ArmFeatures::FEAT_LRCPC));
         TESTS_ASSERT(!lowering.getFeatures().has(ArmFeatures::FEAT_FP16));
         TESTS_ASSERT(lowering.getModuleBaseSymbol() == cString("dismount_module_base"));

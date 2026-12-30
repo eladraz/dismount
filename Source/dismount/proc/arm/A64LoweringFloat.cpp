@@ -3,9 +3,10 @@
  *
  * The scalar floating point operations of single and double precision:
  * arithmetic, square root, sign, the fused multiply-add, the compare and the
- * select. The operations are the A64 instructions of the same names (FADD,
- * FSUB, FMUL, FDIV, FSQRT, FABS, FNEG, FMADD, FCMP / FCMPE, FCSEL), so a
- * result is bit identical to the interpreter's for the default NaN rules of the
+ * select, and the select of half precision (a move of the 16 bits). The
+ * operations are the A64 instructions of the same names (FADD, FSUB, FMUL,
+ * FDIV, FSQRT, FABS, FNEG, FMADD, FCMP / FCMPE, FCSEL), so a result is bit
+ * identical to the interpreter's for the default NaN rules of the
  * guest (the entry FPCR of the block carries the guest's NaN mode: FPCR.DN is
  * set for RISC-V by A64Lowering::getEntryFpcr). The vector floats and the
  * conversions are the other groups'.
@@ -54,6 +55,7 @@
  *   OP_FLOAT_MULTIPLY_ADD              DONE   f32, f64; fmadd, one rounding; static rounding
  *   OP_COMPARE (float)                 DONE   f32, f64; the 11 COND_FLOAT_* conditions, ALWAYS, NEVER
  *   OP_SELECT (float)                  DONE   f32, f64; cmp #0 + fcsel (a constant condition is folded)
+ *   OP_SELECT (half)                   DONE   f16 only: the 16 bits, ldrh + cmp #0 + csel + strh (no NaN rule)
  *   other operations                   TODO   the groups of the other files
  *
  * Register contract of the group: v0, v1, v2 are the operands and the result,
@@ -84,6 +86,13 @@ uint scalarFloatBits(const SemanticType& type)
     case SemanticType::FLOAT_DOUBLE: return 64;
     default: return 0;
     }
+}
+
+// A scalar float of half precision (its select is lowered as the 16 bits)
+bool isHalfFloat(const SemanticType& type)
+{
+    return (type.getKind() == SemanticType::KIND_FLOAT) && !type.isVector() &&
+           !type.isScalable() && (type.getFloatFormat() == SemanticType::FLOAT_HALF);
 }
 
 bool isSameFloat(const SemanticOperand& operand, uint bits)
@@ -155,6 +164,9 @@ namespace a64lowering {
 bool isSupportedFloat(SemanticOperation::Operation operation,
                       const SemanticType& type)
 {
+    // A half precision float is only selected: the arithmetic is refused
+    if (isHalfFloat(type))
+        return operation == SemanticOperation::OP_SELECT;
     if (scalarFloatBits(type) == 0)
         return false;
     switch (operation)
@@ -182,6 +194,34 @@ bool BlockLowering::lowerFloat(const SemanticInstruction& instruction)
     const SemanticOperation::Operation operation = instruction.getOperation();
     if (!a64lowering::isSupportedFloat(operation, instruction.getType()))
         return false;
+
+    if (isHalfFloat(instruction.getType()))
+    {
+        // d = s0 ? s1 : s2 on the 16 bits: a pure bit selection, so the values are
+        // loaded as integers (ldrh) and the result is stored as 16 bits (strh)
+        const SemanticOperand& condition = instruction.getSource(0);
+        const SemanticOperand& first = instruction.getSource(1);
+        const SemanticOperand& second = instruction.getSource(2);
+        if (condition.getType().getTotalBits() != 1)
+            fail("the condition of a float select is a boolean");
+        if (!isHalfFloat(instruction.getDestination().getType()) ||
+            !isHalfFloat(first.getType()) || !isHalfFloat(second.getType()))
+            fail("a value of the half precision select is not a half precision float");
+
+        if (isConstant(condition))
+        {
+            loadOperand((getConstant(condition, 1) != 0) ? first : second, 9, 16);
+        } else
+        {
+            loadOperand(condition, 9, 1);
+            loadOperand(first, 10, 16);
+            loadOperand(second, 11, 16);
+            m_emitter.cmpImm(a64::Width::W, a64::X9, 0);
+            m_emitter.csel(a64::Width::W, a64::X9, a64::X10, a64::X11, a64::Cond::NE);
+        }
+        storeDestination(9, 16);
+        return true;
+    }
 
     const uint bits = scalarFloatBits(instruction.getType());
     const a64::FpType type = fpTypeOf(bits);

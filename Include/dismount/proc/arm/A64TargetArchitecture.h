@@ -44,6 +44,9 @@ public:
     virtual bool isCarryInvertedOnSubtract() const;
     virtual bool getFloatEnvironment(uint32 attributes,
                                      FloatEnvironment& environment) const;
+    // True: the lowering takes the rounding mode and the flush to zero from the
+    // entry FPCR of the block (see A64Lowering.h)
+    virtual bool takesFloatEnvironmentAtEntry() const;
     // True for the operations and types of the lowering's groups
     virtual bool isSupported(SemanticOperation::Operation operation,
                              const SemanticType& type) const;

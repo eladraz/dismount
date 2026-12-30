@@ -1,14 +1,16 @@
 /*
  * TestA64LoweringVector.cpp
  *
- * Tests of the vector float group of the A64 lowering (A64LoweringVector.cpp),
- * for 2 x f64 and 4 x f32: the coverage predicate swept over the operations and
- * the types; the exact words of the arithmetic, the negation, the integer to
- * float and the float to integer conversions, with their static rounding
- * brackets (the words are assembled by the text assembler, which is the oracle);
- * the lane results of every condition of the compare over every combination of
- * the lane relations, of the select over every mask, of the conversions over
- * the rounding modes and the NaN and out of range lanes. The lane results are
+ * Tests of the vector group of the A64 lowering (A64LoweringVector.cpp), for
+ * 2 x f64 and 4 x f32, the 64 bit 2 x f32 of the arithmetic and the precision
+ * conversions, and the integer lanes of the select: the coverage predicate swept
+ * over the operations and the types; the exact words of the arithmetic, the
+ * negation, the integer to float conversions (with the fixed point count), the
+ * precision conversions and the float to integer conversions, with their static
+ * rounding brackets (the words are assembled by the text assembler, which is the
+ * oracle); the lane results of every condition of the compare over every
+ * combination of the lane relations, of the select over every mask, of the
+ * conversions over the rounding modes and the NaN and out of range lanes. The lane results are
  * computed by the lowered code itself: the words are lifted by the A64 lifter
  * and interpreted (the lift-back backend), and each result is checked against an
  * independent table written here from the conditions and the modes. The
@@ -408,10 +410,37 @@ public:
         TESTS_ASSERT(refusal.find(cString(reason)) < refusal.length());
     }
 
-    // The coverage of the group over the operations and the types. The predicate is true for
-    // the 128 bit float vectors of 4 x f32 and 2 x f64 (the instruction's type: the result,
-    // the mask of a compare is its destination), and for the 128 bit integer vectors of 4 x i32
-    // and 2 x i64 as the result of a float to signed conversion
+    // The table of the group over the types of testCoverage (by index: 0 4 x f32, 1 2 x f64,
+    // 2 2 x f32 of 64 bits, 3 8 x f16, 4 f32, 5 f64, 6 4 x i32, 7 2 x i64, 8 2 x i32 of 64 bits,
+    // 9 8 x i16): the types each operation is lowered for
+    static bool expectedVector(SemanticOperation::Operation operation, uint type)
+    {
+        switch (operation)
+        {
+        case SemanticOperation::OP_FLOAT_ADD:
+        case SemanticOperation::OP_FLOAT_SUBTRACT:
+        case SemanticOperation::OP_FLOAT_MULTIPLY:
+        case SemanticOperation::OP_FLOAT_DIVIDE:
+        case SemanticOperation::OP_FLOAT_NEGATE:
+            return type <= 2;
+        case SemanticOperation::OP_COMPARE:
+        case SemanticOperation::OP_SIGNED_TO_FLOAT:
+        case SemanticOperation::OP_UNSIGNED_TO_FLOAT:
+            return type <= 1;
+        case SemanticOperation::OP_SELECT:
+            return (type <= 1) || (type == 6) || (type == 7);
+        case SemanticOperation::OP_FLOAT_TO_SIGNED:
+            return (type == 6) || (type == 7);
+        case SemanticOperation::OP_FLOAT_CONVERT:
+            return (type == 1) || (type == 2);
+        default:
+            return false;
+        }
+    }
+
+    // The coverage of the group over the operations and the types: the predicate is true for
+    // exactly the pairs of the table (the instruction's type: the result; the mask of a compare
+    // is its destination), and the target claims the same pairs
     void testCoverage()
     {
         const SemanticType types[] = {
@@ -424,16 +453,6 @@ public:
             SemanticType::vector(SemanticType::integer(16), 8)
         };
         const uint TYPES = sizeof(types) / sizeof(types[0]);
-        // The float vector types (the first two) and the integer vectors of the conversion
-        const bool floatOps[TYPES] = { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
-        const bool intOps[TYPES] = { 0, 0, 0, 0, 0, 0, 1, 1, 0, 0 };
-        const SemanticOperation::Operation floatOperations[] = {
-            SemanticOperation::OP_FLOAT_ADD, SemanticOperation::OP_FLOAT_SUBTRACT,
-            SemanticOperation::OP_FLOAT_MULTIPLY, SemanticOperation::OP_FLOAT_DIVIDE,
-            SemanticOperation::OP_FLOAT_NEGATE, SemanticOperation::OP_COMPARE,
-            SemanticOperation::OP_SELECT, SemanticOperation::OP_SIGNED_TO_FLOAT
-        };
-        const uint FLOAT_OPERATIONS = sizeof(floatOperations) / sizeof(floatOperations[0]);
 
         A64Lowering lowering;
         ArchitectureDescriptionPtr target = lowering.getTarget();
@@ -441,13 +460,9 @@ public:
         for (uint op = 0; op < SemanticOperation::OP_COUNT; op++)
         {
             const SemanticOperation::Operation operation = (SemanticOperation::Operation)op;
-            bool isFloatOp = false;
-            for (uint o = 0; o < FLOAT_OPERATIONS; o++)
-                isFloatOp = isFloatOp || (floatOperations[o] == operation);
-            const bool isToSigned = (operation == SemanticOperation::OP_FLOAT_TO_SIGNED);
             for (uint t = 0; t < TYPES; t++)
             {
-                const bool expected = (isFloatOp && floatOps[t]) || (isToSigned && intOps[t]);
+                const bool expected = expectedVector(operation, t);
                 TESTS_ASSERT(a64lowering::isSupportedVector(operation, types[t]) == expected);
                 if (expected)
                 {
@@ -456,8 +471,9 @@ public:
                 }
             }
         }
-        // Two float vector types for the eight float operations, the two integer ones
-        TESTS_ASSERT(claimed == FLOAT_OPERATIONS * 2 + 2 * 1);
+        // 15 arithmetic (5 operations of 3 types), 2 compares, 2 signed and 2 unsigned to float,
+        // 4 selects, 2 float to signed, 2 precision conversions
+        TESTS_ASSERT(claimed == 29);
     }
 
     // The exact words: the arithmetic of the vectors (slots, the default and a bracketed mode),
@@ -707,8 +723,9 @@ public:
     // select doesn't read), the lanes of the two sources are the bit patterns of the lanes
     void testSelectLanes()
     {
-        const SemanticType types[] = { floatVector(32), floatVector(64) };
-        for (uint t = 0; t < 2; t++)
+        const SemanticType types[] = { floatVector(32), floatVector(64), integerVector(32),
+                                       integerVector(64) };
+        for (uint t = 0; t < 4; t++)
         {
             const uint bits = laneBitsOf(types[t]);
             const uint lanes = 128 / bits;
@@ -1013,7 +1030,7 @@ public:
             const SemanticOperand t1 = block.newTemporary(f32);
             block.append(SemanticInstruction(SemanticOperation::OP_FLOAT_ADD, f32, t1, t0,
                                              SemanticOperand::immediate(0, f32)));
-            checkRefused(block, "a 128 bit constant is not implemented");
+            checkRefused(block, "a vector constant is not implemented");
         }
         {   // a compare without a float condition
             SemanticBlock block = newBlock();
@@ -1042,7 +1059,7 @@ public:
             const SemanticOperand t2 = block.newTemporary(f32);
             const SemanticOperand t3 = block.newTemporary(f32);
             block.append(SemanticInstruction(SemanticOperation::OP_SELECT, f32, t3, t0, t1, t2));
-            checkRefused(block, "the select of vector floats needs a mask of a bit per lane");
+            checkRefused(block, "the select of vectors needs a mask of a bit per lane");
         }
         {   // the integer to float conversion of 2 x i64 into 4 x f32
             SemanticBlock block = newBlock();
@@ -1090,6 +1107,228 @@ public:
             block.append(instruction);
             checkRefused(block, "the fixed point conversion of vectors is not implemented");
         }
+        {   // a precision conversion between the widths of the same type
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(floatVector(64));
+            const SemanticOperand t1 = block.newTemporary(floatVector(64));
+            block.append(SemanticInstruction(SemanticOperation::OP_FLOAT_CONVERT, floatVector(64), t1, t0));
+            checkRefused(block, "the vector precision conversion is between 2 x f32 and 2 x f64 only");
+        }
+        {   // the round to odd narrowing has no FPCR field
+            SemanticBlock block = newBlock();
+            const SemanticType f32x2 = SemanticType::vector(
+                        SemanticType::floating(SemanticType::FLOAT_SINGLE), 2);
+            const SemanticOperand t0 = block.newTemporary(floatVector(64));
+            const SemanticOperand t1 = block.newTemporary(f32x2);
+            SemanticInstruction instruction(SemanticOperation::OP_FLOAT_CONVERT, f32x2, t1, t0);
+            instruction.setRoundingMode(SemanticOperation::ROUND_TO_ODD);
+            block.append(instruction);
+            checkRefused(block, "the rounding mode has no FPCR RMode field");
+        }
+        {   // a fixed point count above 64 bits
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(integerVector(64));
+            const SemanticOperand t1 = block.newTemporary(floatVector(64));
+            block.append(SemanticInstruction(SemanticOperation::OP_UNSIGNED_TO_FLOAT, floatVector(64), t1, t0,
+                                             SemanticOperand::immediate(65, SemanticType::integer(32))));
+            checkRefused(block, "the fixed point count is above 64 bits");
+        }
+    }
+
+    // The words of the 64 bit vectors (2 x f32: ldr d, str d), of the precision conversions
+    // (fcvtl, fcvtn, with a bracket for a static mode), of the unsigned conversion and of the
+    // fixed point count (the scale 2^-n is a multiply by the power of two, dup of the scale)
+    void testConversionWords()
+    {
+        const SemanticType f32x2 = SemanticType::vector(SemanticType::floating(SemanticType::FLOAT_SINGLE), 2);
+        const SemanticType f64x2 = floatVector(64);
+        {   // 2 x f32 add: the low qwords of the slots
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(f32x2);
+            const SemanticOperand t1 = block.newTemporary(f32x2);
+            const SemanticOperand t2 = block.newTemporary(f32x2);
+            block.append(SemanticInstruction(SemanticOperation::OP_FLOAT_ADD, f32x2, t2, t0, t1));
+            const char* const texts[] = { "ldr d1, [x28, #0x300]", "ldr d2, [x28, #0x310]",
+                                          "fadd v0.2s, v1.2s, v2.2s", "str d0, [x28, #0x320]" };
+            checkWords(block, texts);
+        }
+        {   // 2 x f32 negate (never bracketed)
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(f32x2);
+            const SemanticOperand t1 = block.newTemporary(f32x2);
+            SemanticInstruction instruction(SemanticOperation::OP_FLOAT_NEGATE, f32x2, t1, t0);
+            instruction.setRoundingMode(SemanticOperation::ROUND_TOWARD_POSITIVE);
+            block.append(instruction);
+            const char* const texts[] = { "ldr d1, [x28, #0x300]", "fneg v0.2s, v1.2s",
+                                          "str d0, [x28, #0x310]" };
+            checkWords(block, texts);
+        }
+        {   // widen: 2 x f32 of 64 bits to 2 x f64 (fcvtl), dynamic: no bracket
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(f32x2);
+            const SemanticOperand t1 = block.newTemporary(f64x2);
+            block.append(SemanticInstruction(SemanticOperation::OP_FLOAT_CONVERT, f64x2, t1, t0));
+            const char* const texts[] = { "ldr d1, [x28, #0x300]", "fcvtl v0.2d, v1.2s",
+                                          "str q0, [x28, #0x310]" };
+            checkWords(block, texts);
+        }
+        {   // narrow: 2 x f64 to 2 x f32 of 64 bits (fcvtn), toward zero: the bracket
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(f64x2);
+            const SemanticOperand t1 = block.newTemporary(f32x2);
+            SemanticInstruction instruction(SemanticOperation::OP_FLOAT_CONVERT, f32x2, t1, t0);
+            instruction.setRoundingMode(SemanticOperation::ROUND_TOWARD_ZERO);
+            block.append(instruction);
+            const char* const texts[] = { "ldr q1, [x28, #0x300]", "mrs x16, fpcr", "mov x17, x16",
+                                          "and x17, x17, #0xffffffffff3fffff",
+                                          "orr x17, x17, #0xc00000", "msr fpcr, x17",
+                                          "fcvtn v0.2s, v1.2d", "msr fpcr, x16",
+                                          "str d0, [x28, #0x310]" };
+            checkWords(block, texts);
+        }
+        {   // unsigned to float, 2 x i64 to 2 x f64 (dynamic: no bracket)
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(integerVector(64));
+            const SemanticOperand t1 = block.newTemporary(f64x2);
+            block.append(SemanticInstruction(SemanticOperation::OP_UNSIGNED_TO_FLOAT, f64x2, t1, t0));
+            const char* const texts[] = { "ldr q1, [x28, #0x300]", "ucvtf v0.2d, v1.2d",
+                                          "str q0, [x28, #0x310]" };
+            checkWords(block, texts);
+        }
+        {   // signed to float with a count of 8 fraction bits: the scale 2^-8 is 0x3f70... (one movz)
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(integerVector(64));
+            const SemanticOperand t1 = block.newTemporary(f64x2);
+            block.append(SemanticInstruction(SemanticOperation::OP_SIGNED_TO_FLOAT, f64x2, t1, t0,
+                                             SemanticOperand::immediate(8, SemanticType::integer(32))));
+            const char* const texts[] = { "ldr q1, [x28, #0x300]", "scvtf v0.2d, v1.2d",
+                                          "movz x10, #0x3f70, lsl #48", "dup v2.2d, x10",
+                                          "fmul v0.2d, v0.2d, v2.2d", "str q0, [x28, #0x310]" };
+            checkWords(block, texts);
+        }
+        {   // signed to float of 4 x i32 with a count of 2: the scale 2^-2 is 0x3e80... in the lanes
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(integerVector(32));
+            const SemanticOperand t1 = block.newTemporary(floatVector(32));
+            block.append(SemanticInstruction(SemanticOperation::OP_SIGNED_TO_FLOAT, floatVector(32), t1, t0,
+                                             SemanticOperand::immediate(2, SemanticType::integer(32))));
+            const char* const texts[] = { "ldr q1, [x28, #0x300]", "scvtf v0.4s, v1.4s",
+                                          "movz x10, #0x3e80, lsl #16", "dup v2.4s, w10",
+                                          "fmul v0.4s, v0.4s, v2.4s", "str q0, [x28, #0x310]" };
+            checkWords(block, texts);
+        }
+    }
+
+    // The lane results of the 64 bit vectors and the conversions: the values are exact, so the
+    // results are the exact ones (1.5 and -2.25 widened and narrowed, the sums of 2 x f32)
+    void testConversionLanes()
+    {
+        const SemanticType f32x2 = SemanticType::vector(SemanticType::floating(SemanticType::FLOAT_SINGLE), 2);
+        const SemanticType f64x2 = floatVector(64);
+        {   // 2 x f32 add: 1.5 + 2.25 = 3.75 and -2.25 + -2.25 = -4.5 (the 64 bit result)
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(f32x2);
+            const SemanticOperand t1 = block.newTemporary(f32x2);
+            const SemanticOperand t2 = block.newTemporary(f32x2);
+            block.append(SemanticInstruction(SemanticOperation::OP_FLOAT_ADD, f32x2, t2, t0, t1));
+            SemanticLoweredBlock lowered;
+            cString refusal;
+            TESTS_ASSERT(lowerBlock(block, lowered, refusal));
+            uint8 inputs[2][16];
+            memset(inputs, 0, sizeof(inputs));
+            putLane(inputs[0], 0, 32, 0x3fc00000ull);
+            putLane(inputs[0], 1, 32, 0xc0100000ull);
+            putLane(inputs[1], 0, 32, 0x40100000ull);
+            putLane(inputs[1], 1, 32, 0xc0100000ull);
+            uint8 out[16];
+            cString failure;
+            TESTS_ASSERT(run(lowered, inputs, 2, out, failure));
+            TESTS_ASSERT(getLane(out, 0, 32) == 0x40700000ull);
+            TESTS_ASSERT(getLane(out, 1, 32) == 0xc0900000ull);
+            m_truthChecks += 2;
+        }
+        {   // fcvtl: 1.5 and -2.25 of single to double
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(f32x2);
+            const SemanticOperand t1 = block.newTemporary(f64x2);
+            block.append(SemanticInstruction(SemanticOperation::OP_FLOAT_CONVERT, f64x2, t1, t0));
+            SemanticLoweredBlock lowered;
+            cString refusal;
+            TESTS_ASSERT(lowerBlock(block, lowered, refusal));
+            uint8 inputs[1][16];
+            memset(inputs, 0, sizeof(inputs));
+            putLane(inputs[0], 0, 32, 0x3fc00000ull);
+            putLane(inputs[0], 1, 32, 0xc0100000ull);
+            uint8 out[16];
+            cString failure;
+            TESTS_ASSERT(run(lowered, inputs, 1, out, failure));
+            TESTS_ASSERT(getLane(out, 0, 64) == 0x3ff8000000000000ull);
+            TESTS_ASSERT(getLane(out, 1, 64) == 0xc002000000000000ull);
+            m_truthChecks += 2;
+        }
+        {   // fcvtn: 1.5 and -2.25 of double to single (the 64 bit result)
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(f64x2);
+            const SemanticOperand t1 = block.newTemporary(f32x2);
+            block.append(SemanticInstruction(SemanticOperation::OP_FLOAT_CONVERT, f32x2, t1, t0));
+            SemanticLoweredBlock lowered;
+            cString refusal;
+            TESTS_ASSERT(lowerBlock(block, lowered, refusal));
+            uint8 inputs[1][16];
+            memset(inputs, 0, sizeof(inputs));
+            putLane(inputs[0], 0, 64, 0x3ff8000000000000ull);
+            putLane(inputs[0], 1, 64, 0xc002000000000000ull);
+            uint8 out[16];
+            cString failure;
+            TESTS_ASSERT(run(lowered, inputs, 1, out, failure));
+            TESTS_ASSERT(getLane(out, 0, 32) == 0x3fc00000ull);
+            TESTS_ASSERT(getLane(out, 1, 32) == 0xc0100000ull);
+            m_truthChecks += 2;
+        }
+        {   // ucvtf with a count of 1: 3 and 2^63 (unsigned) to 1.5 and 2^62
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(integerVector(64));
+            const SemanticOperand t1 = block.newTemporary(f64x2);
+            block.append(SemanticInstruction(SemanticOperation::OP_UNSIGNED_TO_FLOAT, f64x2, t1, t0,
+                                             SemanticOperand::immediate(1, SemanticType::integer(32))));
+            SemanticLoweredBlock lowered;
+            cString refusal;
+            TESTS_ASSERT(lowerBlock(block, lowered, refusal));
+            uint8 inputs[1][16];
+            memset(inputs, 0, sizeof(inputs));
+            putLane(inputs[0], 0, 64, 3);
+            putLane(inputs[0], 1, 64, 0x8000000000000000ull);
+            uint8 out[16];
+            cString failure;
+            TESTS_ASSERT(run(lowered, inputs, 1, out, failure));
+            TESTS_ASSERT(getLane(out, 0, 64) == 0x3ff8000000000000ull);
+            TESTS_ASSERT(getLane(out, 1, 64) == 0x43d0000000000000ull);
+            m_truthChecks += 2;
+        }
+        {   // scvtf with a count of 3: 8, -16, 1 and 0 of 4 x i32 to 1.0, -2.0, 0.125 and 0.0
+            SemanticBlock block = newBlock();
+            const SemanticOperand t0 = block.newTemporary(integerVector(32));
+            const SemanticOperand t1 = block.newTemporary(floatVector(32));
+            block.append(SemanticInstruction(SemanticOperation::OP_SIGNED_TO_FLOAT, floatVector(32), t1, t0,
+                                             SemanticOperand::immediate(3, SemanticType::integer(32))));
+            SemanticLoweredBlock lowered;
+            cString refusal;
+            TESTS_ASSERT(lowerBlock(block, lowered, refusal));
+            uint8 inputs[1][16];
+            memset(inputs, 0, sizeof(inputs));
+            putLane(inputs[0], 0, 32, 8);
+            putLane(inputs[0], 1, 32, (uint64)(int64)-16 & 0xffffffffull);
+            putLane(inputs[0], 2, 32, 1);
+            putLane(inputs[0], 3, 32, 0);
+            uint8 out[16];
+            cString failure;
+            TESTS_ASSERT(run(lowered, inputs, 1, out, failure));
+            TESTS_ASSERT(getLane(out, 0, 32) == 0x3f800000ull);
+            TESTS_ASSERT(getLane(out, 1, 32) == 0xc0000000ull);
+            TESTS_ASSERT(getLane(out, 2, 32) == 0x3e000000ull);
+            TESTS_ASSERT(getLane(out, 3, 32) == 0);
+            m_truthChecks += 4;
+        }
     }
 
     virtual void test()
@@ -1099,6 +1338,8 @@ public:
         testArithmeticWords();
         testCompareLanes();
         testSelectLanes();
+        testConversionWords();
+        testConversionLanes();
         testSignedToFloat();
         testFloatToSigned();
         testArithmeticRounding();

@@ -6,7 +6,12 @@
  * the exact words of OP_ATOMIC_EXCHANGE, OP_ATOMIC_COMPARE_EXCHANGE and
  * OP_ATOMIC_RMW (every combine operation) for each width, each memory order,
  * and both forms (FEAT_LSE, and the load-exclusive and store-exclusive loops
- * of the default features), the refusals, and a register scan of every word.
+ * of the baseline features), the sequential loops (a full barrier after the
+ * loop), the default features (FEAT_LSE exactly when the host implements it),
+ * the refusals, a register scan of every word, and the opcodes of every word by
+ * their mnemonics in the disassembly (the LSE instruction of each operation with
+ * its size and its a/l order, and no loop; the exclusive loads and stores of the
+ * order, the barrier, and no LSE instruction in the loop form).
  * The expected words are assembled by the text assembler (ArmAssemblerStream)
  * from the text written here: the mnemonics come from the names of the
  * instructions, and the branch targets are the addresses of the instructions
@@ -21,6 +26,7 @@
  */
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 #include "xStl/types.h"
 #include "xStl/data/string.h"
 #include "xStl/data/list.h"
@@ -28,6 +34,7 @@
 #include "xStl/data/datastream.h"
 #include "xStl/stream/memoryStream.h"
 #include "xStl/exceptions.h"
+#include "xStl/os/processorFeatures.h"
 #include "xStl/../../tests/tests.h"
 #include "dismount/OpcodeSubsystems.h"
 #include "dismount/ProcessorAddress.h"
@@ -40,7 +47,10 @@
 #include "dismount/proc/arm/ArmFeatures.h"
 #include "dismount/proc/arm/ArmStreamDisassembler.h"
 #include "dismount/proc/arm/A64Lowering.h"
+#include "dismount/proc/riscv/RiscvInstructionSet.h"
+#include "dismount/proc/riscv/RiscvArchitecture.h"
 #include "dismount/semantics/ArchitectureDescription.h"
+#include "dismount/semantics/SemanticLegalizer.h"
 #include "dismount/semantics/SemanticBlock.h"
 #include "dismount/semantics/SemanticInstruction.h"
 #include "dismount/semantics/SemanticOperand.h"
@@ -488,8 +498,170 @@ SemanticBlock atomicBlock(AtomicKind kind, SemanticOperation::Operation combine,
     return block;
 }
 
+// The number of the words of a lowered block whose disassembly starts with the text:
+// the exact mnemonic, or (prefix) a prefix of the mnemonic. The last word is the
+// fall-through jump and is not counted
+uint countWords(const SemanticLoweredBlock& result, const char* text, bool prefix)
+{
+    uint count = 0;
+    const uint length = (uint)strlen(text);
+    const uint words = result.m_code.getSize() / 4 - 1;
+    for (uint i = 0; i < words; i++)
+    {
+        const cString line = disassemble(wordAt(result.m_code, i), 4 * i);
+        const cSArray<char> ascii = line.getASCIIstring();
+        const char* p = ascii.getBuffer();
+        if ((strncmp(p, text, length) == 0) &&
+            (prefix || (p[length] == ' ') || (p[length] == 0)))
+            count++;
+    }
+    return count;
+}
+
+// True if the word at index of a lowered block disassembles to the text: the exact
+// mnemonic, or (prefix) a prefix of the mnemonic
+bool matchesWord(const SemanticLoweredBlock& result, uint index, const char* text,
+                 bool prefix)
+{
+    const cString line = disassemble(wordAt(result.m_code, index), 4 * index);
+    const cSArray<char> ascii = line.getASCIIstring();
+    const char* p = ascii.getBuffer();
+    const uint length = (uint)strlen(text);
+    return (strncmp(p, text, length) == 0) &&
+           (prefix || (p[length] == ' ') || (p[length] == 0));
+}
+
+// The index of the first word of a lowered block which matches the text, -1 if none
+int firstWord(const SemanticLoweredBlock& result, const char* text, bool prefix)
+{
+    const uint words = result.m_code.getSize() / 4 - 1;
+    for (uint i = 0; i < words; i++)
+    {
+        if (matchesWord(result, i, text, prefix))
+            return (int)i;
+    }
+    return -1;
+}
+
+// Lift the RV64 load of 'bits' bits with the memory order (the IR of RISC-V lr.w.aqrl
+// and lr.d.aqrl for the sequential order), legalize it for the A64 target and lower it
+void lowerGuestLoad(const ArchitectureDescriptionPtr& guest,
+                    const ArchitectureDescriptionPtr& target, uint bits,
+                    SemanticOperation::MemoryOrder order, SemanticLoweredBlock& result)
+{
+    const SemanticType type = SemanticType::integer(bits);
+    SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+    block.beginGuestInstruction(ProcessorAddress(ProcessorAddress::PROCESSOR_64, 0x1000), 4);
+    const SemanticOperand value = block.newTemporary(type);
+    SemanticInstruction load(SemanticOperation::OP_LOAD, type, value,
+                             SemanticOperand::immediate(0x1000, SemanticType::integer(64)));
+    load.setMemoryOrder(order);
+    block.append(load);
+    block.setFallThroughAddress(ProcessorAddress(ProcessorAddress::PROCESSOR_64, 0x1004));
+    SemanticLegalizer legalizer(guest, target);
+    legalizer.legalize(block);
+    A64Lowering lowering;
+    lowering.lowerBlock(block, AtomicRegisterMap(), result);
+    TESTS_ASSERT(result.m_code.getSize() >= 8);
+}
+
 class TestObjectTestA64LoweringAtomic : public cTestObject {
 public:
+    // Lower a block with the features (no check of the words)
+    void lowerWith(const SemanticBlock& block, const ArmFeatureSet& features,
+                   SemanticLoweredBlock& result)
+    {
+        A64Lowering lowering;
+        lowering.setFeatures(features);
+        lowering.lowerBlock(block, AtomicRegisterMap(), result);
+        TESTS_ASSERT(result.m_code.getSize() >= 8);
+    }
+
+    // The mnemonics of one lowered block: with FEAT_LSE the single instruction of the
+    // operation (its name, order and size), and for the fallbacks of SUBTRACT (a
+    // negation) and AND (an inversion, mvn or orn with the zero register); no exclusive
+    // loop, and no barrier (the single instructions are ordered by their a/l bits).
+    // Without FEAT_LSE the exclusive load and store of the order, one each, the clrex of
+    // a compare-exchange, the barrier of a sequential order, and no LSE instruction
+    void checkOpcodes(const SemanticLoweredBlock& result, AtomicKind kind,
+                      SemanticOperation::Operation combine, uint bits,
+                      SemanticOperation::MemoryOrder order, bool lse)
+    {
+        const char* const lseBases[] = { "ldadd", "ldclr", "ldset", "ldeor", "ldsmin",
+                                         "ldsmax", "ldumin", "ldumax", "swp", "cas" };
+        const uint lseBaseCount = sizeof(lseBases) / sizeof(lseBases[0]);
+        const char* suffix = sizeSuffix(bits);
+        const bool sequential = (order == SemanticOperation::ORDER_SEQUENTIAL);
+        char mnemonic[32];
+        if (lse)
+        {
+            const char* base = (kind == KIND_EXCHANGE) ? "swp" :
+                               ((kind == KIND_COMPARE_EXCHANGE) ? "cas" : lseName(combine));
+            snprintf(mnemonic, sizeof(mnemonic), "%s%s%s", base, lseOrder(order), suffix);
+            TESTS_ASSERT(countWords(result, mnemonic, false) == 1);
+            if ((kind == KIND_RMW) && (combine == SemanticOperation::OP_SUBTRACT))
+                TESTS_ASSERT(countWords(result, "neg", false) == 1);
+            if ((kind == KIND_RMW) && (combine == SemanticOperation::OP_AND))
+                TESTS_ASSERT(countWords(result, "mvn", false) +
+                             countWords(result, "orn", false) == 1);
+            TESTS_ASSERT(countWords(result, "ldxr", true) == 0);
+            TESTS_ASSERT(countWords(result, "ldaxr", true) == 0);
+            TESTS_ASSERT(countWords(result, "stxr", true) == 0);
+            TESTS_ASSERT(countWords(result, "stlxr", true) == 0);
+            TESTS_ASSERT(countWords(result, "clrex", false) == 0);
+            TESTS_ASSERT(countWords(result, "dmb", true) == 0);
+        } else
+        {
+            snprintf(mnemonic, sizeof(mnemonic), "%s%s", loadsAcquire(order) ? "ldaxr" : "ldxr",
+                     suffix);
+            TESTS_ASSERT(countWords(result, mnemonic, false) == 1);
+            snprintf(mnemonic, sizeof(mnemonic), "%s%s", storesRelease(order) ? "stlxr" : "stxr",
+                     suffix);
+            TESTS_ASSERT(countWords(result, mnemonic, false) == 1);
+            TESTS_ASSERT(countWords(result, "clrex", false) ==
+                         ((kind == KIND_COMPARE_EXCHANGE) ? 1u : 0u));
+            TESTS_ASSERT(countWords(result, "dmb", true) == (sequential ? 1u : 0u));
+            for (uint b = 0; b < lseBaseCount; b++)
+                TESTS_ASSERT(countWords(result, lseBases[b], true) == 0);
+        }
+        m_checkedOpcodes++;
+    }
+
+    // Every width, order, operation and form: the opcodes of the words by their mnemonics
+    void testOpcodes()
+    {
+        for (uint form = 0; form < 2; form++)
+        {
+            const bool lse = (form == 1);
+            const ArmFeatureSet features = lse ? lseFeatures() : loopFeatures();
+            for (uint w = 0; w < WIDTHS; w++)
+            {
+                for (uint o = 0; o < ORDERS; o++)
+                {
+                    const uint bits = kWidths[w];
+                    const SemanticOperation::MemoryOrder order = kOrders[o];
+                    // The exchange, the compare-exchange, then each combine operation
+                    for (uint k = 0; k < 2 + COMBINES; k++)
+                    {
+                        AtomicKind kind = KIND_RMW;
+                        SemanticOperation::Operation combine = SemanticOperation::OP_NOP;
+                        if (k == 0)
+                            kind = KIND_EXCHANGE;
+                        else if (k == 1)
+                            kind = KIND_COMPARE_EXCHANGE;
+                        else
+                            combine = kCombines[k - 2];
+                        SemanticLoweredBlock result;
+                        lowerWith(atomicBlock(kind, combine, bits, order), features, result);
+                        checkOpcodes(result, kind, combine, bits, order, lse);
+                    }
+                }
+            }
+        }
+        // 2 forms x 4 widths x 6 orders x 12 operations
+        TESTS_ASSERT(m_checkedOpcodes == 2 * 4 * 6 * (2 + COMBINES));
+    }
+
     // Lower a block; returns the exception text, or "" when it lowers
     cString lowerFailure(const SemanticBlock& block, bool& thrown)
     {
@@ -642,6 +814,35 @@ public:
         checkLines(block, loopFeatures(), lines);
     }
 
+    // The default features are FEAT_LSE exactly when the host implements the atomics,
+    // and the default lowering is the form of the host
+    void testDefaultFeatures()
+    {
+        const bool lse = cProcessorFeatures::isSupported(cProcessorFeatures::ARM64_ATOMICS);
+        A64Lowering lowering;
+        TESTS_ASSERT(lowering.getFeatures().has(ArmFeatures::FEAT_LSE) == lse);
+        TESTS_ASSERT(!lowering.getFeatures().has(ArmFeatures::FEAT_LRCPC));
+
+        const SemanticType type = SemanticType::integer(32);
+        SemanticBlock block = newBlock();
+        const SemanticOperand address = block.newTemporary(SemanticType::integer(64));
+        const SemanticOperand value = block.newTemporary(type);
+        const SemanticOperand result = block.newTemporary(type);
+        SemanticInstruction instruction(SemanticOperation::OP_ATOMIC_EXCHANGE, type, result,
+                                        address, value);
+        instruction.setMemoryOrder(SemanticOperation::ORDER_SEQUENTIAL);
+        block.append(instruction);
+        Lines expected;
+        expectAtomic(expected, KIND_EXCHANGE, SemanticOperation::OP_NOP, 32,
+                     SemanticOperation::ORDER_SEQUENTIAL, lse);
+        SemanticLoweredBlock result2;
+        lowering.lowerBlock(block, AtomicRegisterMap(), result2);
+        TESTS_ASSERT(result2.m_code.getSize() == 4 * (expected.count() + 1));
+        for (uint i = 0; i < expected.count(); i++)
+            TESTS_ASSERT(wordAt(result2.m_code, i) == assembled(expected.at(i), 4 * i));
+        m_checkedBlocks++;
+    }
+
     // The refusals: the types and operands the group does not lower, and the combine
     // operations which are not AMD64's
     void testRefusals()
@@ -706,6 +907,39 @@ public:
         }
     }
 
+    // The sequential load of a weak guest (RISC-V lr.w.aqrl and lr.d.aqrl) is a full barrier
+    // (dmb ish) and then the load-acquire, with no store between them. The relaxed load of
+    // the same width (lr.w) has neither
+    void testSequentialLoads()
+    {
+        const ArchitectureDescriptionPtr guest(new RiscvArchitecture(
+                    RiscvInstructionSet::RISCV_RV64, 128, false));
+        A64Lowering lowering;
+        const ArchitectureDescriptionPtr target = lowering.getTarget();
+        const uint widths[] = { 32, 64 };
+        for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
+        {
+            SemanticLoweredBlock sequential;
+            SemanticLoweredBlock relaxed;
+            lowerGuestLoad(guest, target, widths[w], SemanticOperation::ORDER_SEQUENTIAL,
+                           sequential);
+            lowerGuestLoad(guest, target, widths[w], SemanticOperation::ORDER_RELAXED, relaxed);
+
+            TESTS_ASSERT(countWords(sequential, "dmb ish", false) == 1);
+            const int barrier = firstWord(sequential, "dmb ish", false);
+            const int acquire = firstWord(sequential, "ldar", true);
+            TESTS_ASSERT(barrier >= 0);
+            TESTS_ASSERT(acquire > barrier);
+            TESTS_ASSERT(countWords(sequential, "ldar", true) == 1);
+            for (int i = barrier + 1; i < acquire; i++)
+                TESTS_ASSERT(!matchesWord(sequential, (uint)i, "st", true));
+
+            TESTS_ASSERT(countWords(relaxed, "dmb", true) == 0);
+            TESTS_ASSERT(countWords(relaxed, "ldar", true) == 0);
+            TESTS_ASSERT(countWords(relaxed, "ldr", true) >= 1);
+        }
+    }
+
     // The register scan of the group's words: a store exclusive status and an LSE operand
     // are checked on their own
     void testRegisterScan()
@@ -725,17 +959,21 @@ public:
     }
 
     TestObjectTestA64LoweringAtomic() : m_scannedWords(0), m_seenRegisters(0),
-                                        m_checkedBlocks(0) {}
+                                        m_checkedBlocks(0), m_checkedOpcodes(0) {}
 
     virtual void test()
     {
         testCoverage();
         testAllForms();
         testConstantOperand();
+        testDefaultFeatures();
         testRefusals();
         testRegisterScan();
-        printf("A64 lowering atomic tests passed (%u blocks, %u words scanned)\n",
-               (unsigned)m_checkedBlocks, (unsigned)m_scannedWords);
+        testSequentialLoads();
+        testOpcodes();
+        printf("A64 lowering atomic tests passed (%u blocks lowered, %u words scanned, "
+               "%u opcode checks)\n", (unsigned)m_checkedBlocks, (unsigned)m_scannedWords,
+               (unsigned)m_checkedOpcodes);
     }
 
     // Return the name of the module
@@ -746,6 +984,7 @@ private:
     uint m_scannedWords;
     uint m_seenRegisters;
     uint m_checkedBlocks;
+    uint m_checkedOpcodes;
 };
 
 } // namespace

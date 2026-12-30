@@ -44,6 +44,18 @@
  *            (IA-32 al, ah) is an insert: the parent is masked and or-ed with
  *            the value shifted to the offset. The zero registers (xzr, wzr)
  *            read as 0 and drop their writes.
+ *   Float    A target which takes its float environment from the entry state
+ *            of the block (ArchitectureDescription::
+ *            takesFloatEnvironmentAtEntry)
+ *            does not see a write of the guest control register (MXCSR, FPCR,
+ *            fcsr) made inside the block. So a block is refused when a float
+ *            operation which depends on the environment follows such a write:
+ *            an operation with ROUND_DYNAMIC, or any float arithmetic,
+ *            conversion or compare when the guest environment has a control
+ *            field of its own (flush to zero, default NaN, precision...). The
+ *            refusal text is "the float control register is written inside the
+ *            block". A write followed only by other operations, or a dependent
+ *            operation before the write, is kept.
  *   Memory   The guest memory model is kept on the target: an IA-32 (total
  *            store order) guest on a weak ARM target gets the OP_FENCE
  *            instructions that TSO implies: a fence after each load and before
@@ -221,6 +233,10 @@ private:
     void expandOperations(SemanticBlock& block);
     // Add the fences that the guest memory model needs on the target
     void enforceMemoryModel(SemanticBlock& block);
+    // Refuse a float operation which depends on the guest float environment
+    // after a write of its control register, on a target which takes the
+    // environment at the block entry
+    void refuseFloatControlWrites(SemanticBlock& block);
 
     // The processor the block was lifted from
     ArchitectureDescriptionPtr m_guest;

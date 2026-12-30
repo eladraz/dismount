@@ -15,6 +15,12 @@
  * refusal) is skipped and counted per refusal reason; the first rows of each
  * reason are printed. Any other refusal is a failure.
  *
+ * A ROUND_DYNAMIC entry runs in each of the four rounding modes (nearest even,
+ * toward +inf, toward -inf, toward zero): the backend enters the code with that
+ * mode, and the interpreter reads the same mode from the guest control register
+ * of the case. The static entries run once, each followed by a dynamic run in
+ * another mode, so a leaked rounding mode would be seen.
+ *
  * Float results are compared as the runner of the harness compares them: the
  * destination register bit for bit (loweringdiff::runPreparedCase). A failing
  * entry class is listed in kKnownFailures: it is counted and printed as "known
@@ -56,24 +62,71 @@ using floatcases::Part;
 namespace {
 
 // The cases each part must pass (the passed cases: the run ones, less the failed
-// and the known failures), per backend. The lift-back runs on every host and its
-// constants are the counts measured on the host. The native constants are the
-// lift-back counts (the same samples and lowering) and are not measured yet: the
-// native run needs an arm64 host, and its constants are set from the first run
+// and the known failures), per backend. A case of a ROUND_DYNAMIC entry counts once
+// per rounding mode it runs in (four modes). The lift-back runs on every host and
+// its constants are the counts measured on the host. The native constants are the
+// lift-back counts (the same samples, modes and lowering) and are not measured yet:
+// the native run needs an arm64 host, and its constants are set from the first run
 // there
-const uint kRequireNativeFloatCases = 82256;
-const uint kRequireNativeConvertCases = 97539;
-const uint kRequireNativeClassifyCases = 448;
-const uint kRequireNativeRoundCases = 2850;
-const uint kRequireNativeFusedCases = 561000;
-const uint kRequireLiftBackFloatCases = 82256;
-const uint kRequireLiftBackConvertCases = 97539;
-const uint kRequireLiftBackClassifyCases = 448;
-const uint kRequireLiftBackRoundCases = 2850;
-const uint kRequireLiftBackFusedCases = 561000;
+const uint kRequireNativeFloatCases = 332128;
+const uint kRequireNativeConvertCases = 179609;
+const uint kRequireNativeClassifyCases = 1792;
+const uint kRequireNativeRoundCases = 4275;
+const uint kRequireNativeFusedCases = 897600;
+const uint kRequireLiftBackFloatCases = 332128;
+const uint kRequireLiftBackConvertCases = 179609;
+const uint kRequireLiftBackClassifyCases = 1792;
+const uint kRequireLiftBackRoundCases = 4275;
+const uint kRequireLiftBackFusedCases = 897600;
 
 // The skipped entries listed per refusal reason
 const uint kListedSkipRows = 3;
+
+// The rounding modes a ROUND_DYNAMIC entry runs in: the guest's dynamic field holds
+// one of them. Index 0 is nearest even, the mode of the host's default
+const uint DYNAMIC_MODE_COUNT = 4;
+const SemanticOperation::RoundingMode kDynamicModes[DYNAMIC_MODE_COUNT] = {
+    SemanticOperation::ROUND_NEAREST_EVEN,
+    SemanticOperation::ROUND_TOWARD_POSITIVE,
+    SemanticOperation::ROUND_TOWARD_NEGATIVE,
+    SemanticOperation::ROUND_TOWARD_ZERO };
+const char* const kDynamicModeNames[DYNAMIC_MODE_COUNT] = {
+    "RNE", "toward +inf", "toward -inf", "toward zero" };
+
+// The values of the guest's rounding field for the modes above, from the
+// architecture manuals (not from the lowering): ARM FPCR.RMode (bits 23:22) is RN 0,
+// RP 1, RM 2, RZ 3; RISC-V fcsr.frm (bits 7:5) is RNE 0, RTZ 1, RDN 2, RUP 3. The
+// interpreter reads the same field of the guest's control register
+// (SemanticInterpreter::buildFloatEnvironment)
+const uint kArmRoundingField[DYNAMIC_MODE_COUNT] = { 0, 1, 2, 3 };
+const uint kRiscvRoundingField[DYNAMIC_MODE_COUNT] = { 0, 3, 2, 1 };
+const uint kArmRoundingOffset = 22;
+const uint kRiscvRoundingOffset = 5;
+
+// The input that sets the guest control register of a case to a dynamic mode: the
+// state and the interpreter both get it, so the field is equal in both
+loweringdiff::PreparedInput guestControlInput(bool isArm, uint modeIndex)
+{
+    loweringdiff::PreparedInput input;
+    if (isArm)
+    {
+        input.m_guest = armdis::ARM64_REG_FPCR;
+        input.m_value = (uint64)kArmRoundingField[modeIndex] << kArmRoundingOffset;
+    } else
+    {
+        input.m_guest = RISCV_REG_FCSR;
+        input.m_value = (uint64)kRiscvRoundingField[modeIndex] << kRiscvRoundingOffset;
+    }
+    return input;
+}
+
+// The cases of an entry: every sample, once per rounding mode of a dynamic entry
+uint entryCases(const FloatCase& entry)
+{
+    const uint modes = (entry.m_rounding == SemanticOperation::ROUND_DYNAMIC) ?
+                       DYNAMIC_MODE_COUNT : 1;
+    return entry.m_sampleCount * modes;
+}
 
 // The known failures: a failing entry class (its name and part, and the guest of
 // its entry) that is counted and printed, and does not fail the test. The list is
@@ -165,13 +218,28 @@ struct SkipReason {
     uint m_cases;
 };
 
+// One run of an entry in one rounding mode: the entry, and the index of its mode
+// (of kDynamicModes; a static entry runs with the nearest even index)
+struct SweepJob {
+    uint m_entry;
+    uint m_mode;
+};
+
 // One part of the table on one backend: the cases, the failures, the known
 // failures and the skips
 class FloatRun {
 public:
     FloatRun(const char* label, loweringdiff::LoweringBackend& backend) :
         m_label(label), m_backend(backend), m_run(0), m_failed(0), m_known(0),
-        m_skipped(0) {}
+        m_skipped(0)
+    {
+        for (uint m = 0; m < DYNAMIC_MODE_COUNT; m++)
+        {
+            m_modeRun[m] = 0;
+            m_modeFailed[m] = 0;
+            m_modeKnown[m] = 0;
+        }
+    }
 
     void runPart(const FloatCaseTable& table, Part part);
     void report();
@@ -182,6 +250,7 @@ public:
     uint getSkipped() const { return m_skipped; }
 
 private:
+    void runJob(const FloatCaseTable& table, const SweepJob& job, bool primary);
     void countSkip(const char* name, uint cases, const cString& reason);
     void reportFailure(const char* name, const char* message,
                        const loweringdiff::PreparedInput* inputs, uint count,
@@ -195,6 +264,10 @@ private:
     uint m_failed;
     uint m_known;
     uint m_skipped;
+    // The cases run, failed and known per rounding mode of the dynamic entries
+    uint m_modeRun[DYNAMIC_MODE_COUNT];
+    uint m_modeFailed[DYNAMIC_MODE_COUNT];
+    uint m_modeKnown[DYNAMIC_MODE_COUNT];
     cList<SkipReason> m_reasons;
 };
 
@@ -240,82 +313,174 @@ void FloatRun::reportFailure(const char* name, const char* message,
     fprintf(stderr, ")\n");
 }
 
+// Run one job: the entry lowered by the backend in the job's mode, and run on the
+// samples of the entry. 'primary' is the job that counts a refusal skip (the cases
+// of all the modes of the entry, so an entry is skipped once)
+void FloatRun::runJob(const FloatCaseTable& table, const SweepJob& job, bool primary)
+{
+    const FloatCase& entry = table.getCase(job.m_entry);
+    const bool isDynamic = (entry.m_rounding == SemanticOperation::ROUND_DYNAMIC);
+    const bool isArm = (entry.m_kind == KIND_ARM64_UCVTF);
+    const uint mode = isDynamic ? job.m_mode : 0;
+    char name[96];
+    if (isDynamic)
+        snprintf(name, sizeof(name), "%s (%s)", entry.m_name, kDynamicModeNames[mode]);
+    else
+        snprintf(name, sizeof(name), "%s", entry.m_name);
+    const ArchitectureDescriptionPtr guest = FloatCaseTable::guestOf(entry);
+    m_backend.setGuest(isArm ? OpcodeSubsystems::DISASSEMBLER_ARM_64_LE :
+                               OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+    m_backend.setDynamicRounding(kDynamicModes[mode]);
+    const A64FloatRegisterMap registerMap(isArm);
+    SemanticBlock block(isArm ? OpcodeSubsystems::DISASSEMBLER_ARM_64_LE :
+                                OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+    FloatCaseTable::buildBlock(entry, block);
+    // The fall through of the blocks (the A64 entry keeps its lifted one)
+    if (!isArm)
+        block.setFallThroughAddress(ProcessorAddress(
+                    ProcessorAddress::PROCESSOR_64, 0x80001000ULL + 4));
+
+    SemanticLoweredBlock lowered;
+    cString refusal;
+    if (!loweringdiff::lowerPrepared(m_backend, guest, block, registerMap, lowered,
+                                     refusal))
+    {
+        if (isRefusalSkip(refusal))
+        {
+            if (primary)
+                countSkip(entry.m_name, entryCases(entry), refusal);
+            return;
+        }
+        cSArray<char> text = refusal.getASCIIstring();
+        loweringdiff::PreparedInput none[1];
+        reportFailure(name, text.getBuffer(), none, 0, NULL);
+        m_run += entry.m_sampleCount;
+        m_failed += entry.m_sampleCount;
+        if (isDynamic)
+        {
+            m_modeRun[mode] += entry.m_sampleCount;
+            m_modeFailed[mode] += entry.m_sampleCount;
+        }
+        return;
+    }
+
+    const char* known = NULL;
+    const bool isKnown = isKnownFailure(entry, &known);
+    for (uint s = 0; s < entry.m_sampleCount; s++)
+    {
+        const FloatSample& sample = table.getSample(entry, s);
+        loweringdiff::PreparedInput inputs[4];
+        uint count = FloatCaseTable::getInputs(entry, sample, inputs);
+        // The guest control register holds the mode of the case (both sides read it)
+        if (isDynamic)
+            inputs[count++] = guestControlInput(isArm, mode);
+        bool sampleFailed = false;
+        cString failure;
+        loweringdiff::PreparedStatus status = loweringdiff::PREPARED_PASSED;
+        // Every result of the entry is compared (a compare has two)
+        for (uint o = 0; (o < entry.m_outputCount) && !sampleFailed; o++)
+        {
+            const FloatOutput& output = entry.m_outputs[o];
+            status = loweringdiff::runPreparedCase(m_backend, lowered, registerMap,
+                    block, guest, inputs, count, output.m_guest, output.m_bits, failure);
+            if (status == loweringdiff::PREPARED_NOT_RUN)
+                break;
+            if (status == loweringdiff::PREPARED_FAILED)
+            {
+                cSArray<char> text = failure.getASCIIstring();
+                reportFailure(name, text.getBuffer(), inputs, count,
+                              isKnown ? known : NULL);
+                sampleFailed = true;
+            }
+        }
+        if (status == loweringdiff::PREPARED_NOT_RUN)
+        {
+            countSkip(entry.m_name, entry.m_sampleCount - s, failure);
+            break;
+        }
+        m_run++;
+        if (isDynamic)
+            m_modeRun[mode]++;
+        if (sampleFailed && isKnown)
+        {
+            m_known++;
+            if (isDynamic)
+                m_modeKnown[mode]++;
+        } else if (sampleFailed)
+        {
+            m_failed++;
+            if (isDynamic)
+                m_modeFailed[mode]++;
+        }
+    }
+}
+
+// The sweep of a part. Every ROUND_DYNAMIC entry runs in each of the four modes;
+// every static entry runs once, and each static run is followed by a dynamic run in
+// a mode other than nearest even (when one is left). A static bracket that leaked
+// its rounding mode would then reach a dynamic run in another mode, and the host's
+// FPCR must be restored after every run (runJob's backend checks it on the host)
 void FloatRun::runPart(const FloatCaseTable& table, Part part)
 {
     m_backend.setModuleRelative(false);
+    cList<SweepJob> statics;
+    cList<SweepJob> dynamicOther;
+    cList<SweepJob> dynamicNearest;
     for (uint e = 0; e < table.getCount(); e++)
     {
         const FloatCase& entry = table.getCase(e);
         if (entry.m_part != part)
             continue;
-        const bool isArm = (entry.m_kind == KIND_ARM64_UCVTF);
-        const ArchitectureDescriptionPtr guest = FloatCaseTable::guestOf(entry);
-        m_backend.setGuest(isArm ? OpcodeSubsystems::DISASSEMBLER_ARM_64_LE :
-                                   OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-        const A64FloatRegisterMap registerMap(isArm);
-        SemanticBlock block(isArm ? OpcodeSubsystems::DISASSEMBLER_ARM_64_LE :
-                                    OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-        FloatCaseTable::buildBlock(entry, block);
-        // The fall through of the blocks (the A64 entry keeps its lifted one)
-        if (!isArm)
-            block.setFallThroughAddress(ProcessorAddress(
-                        ProcessorAddress::PROCESSOR_64, 0x80001000ULL + 4));
-
-        SemanticLoweredBlock lowered;
-        cString refusal;
-        if (!loweringdiff::lowerPrepared(m_backend, guest, block, registerMap, lowered,
-                                         refusal))
+        SweepJob job;
+        job.m_entry = e;
+        if (entry.m_rounding != SemanticOperation::ROUND_DYNAMIC)
         {
-            if (isRefusalSkip(refusal))
-            {
-                countSkip(entry.m_name, entry.m_sampleCount, refusal);
-                continue;
-            }
-            cSArray<char> text = refusal.getASCIIstring();
-            loweringdiff::PreparedInput none[1];
-            reportFailure(entry.m_name, text.getBuffer(), none, 0, NULL);
-            m_run += entry.m_sampleCount;
-            m_failed += entry.m_sampleCount;
+            job.m_mode = 0;
+            statics.append(job);
             continue;
         }
-
-        const char* known = NULL;
-        const bool isKnown = isKnownFailure(entry, &known);
-        for (uint s = 0; s < entry.m_sampleCount; s++)
+        for (uint m = 0; m < DYNAMIC_MODE_COUNT; m++)
         {
-            const FloatSample& sample = table.getSample(entry, s);
-            loweringdiff::PreparedInput inputs[3];
-            const uint count = FloatCaseTable::getInputs(entry, sample, inputs);
-            bool sampleFailed = false;
-            cString failure;
-            loweringdiff::PreparedStatus status = loweringdiff::PREPARED_PASSED;
-            // Every result of the entry is compared (a compare has two)
-            for (uint o = 0; (o < entry.m_outputCount) && !sampleFailed; o++)
-            {
-                const FloatOutput& output = entry.m_outputs[o];
-                status = loweringdiff::runPreparedCase(m_backend, lowered, registerMap,
-                        block, guest, inputs, count, output.m_guest, output.m_bits, failure);
-                if (status == loweringdiff::PREPARED_NOT_RUN)
-                    break;
-                if (status == loweringdiff::PREPARED_FAILED)
-                {
-                    cSArray<char> text = failure.getASCIIstring();
-                    reportFailure(entry.m_name, text.getBuffer(), inputs, count,
-                                  isKnown ? known : NULL);
-                    sampleFailed = true;
-                }
-            }
-            if (status == loweringdiff::PREPARED_NOT_RUN)
-            {
-                countSkip(entry.m_name, entry.m_sampleCount - s, failure);
-                break;
-            }
-            m_run++;
-            if (sampleFailed && isKnown)
-                m_known++;
-            else if (sampleFailed)
-                m_failed++;
+            job.m_mode = m;
+            if (m == 0)
+                dynamicNearest.append(job);
+            else
+                dynamicOther.append(job);
         }
+    }
+
+    // The order: each static job, then the next dynamic job in another mode; the
+    // rest of the dynamic jobs follow
+    cList<SweepJob> order;
+    cList<SweepJob>::iterator other = dynamicOther.begin();
+    cList<SweepJob>::iterator nearest = dynamicNearest.begin();
+    for (cList<SweepJob>::iterator s = statics.begin(); s != statics.end(); s++)
+    {
+        order.append(*s);
+        if (other != dynamicOther.end())
+        {
+            order.append(*other);
+            other++;
+        } else if (nearest != dynamicNearest.end())
+        {
+            order.append(*nearest);
+            nearest++;
+        }
+    }
+    for (; other != dynamicOther.end(); other++)
+        order.append(*other);
+    for (; nearest != dynamicNearest.end(); nearest++)
+        order.append(*nearest);
+
+    // The primary job of an entry counts its refusal skip: the nearest even job of a
+    // dynamic entry, or the job of a static entry
+    for (cList<SweepJob>::iterator j = order.begin(); j != order.end(); j++)
+    {
+        const SweepJob& job = *j;
+        const FloatCase& entry = table.getCase(job.m_entry);
+        const bool primary = (entry.m_rounding != SemanticOperation::ROUND_DYNAMIC) ||
+                             (job.m_mode == 0);
+        runJob(table, job, primary);
     }
 }
 
@@ -323,6 +488,14 @@ void FloatRun::report()
 {
     cout << m_label << ": " << m_run << " run, " << m_failed << " failed, "
          << m_known << " known failure, " << m_skipped << " skipped" << endl;
+    for (uint m = 0; m < DYNAMIC_MODE_COUNT; m++)
+    {
+        if (m_modeRun[m] == 0 && m_modeFailed[m] == 0)
+            continue;
+        cout << m_label << " dynamic " << kDynamicModeNames[m] << ": " << m_modeRun[m]
+             << " run, " << m_modeFailed[m] << " failed, " << m_modeKnown[m]
+             << " known failure" << endl;
+    }
     for (cList<SkipReason>::iterator r = m_reasons.begin(); r != m_reasons.end(); r++)
     {
         cSArray<char> text = (*r).m_reason.getASCIIstring();
@@ -348,12 +521,13 @@ void runOn(const FloatCaseTable& table, Part part, loweringdiff::LoweringBackend
     FloatRun run(label, backend);
     run.runPart(table, part);
     run.report();
-    // Every case of the part is either run or skipped with its reason
+    // Every case of the part (each dynamic entry in every mode) is either run or
+    // skipped with its reason
     uint total = 0;
     for (uint e = 0; e < table.getCount(); e++)
     {
         if (table.getCase(e).m_part == part)
-            total += table.getCase(e).m_sampleCount;
+            total += entryCases(table.getCase(e));
     }
     TESTS_ASSERT(run.getRun() + run.getSkipped() == total);
     TESTS_ASSERT(run.getFailed() == 0);

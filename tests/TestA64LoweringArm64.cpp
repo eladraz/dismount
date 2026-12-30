@@ -12,11 +12,16 @@
  * A row the A64 lowering refuses is skipped with the refusal text, and the report
  * counts the skips by reason. The native run must pass kRequireNativeRows rows on
  * an arm64 host, and the lift-back run must pass as many on every host.
+ * The default runs take the features of the host. The LL/SC and LSE runs
+ * (lift-back on every host, native on an arm64 host with FEAT_LSE) lower the
+ * atomic rows (cas, ldadd, swp, ...) in each form, and must pass as many rows.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
 #include "xStl/types.h"
+#include "xStl/os/processorFeatures.h"
 #include "xStl/../../tests/tests.h"
+#include "dismount/proc/arm/ArmFeatures.h"
 #include "LoweringDifferential.h"
 #include "LoweringRowsArm64.h"
 
@@ -25,7 +30,7 @@ namespace {
 // The rows the native run must pass on an arm64 host, and the rows the lift-back run
 // must pass on every host. Each lowering group that covers more rows raises the
 // constant to the new passed count, so a drop of the count fails the test
-const uint kRequireNativeRows = 2752;
+const uint kRequireNativeRows = 2780;
 
 // The ARM64 rows for the A64 target: the state is x28 and the memory base x27
 // (the lowering contract). A row the lowering refuses is a skip with its reason
@@ -86,6 +91,22 @@ public:
         runOn(native, "arm64 a64 native", kRequireNativeRows);
         loweringdiff::A64LiftBackBackend liftBack;
         runOn(liftBack, "arm64 a64 lift-back", kRequireNativeRows);
+
+        ArmFeatureSet none;
+        ArmFeatureSet lse;
+        lse.add(ArmFeatures::FEAT_LSE);
+        liftBack.setFeatures(none);
+        runOn(liftBack, "arm64 a64 lift-back (LL/SC)", kRequireNativeRows);
+        liftBack.setFeatures(lse);
+        runOn(liftBack, "arm64 a64 lift-back (LSE)", kRequireNativeRows);
+
+        native.setFeatures(none);
+        runOn(native, "arm64 a64 native (LL/SC)", kRequireNativeRows);
+        if (cProcessorFeatures::isSupported(cProcessorFeatures::ARM64_ATOMICS))
+        {
+            native.setFeatures(lse);
+            runOn(native, "arm64 a64 native (LSE)", kRequireNativeRows);
+        }
     }
 
     // Return the name of the module

@@ -364,6 +364,16 @@ public:
                                      FloatEnvironment& environment) const = 0;
 
     /*
+     * Return true if the target takes its floating point environment (the
+     * rounding mode, flush to zero, the default NaN) from the entry state of
+     * each block: the target does not follow a write of the guest control
+     * register inside the block. The SemanticLegalizer refuses a block where
+     * an operation that depends on the environment follows such a write.
+     * The default is false (the target follows the control register)
+     */
+    virtual bool takesFloatEnvironmentAtEntry() const { return false; }
+
+    /*
      * Return true if the processor can do 'operation' on 'type' with a short
      * sequence of its own instructions. Used by the SemanticLegalizer to
      * decide which operations to split or expand.

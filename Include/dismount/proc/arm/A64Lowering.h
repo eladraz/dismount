@@ -91,6 +91,32 @@
  *    write is made. FPSR is not maintained: the cumulative exception flags
  *    are not set by the code (the same as the AMD64 lowering).
  *
+ *    The guest float control register (ARM FPCR, RISC-V fcsr, IA-32 MXCSR) is
+ *    not propagated into FPCR inside a block: the target takes its float
+ *    environment from the entry state of the block
+ *    (ArchitectureDescription::takesFloatEnvironmentAtEntry() is true for
+ *    A64). The translator obeys three rules:
+ *
+ *    (i) It ends a block after any write of the guest float control register.
+ *        The legalizer backs this up: a float operation which depends on the
+ *        environment (ROUND_DYNAMIC, or a guest control field: flush to zero,
+ *        DAZ, DN, AH, FZ16, precision, exception masks) that follows such a
+ *        write in the same block is refused, with the text "the float control
+ *        register is written inside the block" (SemanticLegalizer::legalize).
+ *        A write followed only by other operations, or a write at the end of
+ *        the block, is accepted.
+ *    (ii) It builds the entry FPCR from the guest register at every block
+ *        entry, or caches one translation per control value, and passes the
+ *        dynamic rounding mode of the register to getEntryFpcr(guest,
+ *        dynamicMode).
+ *    (iii) Only the fields of getEntryFpcr() are taken from the guest: RMode
+ *        from the dynamic rounding mode, DN for RISC-V only, FZ = 0 and AH = 0.
+ *        The guest's flush to zero (ARM FZ, MXCSR FTZ), denormals are zero
+ *        (MXCSR DAZ), FZ16, AH and the ARM DN bit are not propagated: a block
+ *        whose entry state sets one of them runs in the interpreter. A RISC-V
+ *        dynamic mode of RMM (frm = 4, no RMode field) runs in the interpreter
+ *        too: getEntryFpcr() throws for it.
+ *
  *  Control flow
  *    The code of a block is a sequence of instructions which falls through
  *    to its end or leaves with a jump. A jump to a guest address is
@@ -163,7 +189,8 @@
  *        ret
  *
  *    The entry FPCR is the one of getEntryFpcr(). The stub writes the entry
- *    FPCR once: the blocks never change the dynamic rounding mode.
+ *    FPCR once: the blocks change FPCR only for a static rounding mode (see
+ *    Floating point environment), never the dynamic one.
  *    Apple notes: x18 is never used, the caller extends no argument (the
  *    generated code makes no call to a host function), so the differences of
  *    the variadic calls do not arise.
@@ -212,9 +239,12 @@
  *  Features
  *    setFeatures() chooses the instructions of the atomics and of the
  *    acquire loads: FEAT_LSE (the atomic memory operations), FEAT_LRCPC (ldapr),
- *    FEAT_FP16 (half precision). The default is no optional feature: the
- *    baseline ARMv8.0 forms (load-exclusive and store-exclusive loops, ldar and
- *    stlr).
+ *    FEAT_FP16 (half precision). The default depends on the host: FEAT_LSE when
+ *    the processor this process runs on implements it (cProcessorFeatures
+ *    ARM64_ATOMICS), else none, and then the baseline ARMv8.0 forms
+ *    (load-exclusive and store-exclusive loops, ldar and stlr). Code lowered
+ *    for another host, or words that must not depend on the host, set the
+ *    features explicitly.
  *
  *  Errors
  *    Any IR operation, width, operand or register map the lowering can't do
@@ -259,8 +289,8 @@ public:
 
     /*
      * The optional features of the target (see the file comment). The default
-     * is ArmFeatureSet(): the base features, with none of FEAT_LSE, FEAT_LRCPC
-     * or FEAT_FP16
+     * is ArmFeatureSet() plus FEAT_LSE when the host implements the atomics
+     * (see the file comment); none of FEAT_LRCPC or FEAT_FP16
      */
     void setFeatures(const ArmFeatureSet& features);
     const ArmFeatureSet& getFeatures() const;
@@ -299,6 +329,9 @@ public:
      * toward zero. RMode is 0 for nearest even (00), 1 for +infinity (01), 2
      * for -infinity (10) and 3 for zero (11). DN is set for the RISC-V guests
      * (DISASSEMBLER_RISCV_32 and DISASSEMBLER_RISCV_64) only, FZ and AH are 0.
+     * The guest's own FZ, FZ16, AH, DAZ and DN bits are not read: the
+     * translator runs such a block in the interpreter (see Floating point
+     * environment).
      *
      * guest       - DISASSEMBLER_ARM_64_LE, DISASSEMBLER_INTEL_32,
      *               DISASSEMBLER_AMD_64, DISASSEMBLER_RISCV_32 or
@@ -307,7 +340,8 @@ public:
      *               ROUND_TOWARD_POSITIVE or ROUND_TOWARD_NEGATIVE
      *
      * Throw exception for a guest not in the list above, and for a mode which has
-     * no RMode field (ROUND_NEAREST_AWAY, ROUND_TO_ODD, ROUND_DYNAMIC)
+     * no RMode field (ROUND_NEAREST_AWAY, ROUND_TO_ODD, ROUND_DYNAMIC): the
+     * translator checks the mode first and interprets the block then.
      */
     static uint32 getEntryFpcr(OpcodeSubsystems::DisassemblerType guest,
                                SemanticOperation::RoundingMode dynamicMode);

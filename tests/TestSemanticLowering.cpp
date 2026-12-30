@@ -392,6 +392,7 @@ public:
         testLoweringFactory();
         testRv64iLowering();
         testLoweredBytes();
+        testSequentialLoadBytes();
         testNotLowered();
         testHelperExit();
         testDifferentialRows();
@@ -689,6 +690,44 @@ private:
             TESTS_ASSERT_EQUAL(getDependenciesCount(binary), 1);
             TESTS_ASSERT(getDependencyName(binary, 0) == cString("B_80002000"));
         }
+    }
+
+    // Lower one 64 bit load into x5 with the memory order, legalized for the AMD64
+    // target (the RV64 guest of the rows)
+    FirstPassBinaryPtr lowerLoad(SemanticOperation::MemoryOrder order)
+    {
+        const SemanticType type = SemanticType::integer(64);
+        const SemanticOperand x5 = SemanticOperand::registerOperand(RISCV_REG_X0 + 5, type);
+        SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        block.beginGuestInstruction(ProcessorAddress(
+                ProcessorAddress::PROCESSOR_64, ROW_ADDRESS), 4);
+        SemanticInstruction load(SemanticOperation::OP_LOAD, type, x5,
+                                 SemanticOperand::immediate(0x1000, type));
+        load.setMemoryOrder(order);
+        block.append(load);
+        block.setFallThroughAddress(ProcessorAddress(
+                ProcessorAddress::PROCESSOR_64, ROW_ADDRESS + 4));
+        SemanticLegalizer legalizer(getGuest(), getTarget());
+        legalizer.legalize(block);
+        return lowerBlock(block);
+    }
+
+    // 2b': a sequential load (the IR of RISC-V lr.d.aqrl) is preceded by mfence, and
+    // the bytes after it are the bytes of the plain load of the same block
+    void testSequentialLoadBytes()
+    {
+        const FirstPassBinaryPtr plain = lowerLoad(SemanticOperation::ORDER_RELAXED);
+        const FirstPassBinaryPtr sequential = lowerLoad(SemanticOperation::ORDER_SEQUENTIAL);
+        const cBuffer& plainCode = plain->getCurrentBlockData();
+        const cBuffer& code = sequential->getCurrentBlockData();
+        // mfence is 0F AE F0
+        static const uint8 mfence[] = { 0x0F, 0xAE, 0xF0 };
+        TESTS_ASSERT(plainCode.getSize() > 0);
+        TESTS_ASSERT(code.getSize() == plainCode.getSize() + sizeof(mfence));
+        for (uint i = 0; i < sizeof(mfence); i++)
+            TESTS_ASSERT(code[i] == mfence[i]);
+        for (uint i = 0; i < plainCode.getSize(); i++)
+            TESTS_ASSERT(code[sizeof(mfence) + i] == plainCode[i]);
     }
 
     // Compare the bytes of a lowered block

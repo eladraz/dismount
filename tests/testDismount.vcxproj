@@ -194,6 +194,7 @@
     <ClCompile Include="TestSemanticLegalizerIA32Flags.cpp" />
     <ClCompile Include="TestSemanticLegalizerWiden.cpp" />
     <ClCompile Include="TestSemanticLegalizerTso.cpp" />
+    <ClCompile Include="TestA64LoweringFloatEnv.cpp" />
     <ClCompile Include="TestSemanticLoweringFloat.cpp" />
     <ClCompile Include="TestSemanticLoweringX87.cpp" />
     <ClCompile Include="TestSemanticLoweringWide.cpp" />
@@ -212,6 +213,8 @@
     <ClCompile Include="TestA64LoweringCore.cpp" />
     <ClCompile Include="TestA64LoweringMemory.cpp" />
     <ClCompile Include="TestA64LoweringAtomic.cpp" />
+    <ClCompile Include="TestA64LoweringLitmus.cpp" />
+    <ClCompile Include="TestA64LoweringAtomicsRiscv.cpp" />
     <ClCompile Include="TestA64LoweringAlu.cpp" />
     <ClCompile Include="TestA64LoweringConvert.cpp" />
     <ClCompile Include="TestA64LoweringFloat.cpp" />

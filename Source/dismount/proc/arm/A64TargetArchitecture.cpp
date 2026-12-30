@@ -101,6 +101,11 @@ bool A64TargetArchitecture::getFloatEnvironment(
     return m_arm64.getFloatEnvironment(attributes, environment);
 }
 
+bool A64TargetArchitecture::takesFloatEnvironmentAtEntry() const
+{
+    return true;
+}
+
 bool A64TargetArchitecture::isSupported(SemanticOperation::Operation operation,
                                         const SemanticType& type) const
 {

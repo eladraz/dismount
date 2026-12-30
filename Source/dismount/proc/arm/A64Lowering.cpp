@@ -31,6 +31,7 @@
 #include "xStl/data/list.h"
 #include "xStl/data/sarray.h"
 #include "xStl/exceptions.h"
+#include "xStl/os/processorFeatures.h"
 #include "dismount/assembler/FirstPassBinary.h"
 #include "dismount/semantics/SemanticLoweredBlock.h"
 #include "dismount/proc/arm/A64Lowering.h"
@@ -601,8 +602,20 @@ bool BlockLowering::lowerCore(const SemanticInstruction& instruction)
     }
 }
 
+// The default features: FEAT_LSE when the host processor implements it (the
+// atomics of the lowered code then run on the host the code is for), else none.
+// Code lowered for another host sets its features explicitly
+static ArmFeatureSet hostFeatures()
+{
+    ArmFeatureSet features;
+    if (cProcessorFeatures::isSupported(cProcessorFeatures::ARM64_ATOMICS))
+        features.add(ArmFeatures::FEAT_LSE);
+    return features;
+}
+
 A64Lowering::A64Lowering() :
     m_target(new A64TargetArchitecture()),
+    m_features(hostFeatures()),
     m_moduleBaseSymbol("dismount_module_base"),
     m_isModuleRelative(false)
 {

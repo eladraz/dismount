@@ -352,7 +352,8 @@ public:
             SemanticType::vector(floatOf(SemanticType::FLOAT_DOUBLE), 2)
         };
         const uint TYPES = sizeof(types) / sizeof(types[0]);
-        // The scalar single and double types are lowered; the others are refused
+        // The scalar single and double types are lowered; the half precision type only
+        // by the select (the bits); the others are refused
         const bool expectedTypes[TYPES] = { 0, 0, 0, 1, 1, 0, 0, 0 };
         const SemanticOperation::Operation operations[] = {
             SemanticOperation::OP_FLOAT_ADD, SemanticOperation::OP_FLOAT_SUBTRACT,
@@ -374,7 +375,9 @@ public:
                 listed = listed || (operations[o] == operation);
             for (uint t = 0; t < TYPES; t++)
             {
-                const bool expected = listed && expectedTypes[t];
+                const bool halfSelect = (t == 2) &&
+                    (operation == SemanticOperation::OP_SELECT);
+                const bool expected = (listed && expectedTypes[t]) || halfSelect;
                 TESTS_ASSERT(a64lowering::isSupportedFloat(operation, types[t]) == expected);
                 supported += expected ? 1 : 0;
                 // The target: the listed operations on the float types (the other groups
@@ -383,7 +386,8 @@ public:
                     TESTS_ASSERT(target->isSupported(operation, types[t]) == expected);
             }
         }
-        TESTS_ASSERT(supported == OPERATIONS * 2);
+        // The 2 float types of the listed operations, and the half precision select
+        TESTS_ASSERT(supported == OPERATIONS * 2 + 1);
     }
 
     // ADD, SUBTRACT, MULTIPLY, DIVIDE on registers, and a constant second source
@@ -668,6 +672,30 @@ public:
             const char* const texts[] = { "ldr s0, [x28, #0x300]", "str s0, [x28, #0x310]" };
             checkBlock(block, texts);
         }
+        {   // a 16 bit select by a slot condition: the 16 bits, csel and strh
+            SemanticBlock block = newBlock();
+            const SemanticType type = floatOf(SemanticType::FLOAT_HALF);
+            const SemanticOperand t0 = block.newTemporary(SemanticType::integer(1));
+            const SemanticOperand t1 = block.newTemporary(type);
+            const SemanticOperand t2 = block.newTemporary(type);
+            const SemanticOperand t3 = block.newTemporary(type);
+            block.append(SemanticInstruction(SemanticOperation::OP_SELECT, type, t3, t0, t1, t2));
+            const char* const texts[] = { "ldrb w9, [x28, #0x300]", "ldrh w10, [x28, #0x310]",
+                                          "ldrh w11, [x28, #0x320]", "cmp w9, #0",
+                                          "csel w9, w10, w11, ne", "strh w9, [x28, #0x330]" };
+            checkBlock(block, texts);
+        }
+        {   // a 16 bit select by a constant false: the second source, no compare
+            SemanticBlock block = newBlock();
+            const SemanticType type = floatOf(SemanticType::FLOAT_HALF);
+            const SemanticOperand t0 = block.newTemporary(type);
+            const SemanticOperand t1 = block.newTemporary(type);
+            block.append(SemanticInstruction(SemanticOperation::OP_SELECT, type, t1,
+                                             SemanticOperand::immediate(0, SemanticType::integer(1)),
+                                             t0, SemanticOperand::immediate(0x3C00, type)));
+            const char* const texts[] = { "movz w9, #0x3c00", "strh w9, [x28, #0x310]" };
+            checkBlock(block, texts);
+        }
     }
 
     // The refusals: the types which are not scalar single or double, the rounding modes
@@ -696,6 +724,21 @@ public:
             bool thrown = false;
             lowerFailure(block, thrown);
             TESTS_ASSERT(thrown);
+        }
+        {   // a select of half precision values takes half precision values only
+            SemanticBlock block = newBlock();
+            const SemanticType half = floatOf(SemanticType::FLOAT_HALF);
+            const SemanticType single = floatOf(SemanticType::FLOAT_SINGLE);
+            const SemanticOperand t0 = block.newTemporary(SemanticType::integer(1));
+            const SemanticOperand t1 = block.newTemporary(half);
+            const SemanticOperand t2 = block.newTemporary(single);
+            const SemanticOperand t3 = block.newTemporary(half);
+            block.append(SemanticInstruction(SemanticOperation::OP_SELECT, half, t3, t0, t1, t2));
+            bool thrown = false;
+            const cString message = lowerFailure(block, thrown);
+            TESTS_ASSERT(thrown);
+            TESTS_ASSERT(message.find(cString("is not a half precision float")) <
+                         message.length());
         }
         {   // nearest away and round to odd have no FPCR field
             const SemanticOperation::RoundingMode modes[] = {

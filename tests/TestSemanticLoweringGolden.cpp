@@ -30,9 +30,16 @@
  *                  high products, minimum and maximum, saturation, carry and borrow
  *   x87            the x87 corpus lines (semantics/corpus/x87_edge.asm and
  *                  ia32/corpus/x87.asm), assembled with dismount's IA-32 assembler
+ *   float          every entry of the floating point table (LoweringCasesFloat.h):
+ *                  the five parts (float, convert, classify, round, fused) in
+ *                  the order of the table, legalized for AMD64 with the guest of
+ *                  the entry (RISC-V RV64, or A64 for the ucvtf entry)
+ *   wide           every entry of the wide table (LoweringCasesWide.h), lowered
+ *                  as the AMD64 test lowers it (no legalization: the blocks are
+ *                  RV64 blocks of 128 bit values)
  *
- * Not covered: the float and the wide synthetic tables. Their case builders
- * are too large to copy into this test.
+ * The float and the wide suites use the shared case builders of the tables, so
+ * the golden record and the lowering tests run the same blocks.
  */
 #include <stdio.h>
 #include <string.h>
@@ -86,6 +93,10 @@
 #include "arm/Arm64TestRows.inc"
 #include "arm/Arm64SimdTestRows.inc"
 #include "riscv/RiscvSemanticRows64.inc"
+
+// The backend free case tables (their builders, no copy)
+#include "LoweringCasesFloat.h"
+#include "LoweringCasesWide.h"
 
 using namespace riscvdis;
 
@@ -248,16 +259,21 @@ ArchitectureDescriptionPtr getAmd64Guest()
                                     OpcodeSubsystems::DISASSEMBLER_AMD_64);
 }
 
-// Legalize the block for the AMD64 target, lower it with the register map and
-// fold the result. A refusal of either step is folded as its text
+// Legalize the block for the AMD64 target (unless 'legalize' is false), lower it
+// with the register map and fold the result. A refusal of either step is folded
+// as its text
 void foldLowering(GoldenSuite& suite, SemanticBlock& block,
                   const ArchitectureDescriptionPtr& guest,
-                  const SemanticRegisterMap& registerMap, bool moduleRelative)
+                  const SemanticRegisterMap& registerMap, bool moduleRelative,
+                  bool legalize = true)
 {
     try
     {
-        SemanticLegalizer legalizer(guest, getTarget());
-        legalizer.legalize(block);
+        if (legalize)
+        {
+            SemanticLegalizer legalizer(guest, getTarget());
+            legalizer.legalize(block);
+        }
         AMD64Lowering lowering;
         lowering.setModuleRelative(moduleRelative);
         AMD64Lowering::LoweredBlock lowered;
@@ -310,6 +326,76 @@ public:
     virtual bool getTargetRegister(uint, uint&) const { return false; }
     virtual uint getStateOffset(uint guestRegister) const
     {
+        return 0x1000 + guestRegister * 8;
+    }
+    virtual uint getStateRegister() const { return ia32dis::AMD64_REG_R15; }
+    virtual uint getTemporaryOffset(uint temporary) const { return 0x200 + temporary * 16; }
+    virtual uint getMemoryBaseRegister() const { return ia32dis::AMD64_REG_R14; }
+    virtual uint getProgramCounterOffset() const { return 0x100; }
+    virtual uint getExitReasonOffset() const { return 0x110; }
+};
+
+// The state layout of the float blocks (the layout of the float tests): x0-x31
+// at 0, the program counter at 0x100, the exit reason at 0x110, f0-f31 at 0x2000
+// (8 bytes each), the temporaries (16 bytes each) at 0x400, the other registers
+// at 0x3000 + 8 * id
+class FloatStateMap : public SemanticRegisterMap {
+public:
+    virtual bool getTargetRegister(uint, uint&) const { return false; }
+    virtual uint getStateOffset(uint guestRegister) const
+    {
+        if ((guestRegister >= RISCV_REG_X0) && (guestRegister <= RISCV_REG_X31))
+            return (guestRegister - RISCV_REG_X0) * 8;
+        if ((guestRegister >= RISCV_REG_F0) && (guestRegister <= RISCV_REG_F31))
+            return 0x2000 + (guestRegister - RISCV_REG_F0) * 8;
+        return 0x3000 + guestRegister * 8;
+    }
+    virtual uint getStateRegister() const { return ia32dis::AMD64_REG_R15; }
+    virtual uint getTemporaryOffset(uint temporary) const { return 0x400 + temporary * 16; }
+    virtual uint getMemoryBaseRegister() const { return ia32dis::AMD64_REG_R14; }
+    virtual uint getProgramCounterOffset() const { return 0x100; }
+    virtual uint getExitReasonOffset() const { return 0x110; }
+};
+
+// The state layout of the A64 ucvtf block (the layout of the float tests): x0-x30
+// at 8 bytes, z0-z31 (d0-d31 are their low halves) at 0x2000 (16 bytes each),
+// the temporaries at 0x400 (16 bytes each), the other registers at 0x3000 + 8 * id
+class Arm64FloatStateMap : public SemanticRegisterMap {
+public:
+    virtual bool getTargetRegister(uint, uint&) const { return false; }
+    virtual uint getStateOffset(uint guestRegister) const
+    {
+        if ((guestRegister >= armdis::ARM64_REG_X0) &&
+            (guestRegister <= armdis::ARM64_REG_X30))
+            return (guestRegister - armdis::ARM64_REG_X0) * 8;
+        if ((guestRegister >= armdis::ARM64_REG_Z0) &&
+            (guestRegister <= armdis::ARM64_REG_Z31))
+            return 0x2000 + (guestRegister - armdis::ARM64_REG_Z0) * 16;
+        if ((guestRegister >= armdis::ARM64_REG_D0) &&
+            (guestRegister <= armdis::ARM64_REG_D31))
+            return 0x2000 + (guestRegister - armdis::ARM64_REG_D0) * 16;
+        return 0x3000 + guestRegister * 8;
+    }
+    virtual uint getStateRegister() const { return ia32dis::AMD64_REG_R15; }
+    virtual uint getTemporaryOffset(uint temporary) const { return 0x400 + temporary * 16; }
+    virtual uint getMemoryBaseRegister() const { return ia32dis::AMD64_REG_R14; }
+    virtual uint getProgramCounterOffset() const { return 0x100; }
+    virtual uint getExitReasonOffset() const { return 0x110; }
+};
+
+// The state layout of the wide blocks (the layout of the wide tests): x0-x31 at 0
+// (8 bytes each), the program counter at 0x100, the exit reason at 0x110, the
+// temporaries from 0x200 (16 bytes each), the other registers at 0x1000 + 8 * id,
+// v0-v31 at 0x1800 (16 bytes each)
+class WideStateMap : public SemanticRegisterMap {
+public:
+    virtual bool getTargetRegister(uint, uint&) const { return false; }
+    virtual uint getStateOffset(uint guestRegister) const
+    {
+        if ((guestRegister >= RISCV_REG_X0) && (guestRegister <= RISCV_REG_X31))
+            return (guestRegister - RISCV_REG_X0) * 8;
+        if ((guestRegister >= RISCV_REG_V0) && (guestRegister <= RISCV_REG_V31))
+            return 0x1800 + (guestRegister - RISCV_REG_V0) * 16;
         return 0x1000 + guestRegister * 8;
     }
     virtual uint getStateRegister() const { return ia32dis::AMD64_REG_R15; }
@@ -1484,6 +1570,62 @@ GoldenSuite foldX87()
 }
 
 // ----------------------------------------------------------------------
+// The floating point and wide tables
+// ----------------------------------------------------------------------
+
+// Every entry of the floating point table, in table order (the five parts are
+// contiguous). Each entry is one block, built with the shared builder, given its
+// fall through as the tests do (the ucvtf entry keeps the fall through of its
+// lifted word), legalized for AMD64 with the guest of the entry and lowered
+GoldenSuite foldFloat()
+{
+    GoldenSuite suite("float");
+    const floatcases::FloatCaseTable table;
+    for (uint e = 0; e < table.getCount(); e++)
+    {
+        const floatcases::FloatCase& entry = table.getCase(e);
+        const bool isArm = (entry.m_kind == floatcases::KIND_ARM64_UCVTF);
+        const ArchitectureDescriptionPtr guest = floatcases::FloatCaseTable::guestOf(entry);
+        SemanticBlock block(isArm ? OpcodeSubsystems::DISASSEMBLER_ARM_64_LE :
+                                    OpcodeSubsystems::DISASSEMBLER_RISCV_64);
+        floatcases::FloatCaseTable::buildBlock(entry, block);
+        if (!isArm)
+        {
+            block.setFallThroughAddress(ProcessorAddress(
+                    ProcessorAddress::PROCESSOR_64, GOLDEN_ADDRESS + 4));
+        }
+        if (isArm)
+        {
+            const Arm64FloatStateMap registerMap;
+            foldLowering(suite, block, guest, registerMap, false);
+        }
+        else
+        {
+            const FloatStateMap registerMap;
+            foldLowering(suite, block, guest, registerMap, false);
+        }
+    }
+    return suite;
+}
+
+// Every entry of the wide table, in table order. Each block is lowered as the
+// AMD64 wide test lowers it: it is not legalized
+GoldenSuite foldWide()
+{
+    GoldenSuite suite("wide");
+    const widecases::WideCaseTable table;
+    const cList<widecases::WideCase>& cases = table.getCases();
+    const ArchitectureDescriptionPtr guest = widecases::guestArchitecture();
+    const WideStateMap registerMap;
+    for (cList<widecases::WideCase>::iterator c = cases.begin(); c != cases.end(); c++)
+    {
+        SemanticBlock block((*c).m_block);
+        foldLowering(suite, block, guest, registerMap, false, false);
+    }
+    return suite;
+}
+
+// ----------------------------------------------------------------------
 // The test object
 // ----------------------------------------------------------------------
 
@@ -1494,13 +1636,17 @@ public:
     virtual void test()
     {
         check(foldRv64i(), 230, 0, 0xF94611F5F27EB8C9ULL);
-        check(foldRiscvSuite("rv64gc", false), 1162, 8, 0x4F682CE4AA729E7CULL);
-        check(foldRiscvSuite("rv64gc-module", true), 1175, 8, 0xD195A703DAF5D6CBULL);
+        // The rv64gc suites changed with the full fence before the sequential loads
+        // (lr.aqrl): an mfence before each one on AMD64
+        check(foldRiscvSuite("rv64gc", false), 1162, 8, 0x550F6885B3D540DEULL);
+        check(foldRiscvSuite("rv64gc-module", true), 1175, 8, 0xD04531255009DFC7ULL);
         check(foldArm64(), 5284, 2088, 0xF6DC3265BAB16E38ULL);
         check(foldArm64Carry(), 12, 0, 0x65F12128B694149FULL);
         check(foldIa32Carry(), 6, 0, 0x95F8FB19B223C48AULL);
         check(foldInteger(), 127, 0, 0x5E56E42177EEB1ABULL);
         check(foldX87(), 8035, 0, 0xFB294F9FC61603A8ULL);
+        check(foldFloat(), 570, 0, 0x8ADFB07C63D6886EULL);
+        check(foldWide(), 2017, 0, 0xAE62784B1A97D614ULL);
 
         TESTS_ASSERT(m_failures == 0);
         cout << "Semantic lowering golden tests passed" << endl;

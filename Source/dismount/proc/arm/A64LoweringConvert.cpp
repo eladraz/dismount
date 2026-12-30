@@ -16,8 +16,10 @@
  * or FRINTX when the IR signals the inexact exception), as the interpreter takes
  * the guest's mode. The inexact flag is not kept (FPSR parity), so the static
  * forms ignore the signal. Nearest away has an encoding for the rounds (FRINTA)
- * but no FPCR field: the integer to float conversion and the float conversion
- * refuse it. Round to odd is FCVTXN (double to single) only.
+ * but no FPCR field: the integer to float conversion and the double to single
+ * conversion use the tie sequences below (emitNearestAwayIntegerToFloat and
+ * emitNearestAwayNarrow); a widening is exact in any mode. Round to odd is
+ * FCVTXN (double to single) only.
  *
  * Float to integer (OP_FLOAT_TO_SIGNED / OP_FLOAT_TO_UNSIGNED), destinations of
  * 8, 16, 32 and 64 bits. The source is multiplied by 2^fbits (exact), rounded
@@ -51,21 +53,23 @@
  *   Operation                          State  Note
  *   ---------------------------------  -----  -------------------------------
  *   OP_FLOAT_ROUND                     DONE   f32, f64; frintn/a/p/m/z (static), frinti / frintx (dynamic)
- *   OP_FLOAT_CONVERT                   DONE   f32 <-> f64; fcvt (static rounding bracket); fcvtxn for round to odd (f64 to f32)
- *   OP_SIGNED_TO_FLOAT                 DONE   8..64 to f32/f64; scvtf; static bracket; fixed point count
- *   OP_UNSIGNED_TO_FLOAT               DONE   8..64 to f32/f64; ucvtf; static bracket; fixed point count
+ *   OP_FLOAT_CONVERT                   DONE   f32 <-> f64; fcvt (static rounding bracket); fcvtxn for round to odd (f64 to f32);
+ *                                             nearest away: the f64 to f32 tie sequence (brackets toward zero, +inf)
+ *   OP_SIGNED_TO_FLOAT                 DONE   8..64 to f32/f64; scvtf; static bracket; fixed point count;
+ *                                             nearest away on the integer (clz, shifts, round bit)
+ *   OP_UNSIGNED_TO_FLOAT               DONE   8..64 to f32/f64; ucvtf; static bracket; fixed point count;
+ *                                             nearest away as the signed one
  *   OP_FLOAT_TO_SIGNED                 DONE   f32/f64 to 8..64; all modes; 3 behaviours; fixed point count
  *   OP_FLOAT_TO_UNSIGNED               DONE   f32/f64 to 8..64; all modes; 3 behaviours; fixed point count
  *   BEHAVIOR_ROUND_INTEGER_32/64       refused the round to a bounded integer
- *   ROUND_NEAREST_AWAY (int to float,  refused no FPCR RMode field; no sequence ported
- *     float convert)
  *   ROUND_TO_ODD (other than fcvtxn)   refused
  *   f16, f80, bfloat16 operands        refused
  *   vector forms                       the vector group's
  *
- * Register contract: v0 and v1 are the value and the constant; x9 the integer
- * result, x10, x11 and x12 the constants and the flags of the conversions. x16
- * and x17 only inside the rounding bracket (the driver's contract).
+ * Register contract: v0 is the value and the result; v1..v7 the constants and
+ * the tie sequences' operands. x9 is the integer (and the result); x10..x15 the
+ * constants, flags and tie temporaries. x16 and x17 only inside the rounding
+ * bracket (the driver's contract).
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -210,6 +214,90 @@ void emitIntegerResult(a64::A64Emitter& e, uint bits, uint width, bool isSigned,
     }
 }
 
+// Nearest, ties away from zero, of the integer in x9 (signed: sign extended to
+// 64 bits) to v0, as a float of 'bits'. The FPCR has no such mode, so the
+// rounding is done on the integer. With p the significand bits of the
+// destination (53 or 24), sh = max(0, bit length - p) and m = |x9|, the value
+// (m >> sh) + bit (sh - 1) of m is the integer m rounded to p bits, away from
+// zero on a tie: it has p + 1 bits at most, so it converts exactly, and the
+// scale 2^sh (a power of two, exact) gives the result. The bit (sh - 1) is the
+// round bit, the one the interpreter increments on (a tie, or above the
+// midpoint, goes away). The sign is applied last with fneg. Clobbers x10..x15
+// and v1
+void emitNearestAwayIntegerToFloat(a64::A64Emitter& e, bool isSigned, uint bits)
+{
+    const a64::FpType type = fpTypeOf(bits);
+    const a64::Width fpWidth = (bits == 64) ? a64::Width::X : a64::Width::W;
+    const a64::Width wide = a64::Width::X;
+    const uint precision = (bits == 64) ? 53 : 24;
+    const uint bias = (bits == 64) ? 1023 : 127;
+    if (isSigned)
+    {
+        // x10 = 1 when negative, x9 = |x9| (negating INT64_MIN keeps the bit 63)
+        e.cmpImm(wide, a64::X9, 0);
+        e.cset(wide, a64::X10, a64::Cond::LT);
+        e.csneg(wide, a64::X9, a64::X9, a64::X9, a64::Cond::GE);
+    }
+    e.clz(wide, a64::X11, a64::X9);
+    e.moveImmediate(wide, a64::X12, 64 - precision);
+    e.subReg(wide, a64::X12, a64::X12, a64::X11);            // sh = 64 - p - clz
+    e.moveImmediate(wide, a64::X14, 0);
+    e.cmpImm(wide, a64::X12, 0);
+    e.csel(wide, a64::X12, a64::X14, a64::X12, a64::Cond::LT);   // sh = max(sh, 0)
+    e.shiftVar(a64::Shift::LSR, wide, a64::X13, a64::X9, a64::X12);   // m >> sh
+    e.subImm(wide, a64::X14, a64::X12, 1);
+    e.shiftVar(a64::Shift::LSR, wide, a64::X15, a64::X9, a64::X14);   // bit sh - 1
+    e.ubfx(wide, a64::X15, a64::X15, 0, 1);
+    e.cmpImm(wide, a64::X12, 0);
+    e.cset(wide, a64::X14, a64::Cond::GT);                   // no round bit when sh is 0
+    e.logicReg(a64::LogicOp::AND, wide, a64::X15, a64::X15, a64::X14);
+    e.addReg(wide, a64::X13, a64::X13, a64::X15);            // the rounded integer
+    e.intToFp(false, wide, type, 0, a64::X13);
+    e.addImm(wide, a64::X14, a64::X12, bias);                // 2^sh: the exponent
+    e.lslImm(fpWidth, a64::X14, a64::X14, (bits == 64) ? 52 : 23);
+    e.fmovFromGp(fpWidth, type, 1, a64::X14);
+    e.fpArith(a64::FpOp2::FMUL, type, 0, 0, 1);
+    if (isSigned)
+    {
+        e.cmpImm(wide, a64::X10, 0);
+        e.fpUnary(a64::FpOp1::FNEG, type, 1, 0);
+        e.fcsel(type, 0, 1, 0, a64::Cond::NE);
+    }
+}
+
+// The tail of the nearest, ties away from zero, double to single conversion.
+// The caller has the magnitude |x| in v1 (x in x9 as its bits), d in v2 and u in
+// v3: the singles next to |x| below and above (rounded toward zero and toward
+// +infinity by the FPCR brackets of the caller), as doubles, which are exact.
+// The sum d + u and 2|x| are exact in a double (two adjacent singles, and a
+// double scaled by two), so |x| is at or above the midpoint exactly when
+// 2|x| >= d + u: the result is then u, else d (a tie gives u, away from zero).
+// The midpoint of the largest single and 2^128 (2^128 - 2^103) rounds to
+// infinity, which the compare with it gives (u is infinity there, and the sum
+// would not be). The sign of x is applied last. A NaN is unordered: d, the NaN
+// of the conversion. Clobbers x10, x11 and v4..v7; the result is in v0
+void emitNearestAwayNarrowTail(a64::A64Emitter& e)
+{
+    const a64::Width wide = a64::Width::X;
+    const a64::FpType single = a64::FpType::S32;
+    const a64::FpType dbl = a64::FpType::D64;
+    e.fpArith(a64::FpOp2::FADD, dbl, 4, 2, 3);               // d + u
+    e.fpArith(a64::FpOp2::FADD, dbl, 5, 1, 1);               // 2|x|
+    e.fcmp(dbl, 5, 4, false);
+    e.fcsel(dbl, 6, 3, 2, a64::Cond::GE);                    // u when 2|x| >= d + u
+    // 2^128 - 2^103: the biased exponent 1150 and the 24 leading fraction bits set
+    e.moveImmediate(wide, a64::X10, 0x47EFFFFFF0000000ULL);
+    e.fmovFromGp(wide, dbl, 7, a64::X10);
+    e.fcmp(dbl, 1, 7, false);
+    e.moveImmediate(wide, a64::X11, 0x7FF0000000000000ULL);
+    e.fmovFromGp(wide, dbl, 5, a64::X11);                    // v4, v5 are dead here
+    e.fcsel(dbl, 6, 5, 6, a64::Cond::GE);                    // infinity from the midpoint
+    e.cmpImm(wide, a64::X9, 0);                              // negative: the sign of x
+    e.fpUnary(a64::FpOp1::FNEG, dbl, 7, 6);
+    e.fcsel(dbl, 6, 7, 6, a64::Cond::LT);
+    e.fcvtPrecision(single, dbl, 0, 6);                      // exact: a single or infinity
+}
+
 } // namespace
 
 namespace a64lowering {
@@ -295,10 +383,27 @@ bool BlockLowering::lowerConvert(const SemanticInstruction& instruction)
             fail("the conversion between float formats is of single or double precision");
         if (from == to)
             fail("the conversion has the same source and destination format");
-        if (mode == SemanticOperation::ROUND_NEAREST_AWAY)
-            fail("nearest away has no FPCR RMode field");
         loadOperandFp(source, 0, from, 9);
-        if (mode == SemanticOperation::ROUND_TO_ODD)
+        if (mode == SemanticOperation::ROUND_NEAREST_AWAY)
+        {
+            // The widening is exact; the narrowing is the tie sequence
+            if (to == 32)
+            {
+                // |x| in v1 and its brackets d (v2), u (v3), as doubles
+                m_emitter.fmovToGp(a64::Width::X, a64::FpType::D64, a64::X9, 0);
+                m_emitter.fpUnary(a64::FpOp1::FABS, a64::FpType::D64, 1, 0);
+                beginStaticRounding(SemanticOperation::ROUND_TOWARD_ZERO);
+                m_emitter.fcvtPrecision(a64::FpType::S32, a64::FpType::D64, 2, 1);
+                endStaticRounding();
+                m_emitter.fcvtPrecision(a64::FpType::D64, a64::FpType::S32, 2, 2);
+                beginStaticRounding(SemanticOperation::ROUND_TOWARD_POSITIVE);
+                m_emitter.fcvtPrecision(a64::FpType::S32, a64::FpType::D64, 3, 1);
+                endStaticRounding();
+                m_emitter.fcvtPrecision(a64::FpType::D64, a64::FpType::S32, 3, 3);
+                emitNearestAwayNarrowTail(m_emitter);
+            } else
+                m_emitter.fcvtPrecision(fpTypeOf(to), fpTypeOf(from), 0, 0);
+        } else if (mode == SemanticOperation::ROUND_TO_ODD)
         {
             if ((from != 64) || (to != 32))
                 fail("round to odd is only the double to single conversion");
@@ -324,24 +429,33 @@ bool BlockLowering::lowerConvert(const SemanticInstruction& instruction)
         if ((bits == 0) || (width == 0) ||
             (scalarFloatBits(destination.getType()) != bits))
             fail("the integer to float conversion is of an 8..64 bit integer to single or double");
-        if ((mode == SemanticOperation::ROUND_NEAREST_AWAY) ||
-            (mode == SemanticOperation::ROUND_TO_ODD))
-            fail("the rounding mode has no FPCR RMode field");
-
-        // The integer in x9 (a narrow signed one sign extended into W)
+        // The integer in x9 (a narrow signed one sign extended to 64 bits for the tie
+        // sequence, into W for the others)
         loadOperand(source, 9, width);
-        if (isSigned && (width == 8))
-            m_emitter.sxtb(a64::Width::W, a64::X9, a64::X9);
-        else if (isSigned && (width == 16))
-            m_emitter.sxth(a64::Width::W, a64::X9, a64::X9);
         const a64::Width intWidth = (width == 64) ? a64::Width::X : a64::Width::W;
-        if (mode == SemanticOperation::ROUND_DYNAMIC)
-            m_emitter.intToFp(isSigned, intWidth, fpTypeOf(bits), 0, a64::X9);
-        else
+        if (mode == SemanticOperation::ROUND_NEAREST_AWAY)
         {
-            beginStaticRounding(mode);
-            m_emitter.intToFp(isSigned, intWidth, fpTypeOf(bits), 0, a64::X9);
-            endStaticRounding();
+            if (isSigned && (width == 8))
+                m_emitter.sxtb(a64::Width::X, a64::X9, a64::X9);
+            else if (isSigned && (width == 16))
+                m_emitter.sxth(a64::Width::X, a64::X9, a64::X9);
+            else if (isSigned && (width == 32))
+                m_emitter.sxtw(a64::X9, a64::X9);
+            emitNearestAwayIntegerToFloat(m_emitter, isSigned, bits);
+        } else
+        {
+            if (isSigned && (width == 8))
+                m_emitter.sxtb(a64::Width::W, a64::X9, a64::X9);
+            else if (isSigned && (width == 16))
+                m_emitter.sxth(a64::Width::W, a64::X9, a64::X9);
+            if (mode == SemanticOperation::ROUND_DYNAMIC)
+                m_emitter.intToFp(isSigned, intWidth, fpTypeOf(bits), 0, a64::X9);
+            else
+            {
+                beginStaticRounding(mode);
+                m_emitter.intToFp(isSigned, intWidth, fpTypeOf(bits), 0, a64::X9);
+                endStaticRounding();
+            }
         }
         if (fractionBits != 0)
         {
