@@ -307,6 +307,137 @@ public:
         m_seenRegisters += registers;
     }
 
+    // The lowering of a block of the IA-32 guest with the features, checked word
+    // for word against the text of each line
+    template <uint N>
+    void checkX86Block(const SemanticBlock& block, const ArmFeatureSet& features,
+                       const char* const (&texts)[N])
+    {
+        A64Lowering lowering;
+        lowering.setFeatures(features);
+        SemanticLoweredBlock result;
+        lowering.lowerBlock(block, FloatRegisterMap(), result);
+
+        TESTS_ASSERT(result.m_code.getSize() == 4 * (N + 1));
+        for (uint i = 0; i < N; i++)
+            TESTS_ASSERT(wordAt(result.m_code, i) == assembled(texts[i], 4 * i));
+        TESTS_ASSERT(wordAt(result.m_code, N) == placeholderBranch(4 * N));
+        m_x86Words += N;
+    }
+
+    // A two source x86 operation on a block of the given guest: the sources at 0x300 and
+    // 0x310, the destination at 0x320
+    template <uint N>
+    void checkX86Binary(OpcodeSubsystems::DisassemblerType guest,
+                        SemanticOperation::Operation operation, const SemanticType& type,
+                        const ArmFeatureSet& features, const char* const (&texts)[N],
+                        SemanticOperation::RoundingMode mode = SemanticOperation::ROUND_DYNAMIC)
+    {
+        SemanticBlock block(guest);
+        block.beginGuestInstruction(ProcessorAddress(ProcessorAddress::PROCESSOR_64, 0x1000), 4);
+        const SemanticOperand t0 = block.newTemporary(type);
+        const SemanticOperand t1 = block.newTemporary(type);
+        const SemanticOperand t2 = block.newTemporary(type);
+        SemanticInstruction instruction(operation, type, t2, t0, t1);
+        instruction.setRoundingMode(mode);
+        block.append(instruction);
+        checkX86Block(block, features, texts);
+    }
+
+    // The x86 NaN policy of the scalar arithmetic (A64LoweringFloat.cpp): the software
+    // sequences, and the FEAT_AFP sequences (the hardware default NaN, the first operand
+    // selected). The exact words, and the bracket of a static mode keeps AH (bit 1)
+    void testX86NanPolicy()
+    {
+        const SemanticType d = floatOf(SemanticType::FLOAT_DOUBLE);
+        const SemanticType s = floatOf(SemanticType::FLOAT_SINGLE);
+        ArmFeatureSet none;
+        ArmFeatureSet afp;
+        afp.add(ArmFeatures::FEAT_AFP);
+        const OpcodeSubsystems::DisassemblerType intel = OpcodeSubsystems::DISASSEMBLER_INTEL_32;
+        const OpcodeSubsystems::DisassemblerType amd = OpcodeSubsystems::DISASSEMBLER_AMD_64;
+
+        {   // double add, software: the NaN flags of both operands, the default NaN
+            const char* const texts[] = {
+                "ldr d0, [x28, #0x300]", "ldr d1, [x28, #0x310]",
+                "fcmp d0, d0", "cset w10, vs", "fcmp d1, d1", "cset w11, vs",
+                "fadd d2, d0, d0", "fadd d0, d0, d1",
+                "fcmp d0, d0", "cset w12, vs", "orr w13, w10, w11", "bic w12, w12, w13",
+                "movz x14, #0xfff8, lsl #48", "fmov d3, x14", "cmp w12, #0",
+                "fcsel d0, d3, d0, ne", "cmp w10, #0", "fcsel d0, d2, d0, ne",
+                "str d0, [x28, #0x320]" };
+            checkX86Binary(intel, SemanticOperation::OP_FLOAT_ADD, d, none, texts);
+            checkX86Binary(amd, SemanticOperation::OP_FLOAT_ADD, d, none, texts);
+        }
+        {   // double add, FEAT_AFP: the first operand only
+            const char* const texts[] = {
+                "ldr d0, [x28, #0x300]", "ldr d1, [x28, #0x310]",
+                "fcmp d0, d0", "cset w10, vs", "fadd d2, d0, d0", "fadd d0, d0, d1",
+                "cmp w10, #0", "fcsel d0, d2, d0, ne", "str d0, [x28, #0x320]" };
+            checkX86Binary(intel, SemanticOperation::OP_FLOAT_ADD, d, afp, texts);
+            checkX86Binary(amd, SemanticOperation::OP_FLOAT_ADD, d, afp, texts);
+        }
+        {   // single divide, software: the default NaN is 0xFFC00000 (movz at bit 16)
+            const char* const texts[] = {
+                "ldr s0, [x28, #0x300]", "ldr s1, [x28, #0x310]",
+                "fcmp s0, s0", "cset w10, vs", "fcmp s1, s1", "cset w11, vs",
+                "fadd s2, s0, s0", "fdiv s0, s0, s1",
+                "fcmp s0, s0", "cset w12, vs", "orr w13, w10, w11", "bic w12, w12, w13",
+                "movz w14, #0xffc0, lsl #16", "fmov s3, w14", "cmp w12, #0",
+                "fcsel s0, s3, s0, ne", "cmp w10, #0", "fcsel s0, s2, s0, ne",
+                "str s0, [x28, #0x320]" };
+            checkX86Binary(intel, SemanticOperation::OP_FLOAT_DIVIDE, s, none, texts);
+        }
+        {   // double multiply, FEAT_AFP, with a static rounding mode: the bracket saves FPCR
+            // in x16 and only clears RMode (bits 23:22) of the copy in x17 and sets the field
+            // of the mode, so AH (bit 1) is restored with the rest of FPCR
+            const char* const texts[] = {
+                "ldr d0, [x28, #0x300]", "ldr d1, [x28, #0x310]",
+                "fcmp d0, d0", "cset w10, vs", "fadd d2, d0, d0",
+                "mrs x16, fpcr", "mov x17, x16", "and x17, x17, #0xffffffffff3fffff",
+                "orr x17, x17, #0x400000", "msr fpcr, x17",
+                "fmul d0, d0, d1", "msr fpcr, x16",
+                "cmp w10, #0", "fcsel d0, d2, d0, ne", "str d0, [x28, #0x320]" };
+            checkX86Binary(intel, SemanticOperation::OP_FLOAT_MULTIPLY, d, afp, texts,
+                           SemanticOperation::ROUND_TOWARD_POSITIVE);
+        }
+        {   // double square root, software: the operand NaN is quiet already (no copy)
+            const char* const texts[] = {
+                "ldr d0, [x28, #0x300]", "fcmp d0, d0", "cset w10, vs", "fsqrt d0, d0",
+                "fcmp d0, d0", "cset w12, vs", "bic w12, w12, w10",
+                "movz x14, #0xfff8, lsl #48", "fmov d3, x14", "cmp w12, #0",
+                "fcsel d0, d3, d0, ne", "str d0, [x28, #0x310]" };
+            SemanticBlock block(intel);
+            block.beginGuestInstruction(ProcessorAddress(ProcessorAddress::PROCESSOR_64, 0x1000), 4);
+            const SemanticOperand t0 = block.newTemporary(d);
+            const SemanticOperand t1 = block.newTemporary(d);
+            block.append(SemanticInstruction(SemanticOperation::OP_FLOAT_SQUARE_ROOT, d, t1, t0));
+            checkX86Block(block, none, texts);
+        }
+        {   // double square root, FEAT_AFP: no NaN code at all (the hardware gives the result)
+            const char* const texts[] = {
+                "ldr d0, [x28, #0x300]", "fsqrt d0, d0", "str d0, [x28, #0x310]" };
+            SemanticBlock block(intel);
+            block.beginGuestInstruction(ProcessorAddress(ProcessorAddress::PROCESSOR_64, 0x1000), 4);
+            const SemanticOperand t0 = block.newTemporary(d);
+            const SemanticOperand t1 = block.newTemporary(d);
+            block.append(SemanticInstruction(SemanticOperation::OP_FLOAT_SQUARE_ROOT, d, t1, t0));
+            checkX86Block(block, afp, texts);
+        }
+        {   // an ARM guest keeps the A64 rule, with or without FEAT_AFP
+            const char* const texts[] = {
+                "ldr d0, [x28, #0x300]", "ldr d1, [x28, #0x310]", "fadd d0, d0, d1",
+                "str d0, [x28, #0x320]" };
+            checkX86Binary(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE,
+                           SemanticOperation::OP_FLOAT_ADD, d, none, texts);
+            checkX86Binary(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE,
+                           SemanticOperation::OP_FLOAT_ADD, d, afp, texts);
+        }
+        // The lines: add 19 x2 + 9 x2, divide 19, multiply 15, square root 12 + 3,
+        // the ARM guest 4 x2
+        TESTS_ASSERT(m_x86Words == 19 * 2 + 9 * 2 + 19 + 15 + 12 + 3 + 4 * 2);
+    }
+
     // One binary operation: sources at 0x300 and 0x310, the destination at 0x320
     template <uint N>
     void checkBinary(SemanticOperation::Operation operation, const SemanticType& type,
@@ -381,9 +512,12 @@ public:
                 TESTS_ASSERT(a64lowering::isSupportedFloat(operation, types[t]) == expected);
                 supported += expected ? 1 : 0;
                 // The target: the listed operations on the float types (the other groups
-                // claim the moves of the float types, and the vector floats)
+                // claim the moves of the float types, and the vector floats). The 80 bit
+                // operations are the x87 group's: inline or one helper exit (A64LoweringX87.cpp)
+                const bool isExtended = (t == 5);
                 if (listed && (t >= 2) && (t <= 5))
-                    TESTS_ASSERT(target->isSupported(operation, types[t]) == expected);
+                    TESTS_ASSERT(target->isSupported(operation, types[t]) ==
+                                 (expected || isExtended));
             }
         }
         // The 2 float types of the listed operations, and the half precision select
@@ -715,15 +849,16 @@ public:
             TESTS_ASSERT(message.find(cString("the operation is not implemented")) <
                          message.length());
         }
-        {   // extended precision (refused: x87)
+        {   // extended precision arithmetic is one helper exit of its guest instruction
+            // (the x87 group), not a refusal
             SemanticBlock block = newBlock();
             const SemanticType type = floatOf(SemanticType::FLOAT_EXTENDED);
             const SemanticOperand t0 = block.newTemporary(type);
             const SemanticOperand t1 = block.newTemporary(type);
-            block.append(SemanticInstruction(SemanticOperation::OP_FLOAT_NEGATE, type, t1, t0));
+            block.append(SemanticInstruction(SemanticOperation::OP_FLOAT_ADD, type, t1, t0, t0));
             bool thrown = false;
             lowerFailure(block, thrown);
-            TESTS_ASSERT(thrown);
+            TESTS_ASSERT(!thrown);
         }
         {   // a select of half precision values takes half precision values only
             SemanticBlock block = newBlock();
@@ -873,7 +1008,8 @@ public:
         TESTS_ASSERT(disallowed == 0);
     }
 
-    TestObjectTestA64LoweringFloat() : m_scannedWords(0), m_seenRegisters(0), m_truthChecks(0) {}
+    TestObjectTestA64LoweringFloat() : m_scannedWords(0), m_seenRegisters(0), m_truthChecks(0),
+                                       m_x86Words(0) {}
 
     virtual void test()
     {
@@ -886,8 +1022,10 @@ public:
         testSelects();
         testRefusals();
         testRegisterScan();
-        printf("A64 lowering float tests passed (%u words scanned, %u truth checks)\n",
-               (unsigned)m_scannedWords, (unsigned)m_truthChecks);
+        testX86NanPolicy();
+        printf("A64 lowering float tests passed (%u words scanned, %u truth checks, "
+               "%u x86 NaN words)\n", (unsigned)m_scannedWords, (unsigned)m_truthChecks,
+               (unsigned)m_x86Words);
     }
 
     // Return the name of the module
@@ -898,6 +1036,7 @@ private:
     uint m_scannedWords;
     uint m_seenRegisters;
     uint m_truthChecks;
+    uint m_x86Words;
 };
 
 } // namespace

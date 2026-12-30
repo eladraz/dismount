@@ -172,6 +172,7 @@ const FeatureInfo gFeatures[ArmFeatures::FEATURES_COUNT] = {
     // FAMINMAX, LUT: lifted; neither oracle runs them, Arm64SimdSemanticRowsFloat.inc checks them. The SVE forms of LUTI2 / LUTI4 are not lifted
     /* FEAT_FAMINMAX */      { "faminmax",        SUPPORT_LIFTED },
     /* FEAT_LUT */           { "lut",             SUPPORT_PARTIAL },
+    /* FEAT_AFP */           { "afp",             SUPPORT_NONE },
 
     // --- SVE
     // The SVE lifters (Arm64SemanticLiftSve*.cpp) lift every instruction of the features below, at the

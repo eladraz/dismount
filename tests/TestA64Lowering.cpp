@@ -282,6 +282,41 @@ public:
                 SemanticOperation::ROUND_NEAREST_EVEN));
     }
 
+    // With FEAT_AFP the IA-32 and AMD64 entry FPCR has AH (bit 1) set; the ARM and the
+    // RISC-V entries are the same as without the feature, and without the feature AH is clear
+    void testEntryFpcrAfp()
+    {
+        ArmFeatureSet afp;
+        afp.add(ArmFeatures::FEAT_AFP);
+        const uint32 AH = 1u << 1;
+        uint checked = 0;
+        for (uint m = 0; m < FPCR_TABLE_COUNT; m++)
+        {
+            const SemanticOperation::RoundingMode mode = FPCR_TABLE[m].m_mode;
+            TESTS_ASSERT(A64Lowering::getEntryFpcr(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE,
+                    mode, afp) == FPCR_TABLE[m].m_withoutDn);
+            TESTS_ASSERT(A64Lowering::getEntryFpcr(OpcodeSubsystems::DISASSEMBLER_INTEL_32,
+                    mode, afp) == (FPCR_TABLE[m].m_withoutDn | AH));
+            TESTS_ASSERT(A64Lowering::getEntryFpcr(OpcodeSubsystems::DISASSEMBLER_AMD_64,
+                    mode, afp) == (FPCR_TABLE[m].m_withoutDn | AH));
+            TESTS_ASSERT(A64Lowering::getEntryFpcr(OpcodeSubsystems::DISASSEMBLER_RISCV_64,
+                    mode, afp) == FPCR_TABLE[m].m_withDn);
+            TESTS_ASSERT(A64Lowering::getEntryFpcr(OpcodeSubsystems::DISASSEMBLER_AMD_64,
+                    mode, ArmFeatureSet()) == FPCR_TABLE[m].m_withoutDn);
+            TESTS_ASSERT(A64Lowering::getEntryFpcr(OpcodeSubsystems::DISASSEMBLER_AMD_64,
+                    mode) == FPCR_TABLE[m].m_withoutDn);
+            checked += 6;
+        }
+        TESTS_ASSERT(checked == FPCR_TABLE_COUNT * 6);
+        // The mode without an RMode field is still refused with the features
+        for (uint m = 0; m < NO_FIELD_MODES_COUNT; m++)
+            TESTS_EXCEPTION(A64Lowering::getEntryFpcr(OpcodeSubsystems::DISASSEMBLER_AMD_64,
+                    NO_FIELD_MODES[m], afp));
+        // The host features: FEAT_AFP exactly when the processor implements FPCR.AH
+        TESTS_ASSERT(A64Lowering().getFeatures().has(ArmFeatures::FEAT_AFP) ==
+                     cProcessorFeatures::isSupported(cProcessorFeatures::ARM64_AFP));
+    }
+
     // patchFixup() writes the field of each kind, at the offset of the
     // dependency, with the value of the encoding
     void testPatchFixup()
@@ -353,6 +388,7 @@ public:
         testCoreSupported();
         testRefusals();
         testEntryFpcr();
+        testEntryFpcrAfp();
         testPatchFixup();
         testFeaturesAndModuleBase();
         printf("A64 lowering skeleton tests passed\n");

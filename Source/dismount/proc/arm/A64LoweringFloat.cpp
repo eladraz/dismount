@@ -11,6 +11,24 @@
  * set for RISC-V by A64Lowering::getEntryFpcr). The vector floats and the
  * conversions are the other groups'.
  *
+ * NaN policy of the IA-32 and AMD64 guests: an invalid operation gives the
+ * negative quiet NaN (0xFFF8000000000000, 0xFFC00000), and a NaN operand
+ * propagates with the first operand taking precedence (quieted). The A64
+ * default NaN is positive and, with FPCR.DN = 0, a pair of NaN operands gives
+ * the larger significand. For ADD, SUB, MUL, DIV and SQRT the result is made
+ * exact here, in one of two ways (the feature set, see A64Lowering::setFeatures):
+ *   FEAT_AFP  The entry FPCR sets AH (A64Lowering::getEntryFpcr), which gives
+ *             the negative default NaN in hardware. Only the first operand
+ *             is selected here: a quiet copy of v0 (a + a) is taken when v0
+ *             is a NaN.
+ *   software  Without FEAT_AFP, the NaN flags of the operands are taken with
+ *             cset and the result is the default NaN when it is a NaN and no
+ *             operand is one; the first operand is selected as above.
+ *             A square root needs no first operand copy (the hardware quiets
+ *             its NaN operand as the x86 one).
+ * FMA and the other operations keep the A64 rule (their tests compare the NaN
+ * class). See emitX86NanBefore() and emitX86NanAfter().
+ *
  * Rounding: ROUND_DYNAMIC uses the FPCR of the block as it is. A static mode
  * (nearest even, toward +infinity, -infinity, zero) brackets the one FP
  * operation with beginStaticRounding() / endStaticRounding(); the operands are
@@ -48,9 +66,9 @@
  *
  *   Operation                          State  Note
  *   ---------------------------------  -----  -------------------------------
- *   OP_FLOAT_ADD SUBTRACT MULTIPLY     DONE   f32, f64; fadd fsub fmul; static rounding
- *   OP_FLOAT_DIVIDE                    DONE   f32, f64; fdiv; static rounding
- *   OP_FLOAT_SQUARE_ROOT               DONE   f32, f64; fsqrt; static rounding
+ *   OP_FLOAT_ADD SUBTRACT MULTIPLY     DONE   f32, f64; fadd fsub fmul; static rounding; x86 NaN
+ *   OP_FLOAT_DIVIDE                    DONE   f32, f64; fdiv; static rounding; x86 NaN
+ *   OP_FLOAT_SQUARE_ROOT               DONE   f32, f64; fsqrt; static rounding; x86 NaN
  *   OP_FLOAT_ABSOLUTE OP_FLOAT_NEGATE  DONE   f32, f64; fabs, fneg (exact)
  *   OP_FLOAT_MULTIPLY_ADD              DONE   f32, f64; fmadd, one rounding; static rounding
  *   OP_COMPARE (float)                 DONE   f32, f64; the 11 COND_FLOAT_* conditions, ALWAYS, NEVER
@@ -142,6 +160,75 @@ bool floatCondition(SemanticOperation::Condition condition, a64::Cond& first,
         return false;
     }
     return true;
+}
+
+// Is the guest an IA-32 or an AMD64 one (the x86 NaN policy of the file comment)
+bool isX86Guest(OpcodeSubsystems::DisassemblerType guest)
+{
+    return (guest == OpcodeSubsystems::DISASSEMBLER_INTEL_32) ||
+           (guest == OpcodeSubsystems::DISASSEMBLER_AMD_64);
+}
+
+/*
+ * The x86 NaN policy around an arithmetic operation (see the file comment).
+ * The operands are in v0 (first) and v1 (second), the result is in v0, and
+ * the scratch are x10 (first operand NaN), x11 (second operand NaN), x12, x13
+ * (the software policy) and x14 (the default NaN), v2 (the quiet first operand)
+ * and v3 (the default NaN). Nothing is kept after the operation. The 'before'
+ * part is emitted before the operation and the 'after' part after it, outside
+ * a static rounding bracket. Nothing is emitted for a square root under
+ * FEAT_AFP: the hardware gives both results.
+ *
+ * The flags of fcmp are unordered (VS) for a NaN operand, and FP arithmetic
+ * doesn't change NZCV, so the flags of the 'before' part are not needed after
+ * the operation.
+ */
+void emitX86NanBefore(a64::A64Emitter& e, a64::FpType type, bool isBinary,
+                      bool isSoftware)
+{
+    if (!isBinary && !isSoftware)
+        return;
+    e.fcmp(type, 0, 0, false);
+    e.cset(a64::Width::W, a64::X10, a64::Cond::VS);
+    if (isBinary)
+    {
+        if (isSoftware)
+        {
+            e.fcmp(type, 1, 1, false);
+            e.cset(a64::Width::W, a64::X11, a64::Cond::VS);
+        }
+        // v2 = the first operand quieted (a + a is the quiet form of a NaN a)
+        e.fpArith(a64::FpOp2::FADD, type, 2, 0, 0);
+    }
+}
+
+void emitX86NanAfter(a64::A64Emitter& e, a64::FpType type, uint bits,
+                     bool isBinary, bool isSoftware)
+{
+    if (!isBinary && !isSoftware)
+        return;
+    if (isSoftware)
+    {
+        // x12 = a NaN from operands that are not NaNs (an invalid operation):
+        // it is replaced by the x86 default NaN, negative and quiet
+        const a64::Width width = (bits == 64) ? a64::Width::X : a64::Width::W;
+        e.fcmp(type, 0, 0, false);
+        e.cset(a64::Width::W, a64::X12, a64::Cond::VS);
+        if (isBinary)
+            e.logicReg(a64::LogicOp::ORR, a64::Width::W, a64::X13, a64::X10, a64::X11);
+        e.logicReg(a64::LogicOp::BIC, a64::Width::W, a64::X12, a64::X12,
+                   isBinary ? a64::X13 : a64::X10);
+        e.moveImmediate(width, a64::X14, (bits == 64) ? 0xFFF8000000000000ULL : 0xFFC00000ULL);
+        e.fmovFromGp(width, type, 3, a64::X14);
+        e.cmpImm(a64::Width::W, a64::X12, 0);
+        e.fcsel(type, 0, 3, 0, a64::Cond::NE);
+    }
+    if (isBinary)
+    {
+        // A first operand NaN is the quiet copy of it (v2), which wins over all
+        e.cmpImm(a64::Width::W, a64::X10, 0);
+        e.fcsel(type, 0, 2, 0, a64::Cond::NE);
+    }
 }
 
 // The FP operation of a two source arithmetic operation
@@ -324,6 +411,19 @@ bool BlockLowering::lowerFloat(const SemanticInstruction& instruction)
     for (uint s = 0; s < sources; s++)
         loadOperandFp(instruction.getSource(s), s, bits, 9 + s);
 
+    // The x86 NaN policy (the file comment) of the operations which can make
+    // a NaN from non-NaN operands; FEAT_AFP selects the hardware default NaN
+    const bool isX86 = isX86Guest(getBlock().getArchitecture());
+    const bool isSquareRoot = (operation == SemanticOperation::OP_FLOAT_SQUARE_ROOT);
+    const bool isNanPolicy = isX86 && (isBinary || isSquareRoot);
+    const bool isSoftwareNan = !m_features.has(ArmFeatures::FEAT_AFP);
+    if (isNanPolicy && ((instruction.getAttributes() &
+            (SemanticInstruction::ATTRIBUTE_FLOAT_DEFAULT_NAN |
+             SemanticInstruction::ATTRIBUTE_FLOAT_STANDARD)) != 0))
+        fail("the NaN mode of the instruction is not the x86 one");
+    if (isNanPolicy)
+        emitX86NanBefore(m_emitter, type, isBinary, isSoftwareNan);
+
     // The operations which round take the mode; a static one is the bracket
     const bool isRounding = (operation != SemanticOperation::OP_FLOAT_ABSOLUTE) &&
                             (operation != SemanticOperation::OP_FLOAT_NEGATE);
@@ -334,7 +434,7 @@ bool BlockLowering::lowerFloat(const SemanticInstruction& instruction)
         m_emitter.fpArith(binary, type, 0, 0, 1);
     else if (isMultiplyAdd)
         m_emitter.fpFused(a64::FpOp3::FMADD, type, 0, 0, 1, 2);
-    else if (operation == SemanticOperation::OP_FLOAT_SQUARE_ROOT)
+    else if (isSquareRoot)
         m_emitter.fpUnary(a64::FpOp1::FSQRT, type, 0, 0);
     else if (operation == SemanticOperation::OP_FLOAT_ABSOLUTE)
         m_emitter.fpUnary(a64::FpOp1::FABS, type, 0, 0);
@@ -342,6 +442,8 @@ bool BlockLowering::lowerFloat(const SemanticInstruction& instruction)
         m_emitter.fpUnary(a64::FpOp1::FNEG, type, 0, 0);
     if (isBracketed)
         endStaticRounding();
+    if (isNanPolicy)
+        emitX86NanAfter(m_emitter, type, bits, isBinary, isSoftwareNan);
     storeDestinationFp(0, bits);
     return true;
 }

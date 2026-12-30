@@ -2,9 +2,9 @@
  * TestA64LoweringX86.cpp
  *
  * The x86-64 guest corpus through the A64 lowering. The rows are the lines of
- * tests/semantics/corpus/baseline64.asm, flags64.asm, segments64.asm (64 bit
- * code) and sse_edge.asm (32 bit code), read at run time from the directory of
- * this file. A line is one instruction, assembled by dismount's assembler (a
+ * tests/semantics/corpus/baseline64.asm, flags64.asm, segments64.asm and
+ * fxsave64.asm (64 bit code) and sse_edge.asm (32 bit code), read at run time
+ * from the directory of this file. A line is one instruction, assembled by dismount's assembler (a
  * line which does not assemble is not a row: it is counted), followed by
  * optional '; @state: reg=hex ...' annotations. Each annotation is one case
  * state; a line without any gets random states. A line with more annotations
@@ -20,17 +20,29 @@
  * case compares the exit, the general registers (8 in 32 bit code), the flags
  * CF PF AF ZF SF DF OF (the flags the instruction leaves undefined are not
  * compared: OpcodeClassification::getFlagsUndefined()), the xmm registers (their
- * 128 bits, with the NaN rule of the row) and the guest memory window. MXCSR is
- * not compared: the lowering does not accumulate its exception flags (the
- * contract of AMD64LoweringFloat.cpp, which the A64 native results follow). The
- * segment selectors and bases are inputs only.
+ * 128 bits, with the NaN rule of the row) and the guest memory window. The scalar
+ * add, subtract, multiply, divide and square root (ss and sd) are compared exactly:
+ * their NaN results follow the x86 policy (A64LoweringFloat.cpp). The NaN class is
+ * the rule of the other rows (nanRule). MXCSR is not compared: the lowering does
+ * not accumulate its exception flags (the contract of AMD64LoweringFloat.cpp,
+ * which the A64 native results follow). The segment selectors and bases are
+ * inputs only.
  *
  * A case state keeps the memory accesses of its row in the guest memory window
  * (16 KiB at guest address 0): a random state which would leave it is drawn
  * again, and an annotated state which would leave it has its general registers
  * drawn small. The rows the lowering refuses are skipped with the refusal text.
- * The x87 rows are skipped as refused ("f80 has no A64 lowering"), and the
- * fence test checks that the lowering gives that refusal. The structural TSO
+ * The x87 rows whose lowering is inline (the 80-bit data movement and the ST(i)
+ * file, see A64LoweringX87.cpp) are compared with the x87 registers (fpr0..7,
+ * fpu_status, fpu_control, fpu_tag). The other 80-bit operations (the arithmetic,
+ * the conversions, fild and fistp) are one helper exit: the lowered code leaves
+ * with the helper number of the guest instruction and the next guest address,
+ * and the state is checked against the inputs before the exit. The helper's
+ * result is SemanticInterpreter::runGuestInstruction over that state
+ * (compareHelperCase); this is not yet a dispatch of a state transfer from the
+ * lowered state. The mm rows and the rows with x87 state tokens are skipped (the
+ * state tokens are not applied yet).
+ * The fence test checks the 80-bit load of 'fld tword' lowers. The structural TSO
  * check lowers three guest accesses and checks the fences around them.
  *
  * Author: Elad Raz <e@eladraz.com>
@@ -86,9 +98,10 @@ struct CorpusPin {
 };
 const CorpusPin kPins[] = {
     { "semantics/corpus/baseline64.asm", 600, 600 },
-    { "semantics/corpus/flags64.asm", 3948, 3954 },
+    { "semantics/corpus/flags64.asm", 3948, 3965 },
     { "semantics/corpus/sse_edge.asm", 319, 319 },
     { "semantics/corpus/segments64.asm", 177, 177 },
+    { "semantics/corpus/fxsave64.asm", 15, 15 },
 };
 
 // The single thread pass: the rows of these corpora are legalized with the single
@@ -96,7 +109,7 @@ const CorpusPin kPins[] = {
 // interpreter. The pins are the default pass's lift-back pins of the same rows
 const CorpusPin kSingleThreadPins[] = {
     { "semantics/corpus/baseline64.asm", 600, 600 },
-    { "semantics/corpus/flags64.asm", 3948, 3954 },
+    { "semantics/corpus/flags64.asm", 3948, 3965 },
 };
 
 // The corpus files run with both lowerings of the atomics: the load-exclusive
@@ -157,7 +170,8 @@ struct Slot {
 // A row of the corpus: the instruction, its bytes, the states of its chunk and,
 // for each case, the state it runs, its seed and whether it rebases the states
 struct X86Row {
-    X86Row() : m_bytes(), m_line(0), m_explicit(0), m_x87(false), m_atomic(false),
+    X86Row() : m_bytes(), m_line(0), m_explicit(0), m_x87(false), m_x87State(false),
+               m_mmx(false), m_atomic(false),
                m_rounding(SemanticOperation::ROUND_NEAREST_EVEN), m_flushes(false)
     {
         m_instr[0] = 0;
@@ -178,7 +192,12 @@ struct X86Row {
     // The number of states of the chunk (0: random states)
     uint m_explicit;
     cList<cString> m_states;
+    // An x87 row: its mnemonic or a state token is an x87 one
     bool m_x87;
+    // A state of the row names an x87 register (the states are not applied)
+    bool m_x87State;
+    // The row names an mm register (an alias of the x87 registers: not compared)
+    bool m_mmx;
     // The rounding mode of the states of the row (MXCSR.RC) and whether they
     // set FTZ or DAZ (such rows are skipped)
     SemanticOperation::RoundingMode m_rounding;
@@ -312,12 +331,15 @@ private:
 // The register map of the A64 target: the state is x28, the memory base x27. The
 // general registers, the flags, the selectors and MXCSR at 0x1000 + 8 * id, the
 // xmm registers at 0x3000 + 16 * n (AMD64_REG_XMM8.. follow the first eight), the
-// temporaries at 0x4000 + 16 * n
+// x87 registers fpr0..7 at 0x5000 + 16 * n (the file must be consecutive 16 byte
+// slots), the temporaries at 0x4000 + 16 * n
 class X86A64Layout : public SemanticRegisterMap {
 public:
     virtual bool getTargetRegister(uint, uint&) const { return false; }
     virtual uint getStateOffset(uint guestRegister) const
     {
+        if ((guestRegister >= IA32_REG_FPR0) && (guestRegister <= IA32_REG_FPR7))
+            return 0x5000 + 16 * (guestRegister - IA32_REG_FPR0);
         if ((guestRegister >= IA32_REG_XMM0) && (guestRegister <= IA32_REG_XMM7))
             return 0x3000 + 16 * (guestRegister - IA32_REG_XMM0);
         if ((guestRegister >= AMD64_REG_XMM8) && (guestRegister <= AMD64_REG_XMM15))
@@ -756,6 +778,7 @@ public:
         m_lifter(m_type, IA32SemanticLifter::SEGMENTS_FLAT),
         m_arch(m_lifter.getArchitecture()),
         m_undefined(0),
+        m_isX87Row(false),
         m_exit(loweringdiff::RUN_LABEL),
         m_skipped(0)
     {
@@ -765,6 +788,13 @@ public:
 
     // The number of rows the source skipped (the reasons are the suite's)
     uint skipped() const { return m_skipped; }
+
+    // The x87 rows may leave to a helper exit (the lowering's inline x87 is the
+    // data movement; the other 80-bit operations are one helper exit per guest instruction)
+    virtual bool helperAllowed(const loweringdiff::RowDesc& row) const
+    {
+        return ((const X86Row*)row.m_data)->m_x87;
+    }
 
     virtual ArchitectureDescriptionPtr guest(bool forLowering) const
     {
@@ -807,8 +837,17 @@ public:
         }
         if (data.m_x87)
         {
-            // The x87 state is not compared: the row is skipped with the refusal of
-            // the lowering (a row the lowering accepts fails)
+            // An mm register aliases the x87 registers, and a state token of an x87
+            // register is not applied yet: such a row is skipped. Otherwise the row is
+            // skipped with the refusal of the lowering, or compared (the x87 registers
+            // are in the checks of an accepted row)
+            if (data.m_mmx || data.m_x87State)
+            {
+                reason = cString("not compared: the mm registers alias the x87 registers, "
+                                 "and the x87 state tokens are not applied");
+                m_skipped++;
+                return loweringdiff::ROW_SKIPPED;
+            }
             cString refusal;
             if (lowerRefusal(oracle, refusal))
             {
@@ -816,13 +855,12 @@ public:
                 m_skipped++;
                 return loweringdiff::ROW_SKIPPED;
             }
-            reason = cString("not compared: the x87 state (the mm registers are its aliases)");
-            m_skipped++;
-            return loweringdiff::ROW_SKIPPED;
+            m_isX87Row = true;
         }
         oracle.setFallThroughAddress(ProcessorAddress(addressType(),
                                      ROW_ADDRESS + opcode->getOpcodeSize()));
         m_undefined = m_lifter.classify(opcode).getFlagsUndefined();
+        m_isX87Row = false;
         m_exit = exitKind(oracle);
 
         // The cases: the states whose memory accesses stay in the window
@@ -946,6 +984,16 @@ public:
     {
         const X86Row& data = *(const X86Row*)row.m_data;
         loweringdiff::NanRule nan;
+        // The scalar arithmetic and square root follow the x86 NaN policy exactly
+        // (A64LoweringFloat.cpp): their results are compared bit for bit
+        static const char* const kExact[] = { "addss", "addsd", "subss", "subsd",
+                                              "mulss", "mulsd", "divss", "divsd",
+                                              "sqrtss", "sqrtsd" };
+        for (uint i = 0; i < sizeof(kExact) / sizeof(kExact[0]); i++)
+        {
+            if (strcmp(data.m_mnemonic, kExact[i]) == 0)
+                return nan;
+        }
         const size_t n = strlen(data.m_mnemonic);
         if (n >= 2)
         {
@@ -998,6 +1046,19 @@ public:
             addCheck(checks, (i < 8) ? (IA32_REG_XMM0 + i) : (AMD64_REG_XMM8 + i - 8),
                      loweringdiff::CHECK_VECTOR, name);
         }
+        if (!m_isX87Row)
+            return;
+        // The x87 state: the eight physical registers (80 bits), the status word (its
+        // TOP and condition fields are bits of it), the control word and the tag word
+        for (uint i = 0; i < 8; i++)
+        {
+            char name[16];
+            snprintf(name, sizeof(name), "fpr%u", i);
+            addCheck(checks, IA32_REG_FPR0 + i, loweringdiff::CHECK_EXTENDED, name, 80);
+        }
+        addCheck(checks, IA32_REG_FPU_STATUS, loweringdiff::CHECK_INTEGER, "fpu_status", 16);
+        addCheck(checks, IA32_REG_FPU_CONTROL, loweringdiff::CHECK_INTEGER, "fpu_control", 16);
+        addCheck(checks, IA32_REG_FPU_TAG, loweringdiff::CHECK_INTEGER, "fpu_tag", 8);
     }
 
     virtual const SemanticRegisterMap& registerMap() const { return m_layout; }
@@ -1085,11 +1146,12 @@ private:
     }
 
     static void addCheck(cList<loweringdiff::RegisterCheck>& checks, uint guest,
-                         loweringdiff::CheckKind kind, const char* name)
+                         loweringdiff::CheckKind kind, const char* name, uint bits = 64)
     {
         loweringdiff::RegisterCheck check;
         check.m_guest = guest;
         check.m_kind = kind;
+        check.m_bits = bits;
         strncpy(check.m_name, name, sizeof(check.m_name) - 1);
         check.m_name[sizeof(check.m_name) - 1] = 0;
         checks.append(check);
@@ -1105,6 +1167,8 @@ private:
     X86A64Layout m_layout;
     // The undefined flags of the row, and its exit
     uint32 m_undefined;
+    // The row is an x87 row whose lowering is accepted: the x87 registers are compared
+    bool m_isX87Row;
     loweringdiff::RunKind m_exit;
     // The case inputs of the row's search (the window is written by the search)
     CaseInputs m_scratch;
@@ -1268,7 +1332,10 @@ bool readCorpus(const char* file, bool& is64, cList<X86Row>& rows, CorpusCounts&
             const bool startsToken = (k == 0) || !isalpha((unsigned char)instruction[k - 1]);
             if (startsToken && (instruction[k] == 'm') && (instruction[k + 1] == 'm') &&
                 (instruction[k + 2] >= '0') && (instruction[k + 2] <= '7'))
+            {
                 row.m_x87 = true;
+                row.m_mmx = true;
+            }
         }
 
         // The annotations: each '@state:' starts one state
@@ -1295,7 +1362,7 @@ bool readCorpus(const char* file, bool& is64, cList<X86Row>& rows, CorpusCounts&
                        (*token == '\r'))
                     token++;
                 if (isX87Token(token))
-                    row.m_x87 = true;
+                    row.m_x87 = row.m_x87State = true;
                 while ((*token != 0) && (*token != ' ') && (*token != '\t'))
                     token++;
             }
@@ -1578,7 +1645,8 @@ public:
         cout << "x86-64 TSO fences: 2 loads and 1 store, " << fenced << " fenced, " << words
              << " words checked" << endl;
 
-        // The x87 rows are refused for the 80 bit float (the text the rows are skipped with)
+        // A load of an 80 bit float lowers (the 10 byte move and the ST(0) push); the
+        // rows that need the arithmetic are refused with their reasons (see the x87 tests)
         const char* const x87 = "fld tword [rbx]";
         cBuffer x87Bytes;
         TESTS_ASSERT(assembleText(OpcodeSubsystems::DISASSEMBLER_AMD_64, x87, x87Bytes));
@@ -1603,10 +1671,9 @@ public:
         {
             x87Refusal = cString(exception.getMessage());
         }
-        TESTS_ASSERT(!accepted);
-        cSArray<char> ascii = x87Refusal.getASCIIstring();
-        TESTS_ASSERT(ascii.getBuffer()[0] != 0);
-        cout << "x86-64 x87 refusal: " << ascii.getBuffer() << endl;
+        TESTS_ASSERT(accepted);
+        TESTS_ASSERT(x87Lowered.m_code.getSize() != 0);
+        cout << "x86-64 fld tword lowered: " << x87Lowered.m_code.getSize() << " bytes" << endl;
     }
 
     // The counter stress of the lowered 'lock cmpxchg16b [rdi]' on the host threads, with
@@ -1745,11 +1812,48 @@ public:
         }
     }
 
+    // The x86 NaN policy of the corpora on the native host, with the software policy
+    // (no FEAT_AFP) and with FEAT_AFP (the hardware default NaN). FEAT_AFP runs only where
+    // the processor implements FPCR.AH; elsewhere it says SKIP (the bit is ignored there)
+    void runNanPolicyNative(uint& failures)
+    {
+        const bool hasAfp = cProcessorFeatures::isSupported(cProcessorFeatures::ARM64_AFP);
+        for (uint mode = 0; mode < 2; mode++)
+        {
+            const bool withAfp = (mode == 1);
+            const char* label = withAfp ? "a64 native (FEAT_AFP)" : "a64 native (software NaN)";
+            if (withAfp && !hasAfp)
+            {
+                cout << "x86-64 NaN policy " << label << ": 0 run, 0 failed, 0 skipped "
+                     << "(SKIP: the host has no FEAT_AFP)" << endl;
+                continue;
+            }
+            ArmFeatureSet features;
+            if (withAfp)
+                features.add(ArmFeatures::FEAT_AFP);
+            Totals totals;
+            for (uint i = 0; i < sizeof(kPins) / sizeof(kPins[0]); i++)
+            {
+                const CorpusPin& pin = kPins[i];
+                const char* file = strrchr(pin.m_file, '/') + 1;
+                cList<X86Row> rows;
+                CorpusCounts counts;
+                bool is64 = true;
+                TESTS_ASSERT(readCorpus(pin.m_file, is64, rows, counts));
+                loweringdiff::A64NativeBackend backend;
+                backend.setFeatures(features);
+                runFile(file, is64, true, rows, pin.m_requireNative, backend, label, totals);
+            }
+            failures += totals.m_run - totals.m_passed;
+        }
+    }
+
     virtual void test()
     {
         checkFences();
         uint featureFailures = 0;
         runFeatureFiles(featureFailures);
+        runNanPolicyNative(featureFailures);
         runWideStress(false, featureFailures);
         runWideStress(true, featureFailures);
         TESTS_ASSERT(featureFailures == 0);

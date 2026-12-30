@@ -723,8 +723,9 @@ public:
     // extension or a truncation of the wrong direction, or from a wide source, is refused
     void testRefusals()
     {
-        // The 80 bit float load: the operation and the width are named (the 128 bit and
-        // the 16 bit forms are the wide group's)
+        // The 80 bit float load, move and store are the x87 group's (A64LoweringX87.cpp,
+        // tested there): this group does not claim them, and the lowering accepts them
+        // through that group. The 128 bit and the 16 bit forms are the wide group's
         {
             SemanticBlock block = newBlock();
             const SemanticOperand address = block.newTemporary(SemanticType::integer(64));
@@ -732,12 +733,9 @@ public:
             const SemanticOperand t1 = block.newTemporary(f80);
             block.append(SemanticInstruction(SemanticOperation::OP_LOAD, f80, t1, address));
             bool thrown = false;
-            cString message = lowerFailure(block, thrown);
-            TESTS_ASSERT(thrown);
-            TESTS_ASSERT(message.find(cString("A64 lowering: operation load<80 bits> at guest 0x1000: "))
-                         == 0);
+            lowerFailure(block, thrown);
+            TESTS_ASSERT(!thrown);
         }
-        // An 80 bit float move
         {
             SemanticBlock block = newBlock();
             const SemanticType f80 = SemanticType::floating(SemanticType::FLOAT_EXTENDED);
@@ -745,11 +743,9 @@ public:
             const SemanticOperand t1 = block.newTemporary(f80);
             block.append(SemanticInstruction(SemanticOperation::OP_MOVE, f80, t1, t0));
             bool thrown = false;
-            cString message = lowerFailure(block, thrown);
-            TESTS_ASSERT(thrown);
-            TESTS_ASSERT(message.find(cString("move<80 bits>")) < message.length());
+            lowerFailure(block, thrown);
+            TESTS_ASSERT(!thrown);
         }
-        // A store of an 80 bit float
         {
             SemanticBlock block = newBlock();
             const SemanticType f80 = SemanticType::floating(SemanticType::FLOAT_EXTENDED);
@@ -758,9 +754,8 @@ public:
             block.append(SemanticInstruction(SemanticOperation::OP_STORE, f80, SemanticOperand(),
                                              address, value));
             bool thrown = false;
-            cString message = lowerFailure(block, thrown);
-            TESTS_ASSERT(thrown);
-            TESTS_ASSERT(message.find(cString("store<80 bits>")) < message.length());
+            lowerFailure(block, thrown);
+            TESTS_ASSERT(!thrown);
         }
         // A zero extension into a narrower destination
         {

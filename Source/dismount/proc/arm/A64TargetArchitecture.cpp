@@ -119,5 +119,6 @@ bool A64TargetArchitecture::isSupported(SemanticOperation::Operation operation,
            a64lowering::isSupportedFloatRules(operation, type) ||
            a64lowering::isSupportedWide(operation, type) ||
            a64lowering::isSupportedVector(operation, type) ||
-           a64lowering::isSupportedAtomic(operation, type);
+           a64lowering::isSupportedAtomic(operation, type) ||
+           a64lowering::isSupportedX87(operation, type);
 }

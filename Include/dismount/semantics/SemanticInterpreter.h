@@ -19,6 +19,7 @@
 #include "dismount/semantics/SemanticBlock.h"
 #include "dismount/semantics/ArchitectureDescription.h"
 #include "dismount/semantics/SemanticFloat.h"
+#include "dismount/semantics/SemanticFloatEnvironment.h"
 
 /*
  * A value of the interpreter: up to MAX_BITS bits, stored as little endian
@@ -181,6 +182,22 @@ public:
      */
     ExitReason resume(const SemanticValue& result);
 
+    /*
+     * Execute the IR of one guest instruction of a block (the guestIndex-th
+     * of block.getGuestInstructions()), from its first IR instruction up to
+     * the first IR instruction of the next guest instruction. The state is the
+     * one of the other calls, so a block run guest instruction by guest
+     * instruction gives the state of run(block). The exits are those of run():
+     * a fall through (the end of the instruction) has getNextAddress() of the
+     * next guest instruction, or the fall through address of the block after
+     * the last one. The labels of the instruction must not branch to another
+     * guest instruction (the lifter's labels are local to their instruction)
+     *
+     * Temporaries are not kept from one call to the next
+     */
+    ExitReason runGuestInstruction(const SemanticBlock& block, uint guestIndex,
+                                   uint maxSteps = 0x1000000);
+
     // Return the guest address where execution continues, see ExitReason
     uint64 getNextAddress() const;
     // Return the SemanticOperation::TrapKind of EXIT_TRAP
@@ -234,16 +251,6 @@ public:
                                   uint32 flags);
 
 private:
-    // What commitFloatFlags() decided
-    enum FloatCommit {
-        // Write the result
-        FLOAT_COMMIT_OK,
-        // An unmasked exception with a deferred trap (x87): don't write
-        FLOAT_COMMIT_SUPPRESS,
-        // An unmasked exception which traps now: EXIT_TRAP
-        FLOAT_COMMIT_TRAP
-    };
-
     // Build the floating point environment of an instruction: the rounding
     // mode, the precision control, FTZ and DAZ come from the guest control
     // register for ROUND_DYNAMIC
@@ -255,11 +262,14 @@ private:
      * unmasked one. For FLOAT_COMMIT_TRAP the trap is set up, with the
      * address of the instruction at 'index'
      */
-    FloatCommit commitFloatFlags(const SemanticInstruction& instruction,
-                                 uint32 flags, uint index);
+    SemanticFloatCommit commitFloatFlags(const SemanticInstruction& instruction,
+                                         uint32 flags, uint index);
 
     // Execute from instruction 'index' of m_block
     ExitReason execute(uint index);
+    // Index the instructions and labels of a block (the start of run() and
+    // runGuestInstruction())
+    void prepare(const SemanticBlock& block);
     // Read an operand
     SemanticValue read(const SemanticOperand& operand) const;
     // Write a register or a temporary
@@ -287,6 +297,10 @@ private:
     uint m_resumeIndex;
     // The steps left
     uint m_stepsLeft;
+    // execute() stops before this instruction (0xFFFFFFFF: never), and the
+    // next address of that stop
+    uint m_stopIndex;
+    uint64 m_stopAddress;
     // The results, see the getters
     uint64 m_nextAddress;
     uint m_trapKind;

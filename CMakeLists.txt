@@ -65,6 +65,7 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/semantics/OpcodeClassification.cpp
 	Source/dismount/semantics/ArchitectureDescription.cpp
 	Source/dismount/semantics/SemanticFloat.cpp
+	Source/dismount/semantics/SemanticFloatEnvironment.cpp
 	Source/dismount/semantics/SemanticInterpreter.cpp
 	Source/dismount/semantics/SemanticLifter.cpp
 	Source/dismount/semantics/SemanticLegalizer.cpp
@@ -105,6 +106,8 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/proc/arm/A64LoweringWide.cpp
 	Source/dismount/proc/arm/A64LoweringVector.cpp
 	Source/dismount/proc/arm/A64LoweringAtomic.cpp
+	Source/dismount/proc/arm/A64LoweringX87.cpp
+	Source/dismount/proc/arm/A64LoweringX87Coverage.cpp
 	Source/dismount/proc/arm/ArmSemantics.cpp
 	Source/dismount/proc/arm/ArmSemanticTable.cpp
 	Source/dismount/proc/arm/ArmSemanticLift32.cpp
@@ -310,6 +313,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestA64LoweringCore.cpp
 		tests/TestA64LoweringMemory.cpp
 		tests/TestA64LoweringAtomic.cpp
+		tests/TestA64LoweringX87.cpp
 		tests/TestA64LoweringLitmus.cpp
 		tests/TestA64LoweringAtomicsRiscv.cpp
 		tests/TestA64LoweringAlu.cpp

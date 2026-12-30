@@ -171,6 +171,12 @@
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringAtomic.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringX87.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringX87Coverage.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\riscv\RiscvArchitecture.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -546,6 +552,9 @@
     <ClCompile Include="Source\dismount\semantics\SemanticFloat.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\semantics\SemanticFloatEnvironment.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\semantics\SemanticInterpreter.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -840,6 +849,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Include\dismount\semantics\SemanticFloat.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Include\dismount\semantics\SemanticFloatEnvironment.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Include\dismount\semantics\SemanticInstruction.h">

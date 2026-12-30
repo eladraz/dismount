@@ -50,14 +50,16 @@ bool isRewritten(const ArchitectureDescription* guest,
     return reg.m_isZero || (reg.m_parent != ArchitectureRegister::NO_PARENT);
 }
 
-// Return true for the IA-32 guests (16 and 32 bits). Their x87 status fields
-// (fpu_top, 3 bits; fpu_c0..3, 1 bit) have odd widths: the rule accepts any
-// width for them. The other guests keep their widths
-bool isIA32(const ArchitectureDescription* guest)
+// Return true for the x86 guests (16, 32 and 64 bits, Intel and AMD). Their
+// x87 status fields (fpu_top, 3 bits; fpu_c0..3, 1 bit) have odd widths: the
+// rule accepts any width for them. The other guests keep their widths
+bool isX86Guest(const ArchitectureDescription* guest)
 {
     const OpcodeSubsystems::DisassemblerType type = guest->getType();
     return (type == OpcodeSubsystems::DISASSEMBLER_INTEL_16) ||
-           (type == OpcodeSubsystems::DISASSEMBLER_INTEL_32);
+           (type == OpcodeSubsystems::DISASSEMBLER_INTEL_32) ||
+           (type == OpcodeSubsystems::DISASSEMBLER_INTEL_64) ||
+           (type == OpcodeSubsystems::DISASSEMBLER_AMD_64);
 }
 
 // Return true if the block has an operand the rule rewrites
@@ -228,7 +230,7 @@ SemanticOperand SubRegisterRewrite::readSource(const SemanticOperand& operand)
         // IA-32 an odd field (fpu_top, fpu_c0..3) is a shift and a TRUNCATE,
         // and the TRUNCATE to an odd width is widened by the widening rule
         const uint bits = operand.getType().getTotalBits();
-        const bool isIA32Field = isIA32(m_guest) && (bits >= 1) &&
+        const bool isIA32Field = isX86Guest(m_guest) && (bits >= 1) &&
                                  (bits <= 63) &&
                                  (reg.m_bitOffset + bits <= parent.m_bits);
         if (!isIA32Field && ((bits < 8) || (bits > 64) ||
@@ -260,7 +262,7 @@ void SubRegisterRewrite::insertIntoParent(const ArchitectureRegister& reg,
     const uint P = parent.m_bits;
     const uint B = reg.m_bits;
     const uint O = reg.m_bitOffset;
-    const bool isWidth = isIA32(m_guest) ? ((B >= 1) && (B <= 63)) :
+    const bool isWidth = isX86Guest(m_guest) ? ((B >= 1) && (B <= 63)) :
                          ((B == 8) || (B == 16) || (B == 32));
     const bool isSupported =
         (parent.m_file != ArchitectureRegister::FILE_FLAG) && (P <= 64) &&

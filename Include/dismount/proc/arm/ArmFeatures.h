@@ -175,6 +175,10 @@ public:
         FEAT_FP8DOT2,
         FEAT_FAMINMAX,
         FEAT_LUT,
+        // FPCR.AH (FEAT_AFP, alternate floating-point handling). It has no encoding
+        // of its own: the A64 lowering sets AH in the entry FPCR of the IA-32 guests
+        // when this feature is in the set (see A64Lowering::getEntryFpcr)
+        FEAT_AFP,
 
         // --- The scalable vector extensions of A64 -----------------------
         // SVE (ARMv8.2): z0-z31, p0-p15, ffr, the predicated integer and

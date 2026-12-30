@@ -5,7 +5,9 @@
  * interpreter. Each row is one IA-32 instruction: it is lifted, legalized for
  * the AMD64 target (SemanticLegalizer::legalize) and lowered, and the code runs
  * on the host from the same state that the lifted block runs from in the
- * SemanticInterpreter. The compared state:
+ * SemanticInterpreter. Each row is also run as one guest instruction
+ * (runGuestInstruction): the state and the exit must be those of run().
+ * The compared state:
  *
  *   - the eight general registers (the low 32 bits) and the flags;
  *   - fpr0..7 bytes 0-9 of the valid registers only (the tag bit set; an empty
@@ -1250,6 +1252,7 @@ bool runRow(const char* name, const cBuffer& bytes, const X87Directed* directed,
 
     static uint8 pattern[MEMORY_SIZE];
     static X87Memory interpreted;
+    static X87Memory chained;
     static X87Memory native;
     uint8* stateBlock = new uint8[STATE_SIZE];
     bool isOk = true;
@@ -1262,9 +1265,28 @@ bool runRow(const char* name, const cBuffer& bytes, const X87Directed* directed,
         memcpy(native.m_bytes, pattern, MEMORY_SIZE);
         if (directed != NULL)
             applyDirected(*directed, state, interpreted.m_bytes, native.m_bytes);
+        memcpy(chained.m_bytes, interpreted.m_bytes, MEMORY_SIZE);
         SemanticInterpreter interpreter(architecture, interpreted);
         applyInterpreter(interpreter, state);
         const SemanticInterpreter::ExitReason reason = interpreter.run(lifted);
+        // The same instruction as the one guest instruction of the block
+        // (runGuestInstruction) must end in the same state and exit
+        SemanticInterpreter chainedInterpreter(architecture, chained);
+        applyInterpreter(chainedInterpreter, state);
+        const SemanticInterpreter::ExitReason chainedReason =
+                            chainedInterpreter.runGuestInstruction(lifted, 0);
+        bool isChainedSame = (chainedReason == reason) &&
+            (chainedInterpreter.getNextAddress() == interpreter.getNextAddress()) &&
+            (memcmp(chained.m_bytes, interpreted.m_bytes, MEMORY_SIZE) == 0);
+        for (uint r = 0; isChainedSame && (r < architecture->getRegistersCount()); r++)
+            isChainedSame = (chainedInterpreter.getRegister(r) ==
+                             interpreter.getRegister(r));
+        if (!isChainedSame)
+        {
+            fprintf(stderr, "TestSemanticLoweringX87: %s: runGuestInstruction differs from run\n", name);
+            isOk = false;
+            break;
+        }
         if ((reason == SemanticInterpreter::EXIT_MEMORY_FAULT) ||
             (reason == SemanticInterpreter::EXIT_UNDEFINED))
         {

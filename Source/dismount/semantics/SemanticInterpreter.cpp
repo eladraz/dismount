@@ -19,6 +19,7 @@
 #include "dismount/semantics/SemanticBlock.h"
 #include "dismount/semantics/ArchitectureDescription.h"
 #include "dismount/semantics/SemanticFloat.h"
+#include "dismount/semantics/SemanticFloatEnvironment.h"
 #include "dismount/semantics/SemanticInterpreter.h"
 
 /////////////////////////////////////////////////////////////////////////////
@@ -802,19 +803,6 @@ bool usesFloat(const SemanticInstruction& instruction)
     default:
         return false;
     }
-}
-
-// The environment of an operation without a state: the instruction's
-// rounding mode, dynamic is nearest even
-void defaultFloatEnvironment(const SemanticInstruction& instruction,
-                             SemanticFloat::Environment& environment)
-{
-    environment = SemanticFloat::Environment();
-    if (instruction.getRoundingMode() != SemanticOperation::ROUND_DYNAMIC)
-        environment.m_rounding = instruction.getRoundingMode();
-    if ((instruction.getAttributes() &
-         SemanticInstruction::ATTRIBUTE_X87) != 0)
-        environment.m_nanRule = FloatEnvironment::NAN_LARGER_SIGNIFICAND;
 }
 
 // Evaluate the relation of the condition of a float OP_COMPARE
@@ -1983,6 +1971,8 @@ SemanticInterpreter::SemanticInterpreter(
     m_block(NULL),
     m_resumeIndex(0),
     m_stepsLeft(0),
+    m_stopIndex(0xFFFFFFFF),
+    m_stopAddress(0),
     m_nextAddress(0),
     m_trapKind(0),
     m_trapNumber(0),
@@ -2333,81 +2323,19 @@ void SemanticInterpreter::buildFloatEnvironment(
                             const SemanticInstruction& instruction,
                             SemanticFloat::Environment& environment) const
 {
-    defaultFloatEnvironment(instruction, environment);
     FloatEnvironment guest;
     if (!m_architecture->getFloatEnvironment(instruction.getAttributes(),
                                              guest))
+    {
+        defaultFloatEnvironment(instruction, environment);
         return;
-    const uint64 control = getRegister(guest.m_controlRegister).getWord(0);
-    if (instruction.getRoundingMode() == SemanticOperation::ROUND_DYNAMIC)
-    {
-        if (guest.m_roundingOffset != FloatEnvironment::NO_FIELD)
-            environment.m_rounding = (SemanticOperation::RoundingMode)
-                guest.m_roundingModes[(control >> guest.m_roundingOffset) &
-                                      (((uint64)1 << guest.m_roundingBits) - 1)];
     }
-    if (guest.m_precisionOffset != FloatEnvironment::NO_FIELD)
-    {
-        const uint field = (uint)((control >> guest.m_precisionOffset) & 3);
-        environment.m_precision = (field == 0) ? 24 : ((field == 2) ? 53 : 64);
-    }
-    if (guest.m_flushToZeroOffset != FloatEnvironment::NO_FIELD)
-        environment.m_flushToZero =
-                ((control >> guest.m_flushToZeroOffset) & 1) != 0;
-    if (guest.m_denormalsAreZeroOffset != FloatEnvironment::NO_FIELD)
-        environment.m_denormalsAreZero =
-                ((control >> guest.m_denormalsAreZeroOffset) & 1) != 0;
-    environment.m_nanRule = guest.m_nanRule;
-    environment.m_isDefaultNanNegative = guest.m_isDefaultNanNegative;
-    // The underflow mask
-    const uint underflow = 4;
-    const bool maskBit =
-        (guest.m_maskOffsets[underflow] != FloatEnvironment::NO_FIELD) &&
-        (((control >> guest.m_maskOffsets[underflow]) & 1) != 0);
-    environment.m_isUnderflowUnmasked =
-        (guest.m_trapMode != FloatEnvironment::TRAP_NONE) &&
-        (guest.m_maskOffsets[underflow] != FloatEnvironment::NO_FIELD) &&
-        (guest.m_isMaskSetDisabled ? !maskBit : maskBit);
-    environment.m_isInputFlushSignaled = guest.m_isInputFlushSignaled;
-    environment.m_isFlushInexact = guest.m_isFlushInexact;
-    environment.m_isTininessBeforeRounding = guest.m_isTininessBeforeRounding;
-    environment.m_isMinMaxNanSignaling = guest.m_isMinMaxNanSignaling;
-    environment.m_isAddendNanFirst = guest.m_isAddendNanFirst;
-    if (guest.m_flushToZeroHalfOffset != FloatEnvironment::NO_FIELD)
-    {
-        environment.m_isHalfFlushSeparate = true;
-        environment.m_flushHalfToZero =
-                ((control >> guest.m_flushToZeroHalfOffset) & 1) != 0;
-    }
-    if (guest.m_alternativeHalfOffset != FloatEnvironment::NO_FIELD)
-        environment.m_isAlternativeHalf =
-                ((control >> guest.m_alternativeHalfOffset) & 1) != 0;
-    // The default NaN mode (ARM DN)
-    if ((guest.m_defaultNanOffset != FloatEnvironment::NO_FIELD) &&
-        (((control >> guest.m_defaultNanOffset) & 1) != 0))
-        environment.m_nanRule = FloatEnvironment::NAN_DEFAULT;
-    if ((instruction.getAttributes() &
-         SemanticInstruction::ATTRIBUTE_FLOAT_IEEE_HALF) != 0)
-        environment.m_isAlternativeHalf = false;
-    if ((instruction.getAttributes() &
-         SemanticInstruction::ATTRIBUTE_FLOAT_DEFAULT_NAN) != 0)
-        environment.m_nanRule = FloatEnvironment::NAN_DEFAULT;
-    if ((instruction.getAttributes() &
-         SemanticInstruction::ATTRIBUTE_FLOAT_STANDARD) != 0)
-    {
-        // The standard environment, whatever the control register says (an
-        // explicit rounding mode of the instruction stays)
-        if (instruction.getRoundingMode() == SemanticOperation::ROUND_DYNAMIC)
-            environment.m_rounding = SemanticOperation::ROUND_NEAREST_EVEN;
-        environment.m_flushToZero = true;
-        environment.m_denormalsAreZero = true;
-        environment.m_flushHalfToZero = false;
-        environment.m_isUnderflowUnmasked = false;
-        environment.m_nanRule = FloatEnvironment::NAN_DEFAULT;
-    }
+    buildFloatEnvironmentFromControl(
+        guest, getRegister(guest.m_controlRegister).getWord(0),
+        instruction, environment);
 }
 
-SemanticInterpreter::FloatCommit SemanticInterpreter::commitFloatFlags(
+SemanticFloatCommit SemanticInterpreter::commitFloatFlags(
                             const SemanticInstruction& instruction,
                             uint32 flags, uint index)
 {
@@ -2421,62 +2349,24 @@ SemanticInterpreter::FloatCommit SemanticInterpreter::commitFloatFlags(
 
     SemanticValue status = getRegister(guest.m_statusRegister);
     const uint64 control = getRegister(guest.m_controlRegister).getWord(0);
-    uint32 unmasked = 0;
-    for (uint i = 0; i < SemanticFloatFlags::FLOAT_FLAGS_COUNT; i++)
-    {
-        if ((flags & ((uint32)1 << i)) == 0)
-            continue;
-        // An exception which the architecture doesn't record (RISC-V
-        // denormal operand) or can't unmask is dropped
-        if (guest.m_flagOffsets[i] != FloatEnvironment::NO_FIELD)
-            status.setBits(guest.m_flagOffsets[i], 1, 1);
-        if (guest.m_maskOffsets[i] == FloatEnvironment::NO_FIELD)
-            continue;
-        const bool maskBit = ((control >> guest.m_maskOffsets[i]) & 1) != 0;
-        const bool isMasked = guest.m_isMaskSetDisabled ? maskBit : !maskBit;
-        if (!isMasked)
-            unmasked |= (uint32)1 << i;
-    }
-    if ((unmasked != 0) && (guest.m_trapMode == FloatEnvironment::TRAP_DEFERRED))
-    {
-        if (guest.m_summaryOffset != FloatEnvironment::NO_FIELD)
-            status.setBits(guest.m_summaryOffset, 1, 1);
-        if (guest.m_busyOffset != FloatEnvironment::NO_FIELD)
-            status.setBits(guest.m_busyOffset, 1, 1);
-    }
+    const SemanticFloatCommit commit =
+                    recordFloatFlags(guest, control, flags, status);
     setRegister(guest.m_statusRegister, status);
-    if (unmasked == 0)
-        return FLOAT_COMMIT_OK;
-    if (guest.m_trapMode == FloatEnvironment::TRAP_IMMEDIATE)
+    if (commit == FLOAT_COMMIT_TRAP)
     {
         m_trapKind = SemanticOperation::TRAP_FAULT;
         m_trapNumber = guest.m_trapNumber;
         m_nextAddress = getGuestAddress(index);
-        return FLOAT_COMMIT_TRAP;
     }
-    if (guest.m_trapMode == FloatEnvironment::TRAP_DEFERRED)
-    {
-        // x87: the invalid operation, denormal operand and zero divide
-        // exceptions are faults, the instruction doesn't write its result. The
-        // overflow, underflow and precision exceptions are traps: the result
-        // is written (the masked response, not the scaled result of the
-        // processor for an unmasked overflow or underflow)
-        const uint32 faults = SemanticFloatFlags::FLOAT_INVALID |
-                              SemanticFloatFlags::FLOAT_DENORMAL |
-                              SemanticFloatFlags::FLOAT_DIVIDE_BY_ZERO;
-        if ((unmasked & faults) != 0)
-            return FLOAT_COMMIT_SUPPRESS;
-    }
-    return FLOAT_COMMIT_OK;
+    return commit;
 }
 
 
-SemanticInterpreter::ExitReason SemanticInterpreter::run(
-                                            const SemanticBlock& block,
-                                            uint maxSteps)
+void SemanticInterpreter::prepare(const SemanticBlock& block)
 {
     m_block = &block;
-    m_stepsLeft = maxSteps;
+    m_stopIndex = 0xFFFFFFFF;
+    m_stopAddress = 0;
 
     // The instructions by index, and the positions of the labels
     m_instructions = cArray<const SemanticInstruction*>(
@@ -2502,8 +2392,48 @@ SemanticInterpreter::ExitReason SemanticInterpreter::run(
 
     // The temporaries are written once, in every run
     m_temporaries = cArray<SemanticValue>(block.getTemporariesCount());
+}
 
+SemanticInterpreter::ExitReason SemanticInterpreter::run(
+                                            const SemanticBlock& block,
+                                            uint maxSteps)
+{
+    m_stepsLeft = maxSteps;
+    prepare(block);
     const ExitReason reason = execute(0);
+    setRegister(m_architecture->getProgramCounter(),
+                SemanticValue(m_nextAddress));
+    return reason;
+}
+
+SemanticInterpreter::ExitReason SemanticInterpreter::runGuestInstruction(
+                                            const SemanticBlock& block,
+                                            uint guestIndex, uint maxSteps)
+{
+    const cList<SemanticBlock::GuestInstruction>& guests =
+                                        block.getGuestInstructions();
+    CHECK(guestIndex < guests.length());
+    m_stepsLeft = maxSteps;
+    prepare(block);
+    uint first = 0;
+    uint stop = m_instructions.getSize();
+    uint64 next = block.getFallThroughAddress().getAddress();
+    uint i = 0;
+    for (cList<SemanticBlock::GuestInstruction>::iterator g = guests.begin();
+         g != guests.end(); g++, i++)
+    {
+        if (i == guestIndex)
+            first = (*g).m_firstInstruction;
+        else if (i == guestIndex + 1)
+        {
+            stop = (*g).m_firstInstruction;
+            next = (*g).m_address.getAddress();
+        }
+    }
+    m_stopIndex = stop;
+    m_stopAddress = next;
+    const ExitReason reason = execute(first);
+    m_stopIndex = 0xFFFFFFFF;
     setRegister(m_architecture->getProgramCounter(),
                 SemanticValue(m_nextAddress));
     return reason;
@@ -2531,6 +2461,11 @@ SemanticInterpreter::ExitReason SemanticInterpreter::execute(uint index)
 
     while (index < count)
     {
+        if (index == m_stopIndex)
+        {
+            m_nextAddress = m_stopAddress;
+            return EXIT_FALL_THROUGH;
+        }
         if (m_stepsLeft == 0)
         {
             m_nextAddress = getGuestAddress(index);
@@ -2816,7 +2751,7 @@ SemanticInterpreter::ExitReason SemanticInterpreter::execute(uint index)
                     instruction.getKind() ==
                         SemanticOperation::FLOAT_COMPARE_SIGNALING,
                     floatFlags));
-                const FloatCommit commit = commitFloatFlags(
+                const SemanticFloatCommit commit = commitFloatFlags(
                                         instruction, floatFlags, index);
                 if (commit == FLOAT_COMMIT_TRAP)
                     return EXIT_TRAP;
@@ -2924,7 +2859,7 @@ SemanticInterpreter::ExitReason SemanticInterpreter::execute(uint index)
                     != 0)
                     floatContext.m_flags &= ~(uint32)
                                 SemanticFloatFlags::FLOAT_DENORMAL;
-                const FloatCommit commit = commitFloatFlags(
+                const SemanticFloatCommit commit = commitFloatFlags(
                                 instruction, floatContext.m_flags, index);
                 if (commit == FLOAT_COMMIT_TRAP)
                     return EXIT_TRAP;

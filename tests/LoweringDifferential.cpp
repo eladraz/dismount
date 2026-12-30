@@ -306,6 +306,11 @@ RunResult decodeExit(const uint8* state, uint pcSlot, uint exitSlot, uint64 modu
         result.m_kind = RUN_CALL;
     else if (exitReason == SemanticExit::EXIT_RETURN)
         result.m_kind = RUN_RETURN;
+    else if ((exitReason & 0xFF) == SemanticExit::EXIT_HELPER)
+    {
+        result.m_kind = RUN_HELPER;
+        result.m_helperNumber = exitReason >> SemanticExit::EXIT_HELPER_NUMBER_SHIFT;
+    }
     else if ((exitReason & 0xFF) == SemanticExit::EXIT_TRAP)
     {
         // The trapping instruction's address is the guest address the code was
@@ -538,7 +543,7 @@ bool lowerA64(const SemanticBlock& block, const SemanticRegisterMap& registerMap
             return false;
         }
     }
-    const uint32 entryFpcr = A64Lowering::getEntryFpcr(guest, dynamicMode);
+    const uint32 entryFpcr = A64Lowering::getEntryFpcr(guest, dynamicMode, features);
     cBuffer image;
     A64ImageLayout layout;
     if (!buildA64Image(out, 0, entryFpcr, registerMap.getProgramCounterOffset(),
@@ -1134,7 +1139,7 @@ bool A64NativeBackend::link(const SemanticLoweredBlock& code)
 {
 #ifdef LOWERINGDIFF_A64_NATIVE
     const cString moduleSymbol = A64Lowering().getModuleBaseSymbol();
-    const uint32 entryFpcr = A64Lowering::getEntryFpcr(m_guest, m_dynamicMode);
+    const uint32 entryFpcr = A64Lowering::getEntryFpcr(m_guest, m_dynamicMode, m_features);
     // The layout depends on the block only: it is sized at base 0, then placed
     cBuffer image;
     cString error;
@@ -1188,10 +1193,19 @@ void A64NativeBackend::unlink()
     m_linked = false;
 }
 
+// The features of the lift-back: the host's, without FEAT_AFP. The interpreter
+// has no FPCR.AH, so the lift-back runs the software NaN policy of the lowering
+static ArmFeatureSet liftBackFeatures()
+{
+    ArmFeatureSet features = A64Lowering().getFeatures();
+    features.remove(ArmFeatures::FEAT_AFP);
+    return features;
+}
+
 A64LiftBackBackend::A64LiftBackBackend() :
     m_moduleRelative(false), m_guest(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE),
     m_dynamicMode(SemanticOperation::ROUND_NEAREST_EVEN), m_singleThreaded(false),
-    m_features(A64Lowering().getFeatures()), m_pcSlot(0x100), m_exitSlot(0x110), m_linked(false), m_linkedPcSlot(0),
+    m_features(liftBackFeatures()), m_pcSlot(0x100), m_exitSlot(0x110), m_linked(false), m_linkedPcSlot(0),
     m_linkedExitSlot(0), m_linkedGuest(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE),
     m_linkedDynamicMode(SemanticOperation::ROUND_NEAREST_EVEN)
 {
@@ -1277,7 +1291,7 @@ RunResult A64LiftBackBackend::run(const SemanticLoweredBlock& code, uint8* state
     // The lift-back runs every block it is given: its failures are case failures
     RunResult result;
     result.m_ran = true;
-    const uint32 entryFpcr = A64Lowering::getEntryFpcr(m_guest, m_dynamicMode);
+    const uint32 entryFpcr = A64Lowering::getEntryFpcr(m_guest, m_dynamicMode, m_features);
     if (!m_linked || (m_linkedPcSlot != m_pcSlot) || (m_linkedExitSlot != m_exitSlot) ||
         (m_linkedGuest != m_guest) || (m_linkedDynamicMode != m_dynamicMode) ||
         !sameBlock(m_linkedBlock, code))
@@ -1365,7 +1379,8 @@ RunResult A64LiftBackBackend::run(const SemanticLoweredBlock& code, uint8* state
 LoweringSuite::LoweringSuite(const SuiteConfig& config, RowSource& source,
                              LoweringBackend& backend) :
     m_config(config), m_source(source), m_backend(backend),
-    m_run(0), m_failed(0), m_skipped(0), m_passedRows(0),
+    m_run(0), m_failed(0), m_skipped(0), m_helperRuns(0), m_helperUnchecked(0),
+    m_passedRows(0),
     m_passed(config.m_mnemonicCount), m_rowSkipped(config.m_mnemonicCount),
     m_roundingSkipped(config.m_mnemonicCount)
 {
@@ -1601,6 +1616,9 @@ bool LoweringSuite::compareCase(const RowDesc& row, const SemanticBlock& oracle,
         interpreter.setRegister(input.m_guest, value);
     }
     const SemanticInterpreter::ExitReason reason = interpreter.run(oracle);
+    if (native.m_kind == RUN_HELPER)
+        return compareHelperCase(row, oracle, native, state, inputs, base, checks, nan,
+                                 windowSize, memory.m_bytes, interpreter, reason);
 
     if (!compareExit(row, interpreter, reason, native))
         return false;
@@ -1676,6 +1694,85 @@ bool LoweringSuite::compareExit(const RowDesc& row, const SemanticInterpreter& i
     return true;
 }
 
+// Apply the inputs of a case to an interpreter
+static void applyCaseInputs(SemanticInterpreter& interpreter, const CaseInputs& inputs)
+{
+    for (uint i = 0; i < inputs.m_count; i++)
+    {
+        const RegisterInput& input = inputs.m_inputs[i];
+        SemanticValue value(input.m_lo);
+        if (input.m_bytes == 16)
+            value.setWord(1, input.m_hi);
+        interpreter.setRegister(input.m_guest, value);
+    }
+}
+
+// The lowered code of a row left to a helper exit: the helper of the guest
+// instruction (number 0, the row is one instruction) runs in the runtime. The
+// check is the lowering's part and the helper's part: the exit state is the
+// input state (nothing of the instruction ran natively before the exit; the
+// registers are compared with the inputs), the exit names the next address of
+// the instruction, and SemanticInterpreter::runGuestInstruction over that state
+// gives the registers, the exit and the memory of the oracle run. An exit of
+// the oracle which is a trap or a fault is not dispatched: it is counted
+bool LoweringSuite::compareHelperCase(const RowDesc& row, const SemanticBlock& oracle,
+                                      const RunResult& native, const uint8* state,
+                                      const CaseInputs& inputs, uint64 base,
+                                      const cList<RegisterCheck>& checks, NanRule nan,
+                                      uint windowSize, const uint8* oracleWindow,
+                                      const SemanticInterpreter& interpreter,
+                                      SemanticInterpreter::ExitReason reason)
+{
+    if (!m_source.helperAllowed(row))
+    {
+        reportCase(row, "the lowered code exits to a helper, which the row doesn't allow");
+        return false;
+    }
+    if ((native.m_helperNumber != 0) ||
+        (native.m_address != interpreter.getNextAddress()))
+    {
+        reportCase(row, "the helper exit names another guest instruction or address");
+        return false;
+    }
+    if ((reason != SemanticInterpreter::EXIT_FALL_THROUGH) &&
+        (reason != SemanticInterpreter::EXIT_BRANCH))
+    {
+        m_helperUnchecked++;
+        return true;
+    }
+    WindowCopy beforeMemory(inputs.m_window, windowSize, base);
+    SemanticInterpreter before(m_source.guest(true), beforeMemory);
+    applyCaseInputs(before, inputs);
+    if (!compareRegisters(row, before, state, checks, nan))
+        return false;
+
+    WindowCopy helperMemory(inputs.m_window, windowSize, base);
+    SemanticInterpreter helper(m_source.guest(true), helperMemory);
+    applyCaseInputs(helper, inputs);
+    const SemanticInterpreter::ExitReason helperReason = helper.runGuestInstruction(oracle, 0);
+    if ((helperReason != reason) ||
+        (helper.getNextAddress() != interpreter.getNextAddress()))
+    {
+        reportCase(row, "the helper exit differs from the oracle run");
+        return false;
+    }
+    for (cList<RegisterCheck>::iterator c = checks.begin(); c != checks.end(); c++)
+    {
+        if (helper.getRegister((*c).m_guest) != interpreter.getRegister((*c).m_guest))
+        {
+            reportCase(row, "the helper result differs from the oracle run (a register)");
+            return false;
+        }
+    }
+    if (memcmp(helperMemory.m_bytes, oracleWindow, windowSize) != 0)
+    {
+        reportCase(row, "the helper result differs from the oracle run (the memory)");
+        return false;
+    }
+    m_helperRuns++;
+    return true;
+}
+
 bool LoweringSuite::compareRegisters(const RowDesc& row,
                                      const SemanticInterpreter& interpreter,
                                      const uint8* state,
@@ -1691,12 +1788,21 @@ bool LoweringSuite::compareRegisters(const RowDesc& row,
         memcpy(&actualLo, at, 8);
         if ((*c).m_kind == CHECK_VECTOR)
             memcpy(&actualHi, at + 8, 8);
+        else if ((*c).m_kind == CHECK_EXTENDED)
+        {
+            // The word of an 80 bit value (bytes 8-9); bytes 10-15 are not the value
+            uint16 word = 0;
+            memcpy(&word, at + 8, 2);
+            actualHi = word;
+        }
         const uint64 expectedLo = value.getWord(0);
         const uint64 expectedHi = value.getWord(1);
+        const uint64 lowMask = ((*c).m_bits >= 64) ? ~(uint64)0 :
+                               (((uint64)1 << (*c).m_bits) - 1);
         switch ((*c).m_kind)
         {
         case CHECK_INTEGER:
-            if (actualLo != expectedLo)
+            if ((actualLo & lowMask) != (expectedLo & lowMask))
             {
                 snprintf(message, sizeof(message), "%s differs: native 0x%llx interpreter 0x%llx",
                          (*c).m_name, (unsigned long long)actualLo,
@@ -1738,6 +1844,20 @@ bool LoweringSuite::compareRegisters(const RowDesc& row,
                 return false;
             }
             break;
+        case CHECK_EXTENDED:
+            // The significand exactly, the word as 16 bits (the NaN payloads of an
+            // 80 bit value are not canonical, so the bits are compared)
+            if ((actualLo != expectedLo) || (actualHi != (expectedHi & 0xFFFF)))
+            {
+                snprintf(message, sizeof(message),
+                         "%s differs: native 0x%04llx%016llx interpreter 0x%04llx%016llx",
+                         (*c).m_name, (unsigned long long)actualHi,
+                         (unsigned long long)actualLo, (unsigned long long)(expectedHi & 0xFFFF),
+                         (unsigned long long)expectedLo);
+                reportCase(row, message);
+                return false;
+            }
+            break;
         }
     }
     return true;
@@ -1752,6 +1872,9 @@ void LoweringSuite::report()
 {
     cout << m_config.m_rowsLabel << ": " << m_run << " run, " << m_failed << " failed, "
          << m_skipped << " skipped" << endl;
+    if ((m_helperRuns != 0) || (m_helperUnchecked != 0))
+        cout << m_config.m_rowsLabel << ": helper exits " << m_helperRuns << " checked, "
+             << m_helperUnchecked << " of a trap or a fault (not dispatched)" << endl;
     for (uint i = 0; i < m_config.m_mnemonicCount; i++)
     {
         cout << m_config.m_label << " coverage: " << m_config.m_mnemonics[i] << " "

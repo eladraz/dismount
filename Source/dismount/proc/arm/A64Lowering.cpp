@@ -185,7 +185,9 @@ bool BlockLowering::lowerOperation(const SemanticInstruction& instruction)
 {
     m_instruction = &instruction;
     m_leaves = false;
-    if (lowerCore(instruction) || lowerMemory(instruction) ||
+    // lowerX87 first: a guest instruction with an 80-bit operation which is not
+    // inline is one helper exit, and no other group may lower its operations
+    if (lowerX87(instruction) || lowerCore(instruction) || lowerMemory(instruction) ||
         lowerModule(instruction) ||
         lowerAlu(instruction) || lowerInteger(instruction) ||
         lowerFloat(instruction) || lowerConvert(instruction) ||
@@ -603,13 +605,16 @@ bool BlockLowering::lowerCore(const SemanticInstruction& instruction)
 }
 
 // The default features: FEAT_LSE when the host processor implements it (the
-// atomics of the lowered code then run on the host the code is for), else none.
-// Code lowered for another host sets its features explicitly
+// atomics of the lowered code then run on the host the code is for), and
+// FEAT_AFP when it implements FPCR.AH (the x86 NaN policy then uses it), else
+// none. Code lowered for another host sets its features explicitly
 static ArmFeatureSet hostFeatures()
 {
     ArmFeatureSet features;
     if (cProcessorFeatures::isSupported(cProcessorFeatures::ARM64_ATOMICS))
         features.add(ArmFeatures::FEAT_LSE);
+    if (cProcessorFeatures::isSupported(cProcessorFeatures::ARM64_AFP))
+        features.add(ArmFeatures::FEAT_AFP);
     return features;
 }
 
@@ -727,6 +732,13 @@ void A64Lowering::lower(const SemanticBlock& block,
 uint32 A64Lowering::getEntryFpcr(OpcodeSubsystems::DisassemblerType guest,
                                  SemanticOperation::RoundingMode dynamicMode)
 {
+    return getEntryFpcr(guest, dynamicMode, ArmFeatureSet());
+}
+
+uint32 A64Lowering::getEntryFpcr(OpcodeSubsystems::DisassemblerType guest,
+                                 SemanticOperation::RoundingMode dynamicMode,
+                                 const ArmFeatureSet& features)
+{
     uint32 dn = 0;
     switch (guest)
     {
@@ -744,8 +756,14 @@ uint32 A64Lowering::getEntryFpcr(OpcodeSubsystems::DisassemblerType guest,
                    cString("A64 lowering: the guest has no entry FPCR").getBuffer(),
                    EXCEPTION_FAILED);
     }
-    // RMode in bits 23:22; FZ (bit 24) and AH (bit 1) stay 0
-    return (a64lowering::getRoundingField(dynamicMode) << 22) | dn;
+    // AH (bit 1) only for the IA-32 and AMD64 guests, with FEAT_AFP
+    uint32 ah = 0;
+    if (features.has(ArmFeatures::FEAT_AFP) &&
+        ((guest == OpcodeSubsystems::DISASSEMBLER_INTEL_32) ||
+         (guest == OpcodeSubsystems::DISASSEMBLER_AMD_64)))
+        ah = 1u << 1;
+    // RMode in bits 23:22; FZ (bit 24) stays 0
+    return (a64lowering::getRoundingField(dynamicMode) << 22) | dn | ah;
 }
 
 void A64Lowering::patchFixup(cBuffer& code,

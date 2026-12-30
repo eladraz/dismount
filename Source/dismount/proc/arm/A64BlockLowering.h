@@ -80,6 +80,8 @@ bool isSupportedVector(SemanticOperation::Operation operation,
                        const SemanticType& type);
 bool isSupportedAtomic(SemanticOperation::Operation operation,
                        const SemanticType& type);
+bool isSupportedX87(SemanticOperation::Operation operation,
+                    const SemanticType& type);
 
 /*
  * The RMode field (bits 23:22 of FPCR) of a rounding mode: nearest even 0,
@@ -297,6 +299,16 @@ protected:
     bool lowerWide(const SemanticInstruction& instruction);
     bool lowerVector(const SemanticInstruction& instruction);
     bool lowerAtomic(const SemanticInstruction& instruction);
+    bool lowerX87(const SemanticInstruction& instruction);
+
+    // The x87 helpers of lowerX87() (A64LoweringX87.cpp): the 10 bytes of a
+    // slot to x10 (the qword) and x11 (the word), and back; the address of
+    // ST(index) into x14 (x13 and x15 are used)
+    void loadExtended(uint offset);
+    void storeExtended(uint offset);
+    void x87RegisterAddress(const SemanticOperand& file,
+                            const SemanticOperand& index,
+                            const SemanticOperand& count);
 
     // The emitter: every instruction word of the block
     a64::A64Emitter m_emitter;

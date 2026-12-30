@@ -84,7 +84,11 @@
  *      DN (bit 25) is 1 for a RISC-V guest (the default NaN is the canonical
  *        one, which is bit exact with the RISC-V result), and 0 for an ARM or
  *        an IA-32 guest (the NaN propagates its payload, as the guest does).
- *      FZ (bit 24) is 0 (denormals are not flushed) and AH (bit 1) is 0.
+ *      FZ (bit 24) is 0 (denormals are not flushed) and AH (bit 1) is 0, or 1
+ *        for an IA-32 or AMD64 guest when FEAT_AFP is in the features
+ *        (getEntryFpcr(guest, mode, features)): the default NaN is the x86 one
+ *        in hardware. The rounding bracket below saves and restores FPCR as a
+ *        whole, so AH is kept inside the block.
  *    An IR instruction whose rounding mode is static and has no encoded form
  *    saves FPCR in x16, writes its RMode into x17, runs, and restores FPCR
  *    from x16 (beginStaticRounding() and endStaticRounding()). No other FPCR
@@ -110,7 +114,8 @@
  *        dynamic rounding mode of the register to getEntryFpcr(guest,
  *        dynamicMode).
  *    (iii) Only the fields of getEntryFpcr() are taken from the guest: RMode
- *        from the dynamic rounding mode, DN for RISC-V only, FZ = 0 and AH = 0.
+ *        from the dynamic rounding mode, DN for RISC-V only, FZ = 0 and AH = 0
+ *        (AH = 1 for the IA-32 and AMD64 guests with FEAT_AFP, see above).
  *        The guest's flush to zero (ARM FZ, MXCSR FTZ), denormals are zero
  *        (MXCSR DAZ), FZ16, AH and the ARM DN bit are not propagated: a block
  *        whose entry state sets one of them runs in the interpreter. A RISC-V
@@ -239,7 +244,10 @@
  *  Features
  *    setFeatures() chooses the instructions of the atomics and of the
  *    acquire loads: FEAT_LSE (the atomic memory operations), FEAT_LRCPC (ldapr),
- *    FEAT_FP16 (half precision). The default depends on the host: FEAT_LSE when
+ *    FEAT_FP16 (half precision), and FEAT_AFP (the NaN policy of the IA-32 and
+ *    AMD64 guests, see getEntryFpcr and A64LoweringFloat.cpp: without it the
+ *    NaN results are made exact in software). The default depends on the host:
+ *    FEAT_AFP when the processor implements FPCR.AH, FEAT_LSE when
  *    the processor this process runs on implements it (cProcessorFeatures
  *    ARM64_ATOMICS), else none, and then the baseline ARMv8.0 forms
  *    (load-exclusive and store-exclusive loops, ldar and stlr). Code lowered
@@ -345,6 +353,20 @@ public:
      */
     static uint32 getEntryFpcr(OpcodeSubsystems::DisassemblerType guest,
                                SemanticOperation::RoundingMode dynamicMode);
+
+    /*
+     * The same, for the features of the lowering (setFeatures). With
+     * FEAT_AFP, the IA-32 and AMD64 guests get AH (bit 1) set: the default NaN
+     * of an invalid operation is then the negative one of those guests, in
+     * hardware. The other guests keep AH clear. Only a host which implements
+     * FEAT_AFP may run such code (the bit is RES0 elsewhere, and the default
+     * NaN is then the A64 one)
+     *
+     * Throw exception as getEntryFpcr(guest, dynamicMode)
+     */
+    static uint32 getEntryFpcr(OpcodeSubsystems::DisassemblerType guest,
+                               SemanticOperation::RoundingMode dynamicMode,
+                               const ArmFeatureSet& features);
 
     /*
      * Write one reference of lowered code: the field at dep.m_offset of 'code'

@@ -41,6 +41,7 @@ libdismount_la_SOURCES = Source/dismount/DefaultOpcodeDataFormatter.cpp         
                          Source/dismount/semantics/OpcodeClassification.cpp     \
                          Source/dismount/semantics/ArchitectureDescription.cpp  \
                          Source/dismount/semantics/SemanticFloat.cpp            \
+                         Source/dismount/semantics/SemanticFloatEnvironment.cpp \
                          Source/dismount/semantics/SemanticInterpreter.cpp      \
                          Source/dismount/semantics/SemanticLifter.cpp           \
                          Source/dismount/semantics/SemanticLegalizer.cpp        \
@@ -80,6 +81,8 @@ libdismount_la_SOURCES = Source/dismount/DefaultOpcodeDataFormatter.cpp         
                          Source/dismount/proc/arm/A64LoweringWide.cpp \
                          Source/dismount/proc/arm/A64LoweringVector.cpp \
                          Source/dismount/proc/arm/A64LoweringAtomic.cpp \
+                         Source/dismount/proc/arm/A64LoweringX87.cpp \
+                         Source/dismount/proc/arm/A64LoweringX87Coverage.cpp \
                          Source/dismount/proc/riscv/RiscvArchitecture.cpp \
                          Source/dismount/proc/riscv/RiscvSemantics.cpp \
                          Source/dismount/proc/riscv/RiscvSemanticTable.cpp \

@@ -46,7 +46,10 @@ namespace loweringdiff {
 // How a run left the code: to a guest label (a fall through, or a branch to a
 // constant address), or to a guest address by a branch, call or return, or a
 // trap. RUN_UNKNOWN is an exit the backend can't name (never expected)
-enum RunKind { RUN_LABEL, RUN_BRANCH, RUN_CALL, RUN_RETURN, RUN_TRAP, RUN_UNKNOWN };
+// RUN_HELPER: the code left to a helper exit (the runtime completes the guest
+// instruction, see compareHelperCase)
+enum RunKind { RUN_LABEL, RUN_BRANCH, RUN_CALL, RUN_RETURN, RUN_TRAP, RUN_UNKNOWN,
+               RUN_HELPER };
 
 // The size of the state a case clears, the buffer the state lives in (at least
 // the clear and the temporaries of the layouts), the cases of a row, the largest
@@ -75,7 +78,7 @@ public:
 // The outcome of a run of lowered code
 struct RunResult {
     RunResult() : m_ran(false), m_error(NULL), m_kind(RUN_UNKNOWN), m_address(0),
-                  m_trapKind(0), m_trapNumber(0) {}
+                  m_trapKind(0), m_trapNumber(0), m_helperNumber(0) {}
     // False when the host gave no code to run (no run happened)
     bool m_ran;
     // A failure of the run itself (the code could not be followed to its exit,
@@ -88,6 +91,8 @@ struct RunResult {
     // The kind and the number of a trap (RUN_TRAP)
     uint64 m_trapKind;
     uint64 m_trapNumber;
+    // The helper number of a helper exit (RUN_HELPER)
+    uint64 m_helperNumber;
 };
 
 /*
@@ -388,15 +393,18 @@ struct RowDesc {
 // The outcome of the checks of a row before its cases
 enum RowStatus { ROW_OK, ROW_SKIPPED, ROW_FAILED };
 
-// How a register is compared: an integer (exact), a flag (bit 0), a 128 bit
-// vector (with the NaN rule of the row) or a 64 bit float (its NaN class)
-enum CheckKind { CHECK_INTEGER, CHECK_FLAG, CHECK_VECTOR, CHECK_FLOAT };
+// How a register is compared: an integer (exact, of m_bits bits), a flag (bit 0),
+// a 128 bit vector (with the NaN rule of the row), a 64 bit float (its NaN class)
+// or an 80 bit extended value (its 64 bit significand and the 16 bit word)
+enum CheckKind { CHECK_INTEGER, CHECK_FLAG, CHECK_VECTOR, CHECK_FLOAT, CHECK_EXTENDED };
 
 // A register compared after a run, with its name for the messages
 struct RegisterCheck {
-    RegisterCheck() : m_guest(0), m_kind(CHECK_INTEGER) { m_name[0] = 0; }
+    RegisterCheck() : m_guest(0), m_kind(CHECK_INTEGER), m_bits(64) { m_name[0] = 0; }
     uint m_guest;
     CheckKind m_kind;
+    // The width of a CHECK_INTEGER (the other bits of the slot are not compared)
+    uint m_bits;
     char m_name[16];
 };
 
@@ -464,6 +472,9 @@ public:
     virtual RunKind expectedExit(const RowDesc& row) const = 0;
     // The NaN rule of the vector results of a row
     virtual NanRule nanRule(const RowDesc& row) const = 0;
+    // True when the lowering may leave a row to a helper exit (the row's guest
+    // instruction is completed by SemanticInterpreter::runGuestInstruction)
+    virtual bool helperAllowed(const RowDesc& row) const { (void)row; return false; }
     // Does a refusal of the legalizer or the lowering skip the row (reason set)
     virtual bool refusalSkip(const RowDesc& row, const cString& refusal,
                              cString& reason) const = 0;
@@ -546,6 +557,14 @@ private:
     bool compareRegisters(const RowDesc& row, const SemanticInterpreter& interpreter,
                           const uint8* state, const cList<RegisterCheck>& checks,
                           NanRule nan);
+    // A case whose code left to a helper exit (RUN_HELPER): see the definition
+    bool compareHelperCase(const RowDesc& row, const SemanticBlock& oracle,
+                           const RunResult& native, const uint8* state,
+                           const CaseInputs& inputs, uint64 base,
+                           const cList<RegisterCheck>& checks, NanRule nan,
+                           uint windowSize, const uint8* oracleWindow,
+                           const SemanticInterpreter& interpreter,
+                           SemanticInterpreter::ExitReason reason);
 
     const SuiteConfig& m_config;
     RowSource& m_source;
@@ -554,6 +573,9 @@ private:
     uint m_run;
     uint m_failed;
     uint m_skipped;
+    // The helper exits checked, and the ones of an interpreter trap or fault (not checked)
+    uint m_helperRuns;
+    uint m_helperUnchecked;
     uint m_passedRows;
     // The passing, skipped and rounding refused rows of each mnemonic
     cSArray<uint> m_passed;
