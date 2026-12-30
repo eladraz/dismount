@@ -92,12 +92,13 @@ void BinaryDependencies::deserialize(basicInput& inputStream)
     for (uint j = 0; j < length; j++)
     {
         cString name = inputStream.readUnicodeNullString();
-        int16 i; uint16 u;
+        int16 i;
+        uint32 u;
         uint8 u8;
         DependencyObject obj(name, 0, 0, DEP_LABEL, 0, false, 0, false);
 
-        inputStream.streamReadUint16(u); obj.m_position = u;
-        inputStream.streamReadUint16(u); obj.m_length = u;
+        inputStream.streamReadUint32(u); obj.m_position = u;
+        inputStream.streamReadUint32(u); obj.m_length = u;
         inputStream.streamReadInt16 (i); obj.m_fixOffset = i;
         inputStream.streamReadUint8(u8);  obj.m_shiftRightCount = u8;
         inputStream.streamReadUint8(u8);  obj.m_shouldAddExistValue = (u8 != 0);
@@ -120,8 +121,8 @@ void BinaryDependencies::serialize(basicOutput& outputStream) const
     {
         const DependencyObject& obj = *i;
         outputStream.writeUnicodeNullString(obj.m_name);
-        outputStream.streamWriteUint16(obj.m_position);
-        outputStream.streamWriteUint16(obj.m_length);
+        outputStream.streamWriteUint32(obj.m_position);
+        outputStream.streamWriteUint32(obj.m_length);
         outputStream.streamWriteInt16(obj.m_fixOffset);
         outputStream.streamWriteUint8(obj.m_shiftRightCount);
         outputStream.streamWriteUint8(obj.m_shouldAddExistValue ? 1 : 0);
