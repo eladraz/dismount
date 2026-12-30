@@ -21,10 +21,12 @@
  *
  * NaN policy (the one of RV64LoweringFloat.cpp): a RISC-V guest gets the canonical
  * NaN. A round writes it itself (its NaN branch); a conversion gets it from fcvt,
- * so no fix-up is emitted. An ARM or IA-32 guest gets the NaN the interpreter gives
- * for one NaN operand: quieted, the sign and the payload kept, the payload
- * truncated to the top fraction bits when the width shrinks, as the packing of
- * the interpreter does (emitPropagatedNan).
+ * so no fix-up is emitted. An ARM, IA-32 or AMD64 guest gets the NaN the
+ * interpreter gives for one NaN operand: quieted, the sign and the payload kept,
+ * the payload truncated to the top fraction bits when the width shrinks, as the
+ * packing of the interpreter does (emitPropagatedNan). A conversion makes no NaN
+ * from a number, so the x86 default NaN of RV64LoweringFloat.cpp does not arise
+ * here: the one rule covers both.
  *
  * Float to integer (OP_FLOAT_TO_SIGNED / OP_FLOAT_TO_UNSIGNED), results of 8, 16,
  * 32 and 64 bits. The source is multiplied by 2^fbits (exact), converted by fcvt.l

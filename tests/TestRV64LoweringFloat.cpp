@@ -707,16 +707,17 @@ public:
             TESTS_ASSERT(decodes(wordAt(fusedResult.m_code, i)));
     }
 
-    // The NaN rows of an ARM fused multiply-add, run on the lowering's code: the
-    // expected bits are the ARM rule (the interpreter's: an invalid product
+    // The NaN rows of an ARM and an x86 fused multiply-add, run on the lowering's
+    // code: the expected bits are the interpreter's. The ARM rule: an invalid product
     // (infinity times zero) gives the default NaN unless the addend is a signaling
     // NaN; otherwise the addend is picked first, then the multiplicands, the first
-    // signaling NaN of the order else the first NaN, quieted). The rows run on the
+    // signaling NaN of the order else the first NaN, quieted. The rows run on the
     // lift-back backend on every host, and on the native backend where it runs
     void testNanRows()
     {
         struct NanRow
         {
+            bool m_isX86;
             uint m_bits;
             uint64 m_a;
             uint64 m_b;
@@ -724,22 +725,38 @@ public:
             uint64 m_expected;
         };
         const uint64 inf64 = 0x7ff0000000000000ULL;
+        const uint64 one64 = 0x3ff0000000000000ULL;
         const NanRow rows[] = {
             // Invalid product with a quiet NaN addend: the default NaN
-            { 64, 0, inf64, 0x7ff8000000000005ULL, 0x7ff8000000000000ULL },
-            { 32, 0, 0x7f800000ULL, 0x7fc00005ULL, 0x7fc00000ULL },
+            { false, 64, 0, inf64, 0x7ff8000000000005ULL, 0x7ff8000000000000ULL },
+            { false, 32, 0, 0x7f800000ULL, 0x7fc00005ULL, 0x7fc00000ULL },
             // Invalid product with a signaling NaN addend: the addend, quieted
-            { 64, 0, inf64, 0x7ff0000000000001ULL, 0x7ff8000000000001ULL },
+            { false, 64, 0, inf64, 0x7ff0000000000001ULL, 0x7ff8000000000001ULL },
             // The addend is picked before the multiplicands, even when it is quiet
-            { 64, 0x7ff8000000000001ULL, 0x3ff0000000000000ULL, 0x7ff8000000000002ULL,
+            { false, 64, 0x7ff8000000000001ULL, 0x3ff0000000000000ULL, 0x7ff8000000000002ULL,
               0x7ff8000000000002ULL },
             // No signaling NaN in the addend: the signaling multiplicand, quieted
-            { 64, 0x7ff0000000000001ULL, 0x3ff0000000000000ULL, 0x7ff8000000000002ULL,
+            { false, 64, 0x7ff0000000000001ULL, 0x3ff0000000000000ULL, 0x7ff8000000000002ULL,
               0x7ff8000000000001ULL },
             // A quiet NaN multiplicand of a single precision value keeps its payload
-            { 32, 0x7fc00001ULL, 0x3f800000ULL, 0x3f800000ULL, 0x7fc00001ULL },
+            { false, 32, 0x7fc00001ULL, 0x3f800000ULL, 0x3f800000ULL, 0x7fc00001ULL },
             // Infinity minus infinity in the addition: no NaN operand, the default NaN
-            { 64, inf64, 0x3ff0000000000000ULL, 0xfff0000000000000ULL, 0x7ff8000000000000ULL }
+            { false, 64, inf64, 0x3ff0000000000000ULL, 0xfff0000000000000ULL, 0x7ff8000000000000ULL },
+            // x86: a NaN addend is the result also for the invalid product,
+            // quieted; without a NaN operand it is the negative default NaN
+            { true, 64, 0, inf64, 0x7ff8000000000005ULL, 0x7ff8000000000005ULL },
+            { true, 32, 0x7f800000ULL, 0, 0x7f800005ULL, 0x7fc00005ULL },
+            { true, 64, 0, inf64, one64, 0xfff8000000000000ULL },
+            // x86: the first NaN operand in source order, quieted, signaling or not
+            { true, 64, 0x7ff8000000000004ULL, 0x7ff0000000000001ULL, one64,
+              0x7ff8000000000004ULL },
+            { true, 64, one64, 0x7ff8000000000001ULL, 0x7ff0000000000002ULL,
+              0x7ff8000000000001ULL },
+            { true, 32, 0x3f800000ULL, 0x3f800000ULL, 0x7f800003ULL, 0x7fc00003ULL },
+            // x86: a NaN addend of an infinite product which is valid
+            { true, 64, inf64, one64, 0x7ff8000000000006ULL, 0x7ff8000000000006ULL },
+            // x86: infinity minus infinity
+            { true, 64, inf64, one64, 0xfff0000000000000ULL, 0xfff8000000000000ULL }
         };
         const uint rowCount = sizeof(rows) / sizeof(rows[0]);
 
@@ -761,12 +778,15 @@ public:
                 continue;
             }
             backend.setModuleRelative(false);
-            backend.setGuest(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE);
             for (uint r = 0; r < rowCount; r++)
             {
                 const NanRow& row = rows[r];
                 const SemanticType type = floatOf(row.m_bits);
-                SemanticBlock block = newBlock(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE);
+                const OpcodeSubsystems::DisassemblerType guest = row.m_isX86 ?
+                        OpcodeSubsystems::DISASSEMBLER_AMD_64 :
+                        OpcodeSubsystems::DISASSEMBLER_ARM_64_LE;
+                backend.setGuest(guest);
+                SemanticBlock block = newBlock(guest);
                 SemanticInstruction fused(SemanticOperation::OP_FLOAT_MULTIPLY_ADD, type,
                     SemanticOperand::temporary(3, type),
                     SemanticOperand::temporary(0, type),

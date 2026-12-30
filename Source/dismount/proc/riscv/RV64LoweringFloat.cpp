@@ -14,11 +14,11 @@
  * NaN policy (the A64 back end's, bit for bit):
  *   A RISC-V guest gets the hardware result: the canonical NaN, which is the
  *   RISC-V result.
- *   An ARM or IA-32 guest gets the result of the A64 hardware with
- *   FPCR.DN = 0, which the guest also gives: a NaN operand is propagated and
- *   quieted, and the default NaN is the positive canonical one. RISC-V
- *   canonicalises every NaN, so the lowering adds the selection after the
- *   operation (emitNanPropagation). The choice is the interpreter's
+ *   An ARM guest gets the result of the A64 hardware with FPCR.DN = 0, which
+ *   the guest also gives: a NaN operand is propagated and quieted, and the
+ *   default NaN is the positive canonical one. RISC-V canonicalises every NaN,
+ *   so the lowering adds the selection after the operation
+ *   (emitNanPropagation). The choice is the interpreter's
  *   NAN_SIGNALING_FIRST rule: the first signaling NaN operand in source order,
  *   else the first NaN operand, quieted by OR-ing the quiet bit (the payload is
  *   kept). For a fused multiply-add the order is addend, multiplicand,
@@ -27,6 +27,13 @@
  *   each operand with fclass (bit 8 signaling, bit 9 quiet, bits 0 and 7 the
  *   infinities, bits 3 and 4 the zeros) and moves the bits through the integer
  *   scratch, so a float never leaves its width (f32 uses fmv.w.x only).
+ *   An IA-32 or AMD64 guest gets the x86 policy of the A64 back end, in its
+ *   software form (RISC-V has no FPCR.AH, so the FEAT_AFP path does not apply):
+ *   an invalid operation gives the negative quiet NaN (0xFFC00000 and
+ *   0xFFF8000000000000), and a NaN operand is propagated with the first operand
+ *   taking precedence, quieted (emitX86Nan). This covers add, subtract,
+ *   multiply, divide, square root and the fused multiply-add (a NaN addend
+ *   is returned also when the product is infinity times zero).
  *
  * Flags: fflags are not maintained (parity with the A64 lowering). The compare
  * boolean is the same for the quiet and the signaling forms, so feq, flt and
@@ -67,7 +74,8 @@
  * Register contract of the group: f0, f1, f2 are the operands and f3 the
  * result of the arithmetic; a0, a1, a2 are the integer scratch of the operand
  * loads; t0, t1 the compare boolean and the select; t2, t3, t4 and a3 the
- * NaN selection. Nothing is kept between IR instructions.
+ * NaN selection; t6 the constant scratch of the NaN selection. Nothing is kept
+ * between IR instructions.
  *
  * Author: Elad Raz <e@eladraz.com>
  */
@@ -87,6 +95,7 @@ const uint32 CLASS_INFINITY = 0x81;     // -infinity (bit 0) and +infinity (bit 
 const uint32 CLASS_ZERO = 0x18;         // -zero (bit 3) and +zero (bit 4)
 const uint32 CLASS_SIGNALING = 0x100;   // a signaling NaN (bit 8)
 const uint32 CLASS_QUIET = 0x200;       // a quiet NaN (bit 9)
+const uint32 CLASS_NAN = 0x300;         // a signaling or a quiet NaN (bits 8, 9)
 
 // The bits of a scalar float of single or double precision, 0 for the others
 // (f16, f80, the vector floats)
@@ -123,6 +132,12 @@ uint64 quietBitOf(uint bits)
 uint64 defaultNanOf(uint bits)
 {
     return (bits == 64) ? (uint64)0x7FF8000000000000ULL : (uint64)0x7FC00000ULL;
+}
+
+// The default NaN of the IA-32 and AMD64 guests: negative, quiet, zero payload
+uint64 x86DefaultNanOf(uint bits)
+{
+    return (bits == 64) ? (uint64)0xFFF8000000000000ULL : (uint64)0xFFC00000ULL;
 }
 
 // The rounding field of an operation: the mode, or DYN for ROUND_DYNAMIC
@@ -200,11 +215,12 @@ bool emitCompare(rv64::RV64Emitter& e, rv64::FpFormat fmt,
 }
 
 /*
- * The NaN selection of an ARM or IA-32 guest, after the hardware operation
- * wrote f3. 'count' sources are in f0..f2 (in source order) and 'order' is the
- * order of the selection. 'isFused' is the multiply-add: its invalid product
- * (infinity times zero) keeps the hardware default NaN unless the addend
- * (source 2) is a signaling NaN. Clobbers t0-t4 and a3.
+ * The ARM NaN selection of an ARM guest after the hardware operation wrote f3.
+ * 'count' sources are in f0..f2 (in source order) and 'order' is the order of
+ * the selection.
+ * 'isFused' is the multiply-add: its invalid product (infinity times zero)
+ * keeps the hardware default NaN unless the addend (source 2) is a signaling
+ * NaN. Clobbers t0-t4, t6 and a3.
  */
 void emitNanPropagation(rv64::RV64Emitter& e, uint bits, uint count,
                         const uint* order, bool isFused)
@@ -270,6 +286,67 @@ void emitNanPropagation(rv64::RV64Emitter& e, uint bits, uint count,
         e.fmvToInt(fmt, rv64::T0, (rv64::FReg)k);
         e.j(merge);
     }
+    e.bind(merge);
+    e.moveImmediate(rv64::T1, quietBitOf(bits), rv64::T6);
+    e.op(rv64::RegOp::OR, rv64::T0, rv64::T0, rv64::T1);
+    e.fmvFromInt(fmt, rv64::F3, rv64::T0);
+    e.bind(done);
+}
+
+/*
+ * The x86 NaN selection (IA-32 and AMD64) after the hardware operation wrote f3
+ * from f0 and, when count is 2 or 3, f1 and f2. The first operand that is a NaN
+ * (in source order) is chosen and quieted: the operands are tested first, so a
+ * NaN result without a NaN operand (an invalid operation) is the negative
+ * default NaN. count 3 is the fused multiply-add: a NaN addend (f2) is chosen
+ * also when the product is invalid (infinity times zero). Clobbers t0-t4 and t6.
+ */
+void emitX86Nan(rv64::RV64Emitter& e, uint bits, uint count)
+{
+    const rv64::FpFormat fmt = fmtOf(bits);
+    const rv64::Label pickFirst = e.newLabel();
+    const rv64::Label pickSecond = e.newLabel();
+    const rv64::Label pickThird = e.newLabel();
+    const rv64::Label merge = e.newLabel();
+    const rv64::Label done = e.newLabel();
+    e.fclass(fmt, rv64::T2, rv64::F0);
+    e.opImm(rv64::ImmOp::ANDI, rv64::T0, rv64::T2, CLASS_NAN);
+    e.branch(rv64::BranchOp::BNE, rv64::T0, rv64::ZERO, pickFirst);
+    if (count >= 2)
+    {
+        e.fclass(fmt, rv64::T3, rv64::F1);
+        e.opImm(rv64::ImmOp::ANDI, rv64::T0, rv64::T3, CLASS_NAN);
+        e.branch(rv64::BranchOp::BNE, rv64::T0, rv64::ZERO, pickSecond);
+    }
+    if (count == 3)
+    {
+        e.fclass(fmt, rv64::T4, rv64::F2);
+        e.opImm(rv64::ImmOp::ANDI, rv64::T0, rv64::T4, CLASS_NAN);
+        e.branch(rv64::BranchOp::BNE, rv64::T0, rv64::ZERO, pickThird);
+    }
+
+    // No NaN operand: a NaN result is the invalid operation's default NaN
+    e.fclass(fmt, rv64::T2, rv64::F3);
+    e.opImm(rv64::ImmOp::ANDI, rv64::T0, rv64::T2, CLASS_NAN);
+    e.branch(rv64::BranchOp::BEQ, rv64::T0, rv64::ZERO, done);
+    e.moveImmediate(rv64::T0, x86DefaultNanOf(bits), rv64::T6);
+    e.fmvFromInt(fmt, rv64::F3, rv64::T0);
+    e.j(done);
+
+    if (count == 3)
+    {
+        e.bind(pickThird);
+        e.fmvToInt(fmt, rv64::T0, rv64::F2);
+        e.j(merge);
+    }
+    if (count >= 2)
+    {
+        e.bind(pickSecond);
+        e.fmvToInt(fmt, rv64::T0, rv64::F1);
+        e.j(merge);
+    }
+    e.bind(pickFirst);
+    e.fmvToInt(fmt, rv64::T0, rv64::F0);
     e.bind(merge);
     e.moveImmediate(rv64::T1, quietBitOf(bits), rv64::T6);
     e.op(rv64::RegOp::OR, rv64::T0, rv64::T0, rv64::T1);
@@ -434,14 +511,18 @@ bool RV64BlockLowering::lowerFloat(const SemanticInstruction& instruction)
         fail("the float operation is not implemented");
     }
 
-    // The NaN policy of the guest: RISC-V keeps the canonical NaN
+    // The NaN policy of the guest: RISC-V keeps the canonical NaN. The IA-32 and
+    // AMD64 rule covers the add, subtract, multiply, divide, square root and
+    // fused multiply-add
     const GuestFloatRules rules = getGuestFloatRules(getBlock().getArchitecture());
     if (rules.m_nan != GuestFloatRules::NAN_RISCV)
     {
         const uint order2[2] = { 0, 1 };
         const uint order3[3] = { 2, 0, 1 };   // the addend first (ARM FMADD)
         const uint order1[1] = { 0 };
-        if (isFused)
+        if (rules.m_nan == GuestFloatRules::NAN_IA32)
+            emitX86Nan(m_emitter, bits, sources);
+        else if (isFused)
             emitNanPropagation(m_emitter, bits, 3, order3, true);
         else if (isUnary)
             emitNanPropagation(m_emitter, bits, 1, order1, false);
