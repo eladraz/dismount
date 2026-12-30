@@ -1280,6 +1280,9 @@ bool IA32AssemblerStream::isWidthAllowed(uint width, const Encoding& enc) const
     // REX.W), in 16 bit mode too
     if (enc.m_opcode->m_mode64 == ia32dis::MODE64_OPERAND_32_64)
         return (width == 32) || ((width == 64) && is64BitMode());
+    // bswap has no 16 bit form, in 16, 32 or 64 bit mode
+    if ((enc.m_opcode->m_mode64 == ia32dis::MODE64_NO_16BIT) && (width == 16))
+        return false;
     if (!is64BitMode())
         return (width != 64);
 
@@ -2329,7 +2332,8 @@ void IA32AssemblerStream::writeImmediate(ia32dis::OperandType ia32disType,
             compilerOperand.getName(),
             m_binary.getCurrentBlockData().getSize(),
             size,
-            BinaryDependencies::DEP_RELATIVE);
+            BinaryDependencies::DEP_RELATIVE,
+            0, false, -(int)size);
         writeValue(0, size);
         return;
     }
@@ -3004,6 +3008,12 @@ bool IA32AssemblerStream::Operand::checkRegister(const cString& regname,
         if (regname == ia32dis::gAmd64SIMDRegisters[i].m_name)
         {
             regClass = REG_XMM;
+            regIndex = i;
+            return true;
+        }
+        if (regname == ia32dis::gAmd64DebugRegisters[i].m_name)
+        {
+            regClass = REG_DEBUG;
             regIndex = i;
             return true;
         }
