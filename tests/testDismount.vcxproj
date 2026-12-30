@@ -188,6 +188,7 @@
     <ClCompile Include="TestRV64LoweringShift.cpp" />
     <ClCompile Include="TestRV64LoweringAlu.cpp" />
     <ClCompile Include="TestRV64LoweringSynthetic.cpp" />
+    <ClCompile Include="TestRV64LoweringSyntheticFloat.cpp" />
     <ClCompile Include="TestRV64LoweringCarry.cpp" />
     <ClCompile Include="TestRV64LoweringBits.cpp" />
     <ClCompile Include="TestRV64LoweringInteger.cpp" />

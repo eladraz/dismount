@@ -333,6 +333,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestRV64LoweringShift.cpp
 		tests/TestRV64LoweringAlu.cpp
 		tests/TestRV64LoweringSynthetic.cpp
+		tests/TestRV64LoweringSyntheticFloat.cpp
 		tests/TestRV64LoweringCarry.cpp
 		tests/TestRV64LoweringBits.cpp
 		tests/TestRV64LoweringInteger.cpp

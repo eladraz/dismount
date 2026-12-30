@@ -339,7 +339,7 @@
     <ClCompile Include="TestRV64LoweringSynthetic.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="TestRV64LoweringWide.cpp">
+    <ClCompile Include="TestRV64LoweringSyntheticFloat.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestRV64LoweringBits.cpp">
@@ -349,6 +349,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestRV64LoweringCarry.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestRV64LoweringWide.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
