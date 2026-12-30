@@ -325,6 +325,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestRV64LoweringMemory.cpp
 		tests/TestRV64LoweringModule.cpp
 		tests/TestRV64LoweringFloat.cpp
+		tests/TestRV64LoweringFloatRules.cpp
 		tests/TestRV64LoweringConvert.cpp
 		tests/TestRV64LoweringShift.cpp
 		tests/TestRV64LoweringAlu.cpp

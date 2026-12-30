@@ -66,6 +66,9 @@
     <ClCompile Include="TestRV64LoweringFloat.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestRV64LoweringFloatRules.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestRV64LoweringAlu.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
