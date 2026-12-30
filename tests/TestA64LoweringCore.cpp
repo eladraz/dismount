@@ -666,14 +666,14 @@ public:
             SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE);
             beginGuest(block, 0x1000, 4);
             SemanticOperand dest = block.newTemporary(t64);
-            block.append(SemanticInstruction(SemanticOperation::OP_ADD, t64, dest,
+            block.append(SemanticInstruction(SemanticOperation::OP_BIT_DEPOSIT, t64, dest,
                                              SemanticOperand::immediate(1, t64),
                                              SemanticOperand::immediate(2, t64)));
             CoreRegisterMap map;
             bool thrown = false;
             cString message = lowerFailure(block, map, thrown);
             cString expected("A64 lowering: operation ");
-            expected += cString(SemanticOperation::getName(SemanticOperation::OP_ADD));
+            expected += cString(SemanticOperation::getName(SemanticOperation::OP_BIT_DEPOSIT));
             TESTS_ASSERT(thrown);
             TESTS_ASSERT(message.find(expected) == 0);
             TESTS_ASSERT(message.find(cString(" at guest 0x1000: ")) < message.length());

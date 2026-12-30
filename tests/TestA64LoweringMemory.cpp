@@ -278,8 +278,9 @@ public:
             SemanticType::vector(SemanticType::floating(SemanticType::FLOAT_HALF), 4)
         };
         const uint TYPES = sizeof(types) / sizeof(types[0]);
-        // The value types (moves, loads, stores) and the integer types (extensions, truncations)
-        const bool valueTypes[TYPES] = { 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0 };
+        // The value types (moves, loads, stores: the 128 bit forms and the 16 bit floats
+        // are the wide group's) and the integer types (extensions, truncations)
+        const bool valueTypes[TYPES] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
         const bool integerTypes[TYPES] = { 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0 };
 
         A64Lowering lowering;
@@ -314,23 +315,66 @@ public:
                     expected = valueTypes[t];
                     break;
                 case SemanticOperation::OP_ZERO_EXTEND:
+                    // The 128 bit integer is the wide group's (a scalar zero extension)
+                    expected = integerTypes[t] || (t == 5);
+                    break;
                 case SemanticOperation::OP_SIGN_EXTEND:
                 case SemanticOperation::OP_TRUNCATE:
                     expected = integerTypes[t];
                     break;
+                // The integer ALU operations are TestA64LoweringAlu.cpp's
+                case SemanticOperation::OP_ADD:
+                case SemanticOperation::OP_SUBTRACT:
+                case SemanticOperation::OP_AND:
+                case SemanticOperation::OP_OR:
+                case SemanticOperation::OP_XOR:
+                case SemanticOperation::OP_NOT:
+                case SemanticOperation::OP_NEGATE:
+                case SemanticOperation::OP_AND_NOT:
+                case SemanticOperation::OP_MULTIPLY:
+                case SemanticOperation::OP_MULTIPLY_HIGH_SIGNED:
+                case SemanticOperation::OP_MULTIPLY_HIGH_UNSIGNED:
+                case SemanticOperation::OP_SHIFT_LEFT:
+                case SemanticOperation::OP_SHIFT_RIGHT_LOGICAL:
+                case SemanticOperation::OP_SHIFT_RIGHT_ARITHMETIC:
+                case SemanticOperation::OP_ROTATE_LEFT:
+                case SemanticOperation::OP_ROTATE_RIGHT:
+                case SemanticOperation::OP_COMPARE:
+                case SemanticOperation::OP_SELECT:
+                    continue;
+                // The integer group's operations are TestA64LoweringInteger.cpp's
+                case SemanticOperation::OP_DIVIDE_SIGNED:
+                case SemanticOperation::OP_DIVIDE_UNSIGNED:
+                case SemanticOperation::OP_REMAINDER_SIGNED:
+                case SemanticOperation::OP_REMAINDER_UNSIGNED:
+                case SemanticOperation::OP_COUNT_LEADING_ZEROS:
+                case SemanticOperation::OP_COUNT_TRAILING_ZEROS:
+                case SemanticOperation::OP_POPULATION_COUNT:
+                case SemanticOperation::OP_BYTE_SWAP:
+                case SemanticOperation::OP_BIT_REVERSE:
+                case SemanticOperation::OP_MULTIPLY_HIGH_SIGNED_UNSIGNED:
+                case SemanticOperation::OP_ADD_CARRY:
+                case SemanticOperation::OP_SUBTRACT_BORROW:
+                case SemanticOperation::OP_MINIMUM_SIGNED:
+                case SemanticOperation::OP_MINIMUM_UNSIGNED:
+                case SemanticOperation::OP_MAXIMUM_SIGNED:
+                case SemanticOperation::OP_MAXIMUM_UNSIGNED:
+                case SemanticOperation::OP_ADD_SATURATE_SIGNED:
+                case SemanticOperation::OP_ADD_SATURATE_UNSIGNED:
+                case SemanticOperation::OP_SUBTRACT_SATURATE_SIGNED:
+                case SemanticOperation::OP_SUBTRACT_SATURATE_UNSIGNED:
+                    continue;
                 default:
-                    // The core operations are the other test's; the rest is not written
-                    if (isCore)
-                        continue;
-                    expected = false;
-                    break;
+                    // The operations of the other groups are those groups' tests
+                    continue;
                 }
                 TESTS_ASSERT(target->isSupported(operation, types[t]) == expected);
                 supported += expected ? 1 : 0;
             }
         }
-        // 3 value operations x 8 types, 3 extensions x 5, 2 fences x 12
-        TESTS_ASSERT(supported == 3 * 8 + 3 * 5 + 2 * 12);
+        // 3 value operations x 12 types, 3 extensions x 5 (and the 128 bit zero extension),
+        // 2 fences x 12
+        TESTS_ASSERT(supported == 3 * 12 + 3 * 5 + 1 + 2 * 12);
     }
 
     // MOVE of every width: the source at its own width, zero extended, the boolean's bit 0
@@ -679,43 +723,44 @@ public:
     // extension or a truncation of the wrong direction, or from a wide source, is refused
     void testRefusals()
     {
-        // The 128 bit load: the operation and the width are named
+        // The 80 bit float load: the operation and the width are named (the 128 bit and
+        // the 16 bit forms are the wide group's)
         {
             SemanticBlock block = newBlock();
             const SemanticOperand address = block.newTemporary(SemanticType::integer(64));
-            const SemanticOperand t1 = block.newTemporary(SemanticType::integer(128));
-            block.append(SemanticInstruction(SemanticOperation::OP_LOAD,
-                                             SemanticType::integer(128), t1, address));
+            const SemanticType f80 = SemanticType::floating(SemanticType::FLOAT_EXTENDED);
+            const SemanticOperand t1 = block.newTemporary(f80);
+            block.append(SemanticInstruction(SemanticOperation::OP_LOAD, f80, t1, address));
             bool thrown = false;
             cString message = lowerFailure(block, thrown);
             TESTS_ASSERT(thrown);
-            TESTS_ASSERT(message.find(cString("A64 lowering: operation load<128 bits> at guest 0x1000: "))
+            TESTS_ASSERT(message.find(cString("A64 lowering: operation load<80 bits> at guest 0x1000: "))
                          == 0);
         }
-        // A 16 bit float move
+        // An 80 bit float move
         {
             SemanticBlock block = newBlock();
-            const SemanticType f16 = SemanticType::floating(SemanticType::FLOAT_HALF);
-            const SemanticOperand t0 = block.newTemporary(f16);
-            const SemanticOperand t1 = block.newTemporary(f16);
-            block.append(SemanticInstruction(SemanticOperation::OP_MOVE, f16, t1, t0));
+            const SemanticType f80 = SemanticType::floating(SemanticType::FLOAT_EXTENDED);
+            const SemanticOperand t0 = block.newTemporary(f80);
+            const SemanticOperand t1 = block.newTemporary(f80);
+            block.append(SemanticInstruction(SemanticOperation::OP_MOVE, f80, t1, t0));
             bool thrown = false;
             cString message = lowerFailure(block, thrown);
             TESTS_ASSERT(thrown);
-            TESTS_ASSERT(message.find(cString("move<16 bits>")) < message.length());
+            TESTS_ASSERT(message.find(cString("move<80 bits>")) < message.length());
         }
-        // A store of a 128 bit vector
+        // A store of an 80 bit float
         {
             SemanticBlock block = newBlock();
-            const SemanticType v4 = SemanticType::vector(SemanticType::integer(32), 4);
+            const SemanticType f80 = SemanticType::floating(SemanticType::FLOAT_EXTENDED);
             const SemanticOperand address = block.newTemporary(SemanticType::integer(64));
-            const SemanticOperand value = block.newTemporary(v4);
-            block.append(SemanticInstruction(SemanticOperation::OP_STORE, v4, SemanticOperand(),
+            const SemanticOperand value = block.newTemporary(f80);
+            block.append(SemanticInstruction(SemanticOperation::OP_STORE, f80, SemanticOperand(),
                                              address, value));
             bool thrown = false;
             cString message = lowerFailure(block, thrown);
             TESTS_ASSERT(thrown);
-            TESTS_ASSERT(message.find(cString("store<128 bits>")) < message.length());
+            TESTS_ASSERT(message.find(cString("store<80 bits>")) < message.length());
         }
         // A zero extension into a narrower destination
         {

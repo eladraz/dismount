@@ -114,6 +114,12 @@
     <ClCompile Include="TestSemanticLegalizerWiden.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestSemanticLegalizerIA32Flags.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestSemanticLegalizerTso.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestSemanticLoweringFloat.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -141,10 +147,28 @@
     <ClCompile Include="LoweringDifferential.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="LoweringRowsArm64.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="LoweringRowsRiscv.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestA64LoweringCore.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestA64LoweringMemory.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringAtomic.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringAlu.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringWide.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TestA64LoweringInteger.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TestA64LoweringModule.cpp">
@@ -189,6 +213,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="LoweringDifferential.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LoweringRowsArm64.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LoweringRowsRiscv.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="$(XSTL_PATH)\tests\tests.h">

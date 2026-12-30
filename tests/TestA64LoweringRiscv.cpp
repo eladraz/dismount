@@ -3,8 +3,8 @@
  *
  * The RISC-V -> ARM64 rows through the A64 lowering: the RV64I and RV64GC rows
  * and, for the position independent suite, the module rows. The rows and their
- * row source are the ones of TestSemanticLoweringRiscv.cpp (included here with
- * LOWERING_ROWS_ONLY, so its AMD64 suites do not run twice). Each row is lowered
+ * row source are in LoweringRowsRiscv.h/.cpp, shared with the AMD64 suites
+ * (TestSemanticLoweringRiscv.cpp). Each row is lowered
  * for the A64 target, and run on two backends, each printing its own line:
  *   - "riscv a64 native" / "riscv module a64 native": the lowered code runs on
  *     the host (arm64 Linux and Apple). Elsewhere the backend is unavailable and
@@ -19,8 +19,10 @@
  *
  * Author: Elad Raz <e@eladraz.com>
  */
-#define LOWERING_ROWS_ONLY 1
-#include "TestSemanticLoweringRiscv.cpp"
+#include "xStl/types.h"
+#include "xStl/../../tests/tests.h"
+#include "LoweringDifferential.h"
+#include "LoweringRowsRiscv.h"
 
 namespace {
 
@@ -28,14 +30,14 @@ namespace {
 // suite), and the rows the lift-back runs must pass on every host. Each lowering group
 // that covers more rows raises these constants to the new passed counts, so a drop of
 // a count fails the test
-const uint kRequireNativeRows = 56;
-const uint kRequireNativeModuleRows = 67;
+const uint kRequireNativeRows = 939;
+const uint kRequireNativeModuleRows = 952;
 
 // The RISC-V rows for the A64 target: the state is x28 and the memory base x27
 // (the lowering contract). A row the lowering refuses is a skip with its reason
-class A64RiscvRowSource : public RiscvRowSource {
+class A64RiscvRowSource : public loweringdiff::riscvrows::RiscvRowSource {
 public:
-    A64RiscvRowSource(bool isModule) : RiscvRowSource(isModule) {}
+    A64RiscvRowSource(bool isModule) : loweringdiff::riscvrows::RiscvRowSource(isModule) {}
 
     virtual const SemanticRegisterMap& registerMap() const { return m_a64Layout; }
 
@@ -59,8 +61,8 @@ loweringdiff::SuiteConfig a64RiscvSuiteConfig(const char* label)
     config.m_unavailableLabel = label;
     config.m_label = label;
     config.m_passedLine = "A64 lowering riscv tests passed";
-    config.m_mnemonics = MNEMONICS;
-    config.m_mnemonicCount = MNEMONIC_COUNT;
+    config.m_mnemonics = loweringdiff::riscvrows::MNEMONICS;
+    config.m_mnemonicCount = loweringdiff::riscvrows::MNEMONIC_COUNT;
     config.m_countsRoundingRefusals = false;
     config.m_partialLowering = true;
     return config;
@@ -75,7 +77,7 @@ void runOn(loweringdiff::LoweringBackend& backend, const char* label, bool isMod
     loweringdiff::LoweringSuite suite(config, source, backend);
     if (!suite.available())
         return;
-    considerAllRiscv(suite, isModule);
+    loweringdiff::riscvrows::considerAllRiscv(suite, isModule);
     suite.report();
     TESTS_ASSERT(suite.passedRows() >= requiredPassed);
 }

@@ -1,25 +1,48 @@
 /*
  * A64LoweringWide.cpp
  *
- * The values of 128 bits and the vectors of integers: the moves, loads and
- * stores of 128 bits, the lanes, the concatenation and the logic.
+ * The 128 bit values and the vectors of integers, and the bit moves of the
+ * values the memory group refuses: 128 bit moves, loads and stores (the q
+ * registers), the zero extension to them, the bit casts, the concatenation,
+ * the extraction and the insertion, the broadcast,
+ * the logic of vectors, and the minimum and maximum of integer lanes. The
+ * scalar floats of 8 and 16 bits (and the vectors of them) are moved as their
+ * bits, as the memory group moves the floats of 32 and 64 bits.
  *
  * Coverage of the IR operations (an operation which is not DONE throws
- * "A64 lowering: ..." naming the operation and the guest address):
+ * "A64 lowering: operation <name><bits> at guest 0x<va>: ..."). The predicate
+ * isSupportedWide() is true for exactly the DONE pairs, by the type of the
+ * result (the source of a store, the value stored):
  *
  *   Operation                          State  Note
  *   ---------------------------------  -----  -------------------------------
- *   OP_MOVE (128 bits)                 TODO
- *   OP_LOAD (128 bits)                 TODO
- *   OP_STORE (128 bits)                TODO
- *   OP_EXTRACT                         TODO
- *   OP_INSERT                          TODO
- *   OP_CONCAT                          TODO
- *   OP_BROADCAST                       TODO
- *   OP_AND, OP_OR, OP_XOR, OP_NOT, OP_AND_NOT (128 bits) TODO
- *   OP_BITWISE_SELECT                  TODO
- *   OP_BITCAST                         TODO
- *   OP_MINIMUM_SIGNED, OP_MAXIMUM_UNSIGNED (lanes) TODO
+ *   OP_MOVE                            DONE   128 bits (q registers); a float of 8 or 16 bits (and its vectors) to the same bits
+ *   OP_LOAD                            DONE   128 bits (ldr q, [base, x9]); a float of 8 or 16 bits (ldar/ldapr for orders)
+ *   OP_STORE                           DONE   the same types (str q, or the strb/strh forms, stlr for orders)
+ *   OP_ZERO_EXTEND                     DONE   128 bits (not a vector) from a scalar of 1 to 64 bits
+ *   OP_BITCAST                         DONE   any value of 1, 8, 16, 32, 64 or 128 bits; the bits are copied
+ *   OP_CONCAT                          DONE   64 + 64 -> 128 bits (ins d[0], d[1]); 8..32 + 8..32 -> 16, 32, 64 bits
+ *   OP_EXTRACT                         DONE   constant position: 1..64 bits of a value of 1..128 bits (a lane index for a vector source); 128 bits at position 0
+ *   OP_INSERT                          DONE   constant position: into 1..64 bits (bfi); into 128 bits at a byte position (of 8..64 bits)
+ *   OP_BROADCAST                       DONE   a vector of 8..64 bit lanes, 16..128 bits (dup)
+ *   OP_AND, OP_OR, OP_XOR, OP_NOT, OP_AND_NOT  DONE  128 bits (any kind), vectors of 8..64 bits
+ *   OP_BITWISE_SELECT                  DONE   the same types (bsl)
+ *   OP_MINIMUM_SIGNED, OP_MINIMUM_UNSIGNED, OP_MAXIMUM_SIGNED, OP_MAXIMUM_UNSIGNED
+ *                                      DONE   integer vectors of 8, 16, 32 bit lanes (64 or 128 bits), 64 bit lanes (128 bits, cmgt/cmhi + bsl)
+ *   other operations and widths        TODO   the groups of the other files
+ *
+ * Operands: a 128 bit constant is the immediate sign extended to 128 bits (its
+ * high qword is all ones when it is negative), and it is materialised in the
+ * q register by movi (zero, all ones) or two loads into x9 and x10 and an
+ * ins of each qword. A narrow value is read at its own width. Module relative
+ * operands are refused. Nothing is kept in a register between IR instructions.
+ *
+ * Register contract of the group: the vectors v0..v2 are scratch (the logic
+ * and the compares), x9 and x10 hold the integer pieces, x11 the inserted bits,
+ * and x16 the base-only address of an ordered access. The slots are read and
+ * written at their offsets only: a 128 bit value is 16 bytes of its slot, and
+ * no store writes outside the bytes of the destination slot.
+ *
  * Author: Elad Raz <e@eladraz.com>
  */
 #include "dismount/dismount.h"
@@ -28,16 +51,609 @@
 #include "dismount/semantics/SemanticType.h"
 #include "A64BlockLowering.h"
 
+namespace {
+
+// True for an integer or a float (scalar or vector), not scalable: the values of the group
+bool isValue(const SemanticType& type)
+{
+    return !type.isScalable() && ((type.getKind() == SemanticType::KIND_INTEGER) ||
+                                  (type.getKind() == SemanticType::KIND_FLOAT));
+}
+
+// True for a float of 8, 16, 32 or 64 bits whose format is not single or double (the
+// memory group's floats): the bits are moved as the integer of their size
+bool isNarrowFloat(const SemanticType& type)
+{
+    if (!isValue(type) || (type.getKind() != SemanticType::KIND_FLOAT))
+        return false;
+    const uint bits = type.getTotalBits();
+    if ((bits != 8) && (bits != 16) && (bits != 32) && (bits != 64))
+        return false;
+    const SemanticType::FloatFormat format = type.isVector() ?
+                        type.getElementType().getFloatFormat() : type.getFloatFormat();
+    return (format != SemanticType::FLOAT_SINGLE) && (format != SemanticType::FLOAT_DOUBLE);
+}
+
+// True for an integer vector of 8, 16, 32 or 64 bit lanes of 64 or 128 bits
+bool isIntegerLanes(const SemanticType& type, bool allow64)
+{
+    if ((type.getKind() != SemanticType::KIND_INTEGER) || !type.isVector() ||
+        type.isScalable())
+        return false;
+    const uint lane = type.getElementBits();
+    const uint bits = type.getTotalBits();
+    if ((bits != 64) && (bits != 128))
+        return false;
+    return (lane == 8) || (lane == 16) || (lane == 32) || (allow64 && (lane == 64));
+}
+
+// The register-free helpers: the emitter, the register roles and the operands
+// of one IR instruction. The free functions below use only this
+struct WideSource {
+    SemanticType type;
+    uint bits;
+    bool isConstant;
+    uint64 low;        // the constant, or the low qword of a 128 bit constant
+    uint64 high;       // the high qword of a 128 bit constant
+    uint offset;       // the slot offset (a value which is not a constant)
+};
+
+struct WideContext {
+    a64::A64Emitter* emitter;
+    a64::Reg state;
+    a64::Reg base;
+    bool ordered;      // the memory order is not relaxed
+    bool useLdapr;     // ORDER_ACQUIRE_PROCESSOR_CONSISTENT with FEAT_LRCPC
+    uint destOffset;   // the slot of the result
+};
+
+// The bits of a value (the low 'bits' of the constant)
+uint64 truncateBits(uint64 value, uint bits)
+{
+    if (bits == 1)
+        return value & 1;
+    return (bits < 64) ? (value & (((uint64)1 << bits) - 1)) : value;
+}
+
+a64::Width widthOf(uint bits)
+{
+    return (bits == 64) ? a64::Width::X : a64::Width::W;
+}
+
+a64::MemSize sizeOf(uint bits)
+{
+    switch (bits)
+    {
+    case 1:
+    case 8:  return a64::MemSize::SZ8;
+    case 16: return a64::MemSize::SZ16;
+    case 32: return a64::MemSize::SZ32;
+    case 64: return a64::MemSize::SZ64;
+    default: return a64::MemSize::SZ128;
+    }
+}
+
+// An integer slot access of 'bits' (zero extended): the offset forms, or x17
+void slotInt(const WideContext& c, a64::MemOp op, uint rt, uint offset, uint bits)
+{
+    if (c.emitter->ldst(op, sizeOf(bits), false, widthOf(bits), (a64::Reg)rt,
+                        c.state, offset))
+        return;
+    c.emitter->moveImmediate(a64::Width::X, a64::X17, offset);
+    c.emitter->ldstReg(op, sizeOf(bits), false, widthOf(bits), (a64::Reg)rt,
+                       c.state, a64::X17);
+}
+
+// A SIMD and FP slot access of 'bits' (8 to 128)
+void slotFp(const WideContext& c, a64::MemOp op, uint v, uint offset, uint bits)
+{
+    if (c.emitter->ldstFp(op, sizeOf(bits), v, c.state, offset))
+        return;
+    c.emitter->moveImmediate(a64::Width::X, a64::X17, offset);
+    c.emitter->ldstFpReg(op, sizeOf(bits), v, c.state, a64::X17);
+}
+
+// rt = the low 'bits' of the operand (a slot, or a constant truncated to the width)
+void loadInt(const WideContext& c, const WideSource& s, uint rt, uint bits)
+{
+    if (s.isConstant)
+        c.emitter->moveImmediate(widthOf(bits), (a64::Reg)rt, truncateBits(s.low, bits));
+    else
+        slotInt(c, a64::MemOp::LOAD, rt, s.offset, bits);
+}
+
+// The 128 bit operand, or the low bits of a narrower one, in v (x9 and x10 are
+// used for a constant; the other lanes of a narrow constant are not read)
+void loadVector(const WideContext& c, const WideSource& s, uint v)
+{
+    if (!s.isConstant)
+    {
+        slotFp(c, a64::MemOp::LOAD, v, s.offset, s.bits);
+        return;
+    }
+    if (s.bits != 128)
+    {
+        c.emitter->moveImmediate(a64::Width::X, a64::X9, truncateBits(s.low, s.bits));
+        c.emitter->vInsGeneral(a64::VecArr::D2, v, 0, a64::X9);
+        return;
+    }
+    if ((s.low == 0) && (s.high == 0))
+    {
+        c.emitter->vMovi(a64::VecArr::B16, v, 0);
+        return;
+    }
+    if ((s.low == ~(uint64)0) && (s.high == ~(uint64)0))
+    {
+        c.emitter->vMovi(a64::VecArr::B16, v, 0xff);
+        return;
+    }
+    c.emitter->moveImmediate(a64::Width::X, a64::X9, s.low);
+    c.emitter->moveImmediate(a64::Width::X, a64::X10, s.high);
+    c.emitter->vInsGeneral(a64::VecArr::D2, v, 0, a64::X9);
+    c.emitter->vInsGeneral(a64::VecArr::D2, v, 1, a64::X10);
+}
+
+// The qword 'index' (0 or 1) of a 128 bit operand, into rt
+void loadQword(const WideContext& c, const WideSource& s, uint index, uint rt)
+{
+    if (s.isConstant)
+        c.emitter->moveImmediate(a64::Width::X, (a64::Reg)rt, index == 0 ? s.low : s.high);
+    else
+        slotInt(c, a64::MemOp::LOAD, rt, s.offset + 8 * index, 64);
+}
+
+// The arrangement of a vector of 'lane' bit lanes with 64 (D) or 128 (Q) bits
+a64::VecArr arrangementOf(uint lane, uint bits)
+{
+    if (bits == 128)
+        return (lane == 8) ? a64::VecArr::B16 : (lane == 16) ? a64::VecArr::H8 :
+               (lane == 32) ? a64::VecArr::S4 : a64::VecArr::D2;
+    return (lane == 8) ? a64::VecArr::B8 : (lane == 16) ? a64::VecArr::H4 :
+           a64::VecArr::S2;
+}
+
+// The whole IR operation. Returns NULL when it is written, or the reason it is
+// not (the caller throws it with the operation's name and the guest address)
+const char* emitWide(const WideContext& c, SemanticOperation::Operation operation,
+                     const SemanticType& type, const WideSource* sources,
+                     uint count)
+{
+    a64::A64Emitter& e = *c.emitter;
+    const uint bits = type.getTotalBits();
+    const uint dest = c.destOffset;
+    switch (operation)
+    {
+    case SemanticOperation::OP_MOVE:
+    {
+        const WideSource& s = sources[0];
+        if (bits == 128)
+        {
+            if (s.bits != 128)
+                return "a move between a wide value and a narrow one";
+            loadVector(c, s, 0);
+            slotFp(c, a64::MemOp::STORE, 0, dest, 128);
+            return NULL;
+        }
+        if (s.bits != bits)
+            return "a move between values of other sizes";
+        loadInt(c, s, 10, bits);
+        slotInt(c, a64::MemOp::STORE, 10, dest, bits);
+        return NULL;
+    }
+    case SemanticOperation::OP_LOAD:
+    case SemanticOperation::OP_STORE:
+    {
+        // The address (the first source) in x9; the value of a store (the second
+        // source) in v0 or x10, loaded first because a constant uses x9 and x10
+        const bool isStore = (operation == SemanticOperation::OP_STORE);
+        const WideSource& address = sources[0];
+        const uint addressBits = address.bits;
+        if ((address.type.getKind() != SemanticType::KIND_INTEGER) ||
+            address.type.isVector() || ((addressBits != 1) && (addressBits != 8) &&
+                                        (addressBits != 16) && (addressBits != 32) &&
+                                        (addressBits != 64)))
+            return "the guest address is not an integer of 1 to 64 bits";
+        if (isStore && (bits == 128))
+            loadVector(c, sources[1], 0);
+        else if (isStore)
+            loadInt(c, sources[1], 10, bits);
+        loadInt(c, address, 9, addressBits);
+        if (bits == 128)
+        {
+            // An ordered 128 bit access has no acquire or release form: a store is
+            // bracketed by full barriers, a load is followed by one
+            if (c.ordered && isStore)
+                e.dmb(a64::Barrier::ISH);
+            e.ldstFpReg(isStore ? a64::MemOp::STORE : a64::MemOp::LOAD,
+                        a64::MemSize::SZ128, 0, c.base, a64::X9);
+            if (c.ordered)
+                e.dmb(a64::Barrier::ISH);
+            if (!isStore)
+                slotFp(c, a64::MemOp::STORE, 0, dest, 128);
+            return NULL;
+        }
+        // A float of 8 or 16 bits (or of 32 and 64 bits in a vector): the memory
+        // group's access, with its orders
+        const a64::MemOp op = isStore ? a64::MemOp::STORE : a64::MemOp::LOAD;
+        if (!c.ordered)
+        {
+            e.ldstReg(op, sizeOf(bits), false, widthOf(bits), a64::X10, c.base, a64::X9);
+        } else
+        {
+            e.addReg(a64::Width::X, a64::X16, c.base, a64::X9);
+            if (isStore)
+                e.stlr(sizeOf(bits), a64::X10, a64::X16);
+            else if (c.useLdapr)
+                e.ldapr(sizeOf(bits), a64::X10, a64::X16);
+            else
+                e.ldar(sizeOf(bits), a64::X10, a64::X16);
+        }
+        if (!isStore)
+            slotInt(c, a64::MemOp::STORE, 10, dest, bits);
+        return NULL;
+    }
+    case SemanticOperation::OP_ZERO_EXTEND:
+    {
+        const WideSource& s = sources[0];
+        if (s.type.isVector() || (s.bits > 64))
+            return "the zero extension of vectors is not implemented";
+        loadInt(c, s, 10, s.bits);
+        e.vMovi(a64::VecArr::B16, 0, 0);
+        e.vInsGeneral(a64::VecArr::D2, 0, 0, a64::X10);
+        slotFp(c, a64::MemOp::STORE, 0, dest, 128);
+        return NULL;
+    }
+    case SemanticOperation::OP_BITCAST:
+    {
+        if (sources[0].bits != bits)
+            return "the bit cast of values of other sizes";
+        if (bits == 128)
+        {
+            loadVector(c, sources[0], 0);
+            slotFp(c, a64::MemOp::STORE, 0, dest, 128);
+            return NULL;
+        }
+        loadInt(c, sources[0], 10, bits);
+        slotInt(c, a64::MemOp::STORE, 10, dest, bits);
+        return NULL;
+    }
+    case SemanticOperation::OP_CONCAT:
+    {
+        // d = high:low (the low part is the first source)
+        const WideSource& low = sources[0];
+        const WideSource& high = sources[1];
+        if (low.bits + high.bits != bits)
+            return "the parts of the concatenation are not its size";
+        if (bits == 128)
+        {
+            if ((low.bits != 64) || (high.bits != 64))
+                return "a concatenation of 128 bits is two parts of 64 bits";
+            loadInt(c, low, 9, 64);
+            loadInt(c, high, 10, 64);
+            e.vInsGeneral(a64::VecArr::D2, 0, 0, a64::X9);
+            e.vInsGeneral(a64::VecArr::D2, 0, 1, a64::X10);
+            slotFp(c, a64::MemOp::STORE, 0, dest, 128);
+            return NULL;
+        }
+        if ((low.bits < 8) || (high.bits < 8))
+            return "the parts of the concatenation are not 8 to 64 bits";
+        loadInt(c, low, 10, low.bits);
+        loadInt(c, high, 11, high.bits);
+        e.lslImm(a64::Width::X, a64::X11, a64::X11, low.bits);
+        e.logicReg(a64::LogicOp::ORR, a64::Width::X, a64::X10, a64::X10, a64::X11);
+        slotInt(c, a64::MemOp::STORE, 10, dest, bits);
+        return NULL;
+    }
+    case SemanticOperation::OP_EXTRACT:
+    {
+        // d = the bits of s0 at bit s1 (a lane index for a vector source)
+        const WideSource& source = sources[0];
+        const WideSource& position = sources[1];
+        if (!position.isConstant)
+            return "the position is not a constant";
+        const uint scale = (source.type.isVector() && !type.isVector()) ?
+                           source.type.getElementBits() : 1;
+        const uint64 at = (uint64)(uint32)position.low * scale;
+        const uint sourceBits = source.bits;
+        if (bits == 128)
+        {
+            if (at >= sourceBits)
+            {
+                e.vMovi(a64::VecArr::B16, 0, 0);
+            } else
+            {
+                if (at != 0)
+                    return "an extraction of 128 bits at a position other than 0 is not implemented";
+                if (sourceBits == 128)
+                {
+                    loadVector(c, source, 0);
+                } else
+                {
+                    loadInt(c, source, 10, sourceBits);
+                    e.vMovi(a64::VecArr::B16, 0, 0);
+                    e.vInsGeneral(a64::VecArr::D2, 0, 0, a64::X10);
+                }
+            }
+            slotFp(c, a64::MemOp::STORE, 0, dest, 128);
+            return NULL;
+        }
+        if (at >= sourceBits)
+        {
+            e.moveImmediate(a64::Width::X, a64::X10, 0);
+        } else if (sourceBits <= 64)
+        {
+            loadInt(c, source, 10, sourceBits);
+            if (at > 0)
+                e.lsrImm(a64::Width::X, a64::X10, a64::X10, (uint)at);
+        } else
+        {
+            // The qwords of the 128 bit source: the bits from the low one, and
+            // the ones of the high one the field needs
+            if (at < 64)
+            {
+                loadQword(c, source, 0, 10);
+                if (at > 0)
+                    e.lsrImm(a64::Width::X, a64::X10, a64::X10, (uint)at);
+                if (at + bits > 64)
+                {
+                    loadQword(c, source, 1, 11);
+                    e.lslImm(a64::Width::X, a64::X11, a64::X11, (uint)(64 - at));
+                    e.logicReg(a64::LogicOp::ORR, a64::Width::X, a64::X10, a64::X10,
+                               a64::X11);
+                }
+            } else
+            {
+                loadQword(c, source, 1, 10);
+                if (at > 64)
+                    e.lsrImm(a64::Width::X, a64::X10, a64::X10, (uint)(at - 64));
+            }
+        }
+        if (bits < 64)
+            e.ubfx(a64::Width::X, a64::X10, a64::X10, 0, bits);
+        slotInt(c, a64::MemOp::STORE, 10, dest, bits);
+        return NULL;
+    }
+    case SemanticOperation::OP_INSERT:
+    {
+        // d = s0 with s1 written at bit s2 (a lane index for a vector d)
+        const WideSource& base = sources[0];
+        const WideSource& inserted = sources[1];
+        const WideSource& position = sources[2];
+        if (base.bits != bits)
+            return "the value and the result are not the same size";
+        if (!position.isConstant)
+            return "the position is not a constant";
+        const uint scale = (type.isVector() && !inserted.type.isVector()) ?
+                           type.getElementBits() : 1;
+        const uint64 at = (uint64)(uint32)position.low * scale;
+        if (bits == 128)
+        {
+            if (at >= 128)
+            {
+                loadVector(c, base, 0);
+            } else if ((inserted.bits == 128) && (at == 0))
+            {
+                loadVector(c, inserted, 0);
+            } else
+            {
+                const uint ib = inserted.bits;
+                const bool isWhole = (ib == 8) || (ib == 16) || (ib == 32) || (ib == 64);
+                if (!isWhole || ((at % 8) != 0) || (at + ib > 128))
+                    return "an insertion into 128 bits is implemented for the whole bytes only";
+                // The base is copied first (x9 may be used for it), the inserted
+                // value is read before the store of the copy
+                loadVector(c, base, 0);
+                loadInt(c, inserted, 9, ib);
+                slotFp(c, a64::MemOp::STORE, 0, dest, 128);
+                slotInt(c, a64::MemOp::STORE, 9, dest + (uint)(at / 8), ib);
+                return NULL;
+            }
+            slotFp(c, a64::MemOp::STORE, 0, dest, 128);
+            return NULL;
+        }
+        loadInt(c, base, 10, bits);
+        if (at < bits)
+        {
+            if (inserted.bits > 64)
+                return "the inserted value is wider than the result";
+            const uint count = (at + inserted.bits > bits) ? (uint)(bits - at) :
+                               inserted.bits;
+            loadInt(c, inserted, 11, inserted.bits);
+            if (count < inserted.bits)
+                e.ubfx(a64::Width::X, a64::X11, a64::X11, 0, count);
+            e.bfi(a64::Width::X, a64::X10, a64::X11, (uint)at, count);
+        }
+        slotInt(c, a64::MemOp::STORE, 10, dest, bits);
+        return NULL;
+    }
+    case SemanticOperation::OP_BROADCAST:
+    {
+        // every lane is the low element of the scalar
+        const WideSource& scalar = sources[0];
+        const uint lane = type.getElementBits();
+        const uint lanes = type.getLanes();
+        if (scalar.bits > 64)
+            return "the broadcast of a value of more than 64 bits is not implemented";
+        loadInt(c, scalar, 9, (scalar.bits < lane) ? scalar.bits : lane);
+        if (bits == 128)
+        {
+            e.vDupGeneral(arrangementOf(lane, 128), 0, a64::X9);
+            slotFp(c, a64::MemOp::STORE, 0, dest, 128);
+        } else if (lane == 64)
+        {
+            return "the broadcast of these lanes is not implemented";
+        } else if (bits == 64)
+        {
+            e.vDupGeneral(arrangementOf(lane, 64), 0, a64::X9);
+            slotFp(c, a64::MemOp::STORE, 0, dest, 64);
+        } else
+        {
+            for (uint i = 0; i < lanes; i++)
+                slotInt(c, a64::MemOp::STORE, 9, dest + i * (lane / 8), lane);
+        }
+        return NULL;
+    }
+    case SemanticOperation::OP_AND:
+    case SemanticOperation::OP_OR:
+    case SemanticOperation::OP_XOR:
+    case SemanticOperation::OP_NOT:
+    case SemanticOperation::OP_AND_NOT:
+    case SemanticOperation::OP_BITWISE_SELECT:
+    {
+        // The vectors of the bits: v0 (and the result), v1, v2; q for 128 bits
+        const uint operands = (operation == SemanticOperation::OP_NOT) ? 1 :
+                              (operation == SemanticOperation::OP_BITWISE_SELECT) ? 3 : 2;
+        for (uint i = 0; i < operands; i++)
+        {
+            if (sources[i].bits != bits)
+                return "the logic of values of other sizes is not implemented";
+            loadVector(c, sources[i], i);
+        }
+        const bool q = (bits == 128);
+        switch (operation)
+        {
+        case SemanticOperation::OP_AND:     e.vLogic(a64::LogicOp::AND, q, 0, 0, 1); break;
+        case SemanticOperation::OP_OR:      e.vLogic(a64::LogicOp::ORR, q, 0, 0, 1); break;
+        case SemanticOperation::OP_XOR:     e.vLogic(a64::LogicOp::EOR, q, 0, 0, 1); break;
+        case SemanticOperation::OP_NOT:     e.vNot(q, 0, 0); break;
+        case SemanticOperation::OP_AND_NOT: e.vLogic(a64::LogicOp::BIC, q, 0, 1, 0); break;
+        default:  // d = (s0 & s1) | (~s0 & s2): the mask s0 is v0
+            e.vBitSelect(a64::VSelectOp::BSL, q, 0, 1, 2);
+            break;
+        }
+        slotFp(c, a64::MemOp::STORE, 0, dest, bits);
+        return NULL;
+    }
+    case SemanticOperation::OP_MINIMUM_SIGNED:
+    case SemanticOperation::OP_MINIMUM_UNSIGNED:
+    case SemanticOperation::OP_MAXIMUM_SIGNED:
+    case SemanticOperation::OP_MAXIMUM_UNSIGNED:
+    {
+        const bool isSigned = (operation == SemanticOperation::OP_MINIMUM_SIGNED) ||
+                              (operation == SemanticOperation::OP_MAXIMUM_SIGNED);
+        const bool isMaximum = (operation == SemanticOperation::OP_MAXIMUM_SIGNED) ||
+                               (operation == SemanticOperation::OP_MAXIMUM_UNSIGNED);
+        const uint lane = type.getElementBits();
+        if ((sources[0].bits != bits) || (sources[1].bits != bits))
+            return "the minimum or maximum of values of other sizes is not implemented";
+        loadVector(c, sources[0], 0);
+        loadVector(c, sources[1], 1);
+        if (lane == 64)
+        {
+            // The mask of a > b, then the select of the lanes (bsl takes the
+            // mask's bit: b or a for the minimum, a or b for the maximum)
+            e.vCompare(isSigned ? a64::VCmpOp::CMGT : a64::VCmpOp::CMHI, a64::VecArr::D2,
+                       2, 0, 1);
+            if (isMaximum)
+                e.vBitSelect(a64::VSelectOp::BSL, true, 2, 0, 1);
+            else
+                e.vBitSelect(a64::VSelectOp::BSL, true, 2, 1, 0);
+            slotFp(c, a64::MemOp::STORE, 2, dest, 128);
+            return NULL;
+        }
+        a64::VMinMaxOp minMax;
+        if (isSigned)
+            minMax = isMaximum ? a64::VMinMaxOp::SMAX : a64::VMinMaxOp::SMIN;
+        else
+            minMax = isMaximum ? a64::VMinMaxOp::UMAX : a64::VMinMaxOp::UMIN;
+        e.vMinMax(minMax, arrangementOf(lane, bits), 0, 0, 1);
+        slotFp(c, a64::MemOp::STORE, 0, dest, bits);
+        return NULL;
+    }
+    default:
+        return "the operation is not implemented";
+    }
+}
+
+} // namespace
+
 namespace a64lowering {
 
-bool isSupportedWide(SemanticOperation::Operation, const SemanticType&)
+bool isSupportedWide(SemanticOperation::Operation operation,
+                     const SemanticType& type)
 {
-    return false;
+    const uint bits = type.getTotalBits();
+    switch (operation)
+    {
+    case SemanticOperation::OP_MOVE:
+    case SemanticOperation::OP_LOAD:
+    case SemanticOperation::OP_STORE:
+        return (isValue(type) && (bits == 128)) || isNarrowFloat(type);
+    case SemanticOperation::OP_ZERO_EXTEND:
+        return isValue(type) && (bits == 128) && !type.isVector();
+    case SemanticOperation::OP_EXTRACT:
+    case SemanticOperation::OP_INSERT:
+    case SemanticOperation::OP_BITCAST:
+        return isValue(type) && ((bits == 1) || (bits == 8) || (bits == 16) ||
+                                 (bits == 32) || (bits == 64) || (bits == 128));
+    case SemanticOperation::OP_CONCAT:
+        return isValue(type) && ((bits == 16) || (bits == 32) || (bits == 64) ||
+                                 (bits == 128));
+    case SemanticOperation::OP_BROADCAST:
+        return isValue(type) && type.isVector() && !type.isScalable() &&
+               ((type.getElementBits() == 8) || (type.getElementBits() == 16) ||
+                (type.getElementBits() == 32) || (type.getElementBits() == 64)) &&
+               ((bits == 16) || (bits == 32) || (bits == 64) || (bits == 128));
+    case SemanticOperation::OP_AND:
+    case SemanticOperation::OP_OR:
+    case SemanticOperation::OP_XOR:
+    case SemanticOperation::OP_NOT:
+    case SemanticOperation::OP_AND_NOT:
+    case SemanticOperation::OP_BITWISE_SELECT:
+        return isValue(type) && ((bits == 128) ||
+               (type.isVector() && ((bits == 8) || (bits == 16) || (bits == 32) ||
+                                    (bits == 64))));
+    case SemanticOperation::OP_MINIMUM_SIGNED:
+    case SemanticOperation::OP_MINIMUM_UNSIGNED:
+    case SemanticOperation::OP_MAXIMUM_SIGNED:
+    case SemanticOperation::OP_MAXIMUM_UNSIGNED:
+        return isIntegerLanes(type, true);
+    default:
+        return false;
+    }
 }
 
 } // namespace a64lowering
 
-bool BlockLowering::lowerWide(const SemanticInstruction&)
+bool BlockLowering::lowerWide(const SemanticInstruction& instruction)
 {
-    return false;
+    const SemanticOperation::Operation operation = instruction.getOperation();
+    // The forms of the other groups are not this group's
+    if (!a64lowering::isSupportedWide(operation, instruction.getType()))
+        return false;
+
+    WideContext context;
+    context.emitter = &m_emitter;
+    context.state = getStateReg();
+    context.base = getBaseReg();
+    const SemanticOperation::MemoryOrder order = instruction.getMemoryOrder();
+    context.ordered = (order != SemanticOperation::ORDER_RELAXED);
+    context.useLdapr = (order == SemanticOperation::ORDER_ACQUIRE_PROCESSOR_CONSISTENT) &&
+                       m_features.has(ArmFeatures::FEAT_LRCPC);
+    context.destOffset = 0;
+    if (operation != SemanticOperation::OP_STORE)
+        context.destOffset = getSlotOffset(instruction.getDestination());
+
+    WideSource sources[3];
+    const uint count = SemanticOperation::getSourcesCount(operation);
+    for (uint i = 0; i < count; i++)
+    {
+        const SemanticOperand& operand = instruction.getSource(i);
+        if (isModuleRelative(operand))
+            fail("a module relative operand is not implemented");
+        WideSource& source = sources[i];
+        source.type = operand.getType();
+        source.bits = source.type.getTotalBits();
+        source.isConstant = isConstant(operand);
+        source.low = (uint64)operand.getValue();
+        // A 128 bit constant is the immediate sign extended to 128 bits
+        source.high = ((source.bits == 128) && (operand.getValue() < 0)) ? ~(uint64)0 : 0;
+        source.offset = source.isConstant ? 0 : getSlotOffset(operand);
+    }
+
+    const char* reason = emitWide(context, operation, instruction.getType(),
+                                  sources, count);
+    if (reason != NULL)
+        fail(reason);
+    return true;
 }

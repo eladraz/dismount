@@ -193,10 +193,11 @@
  *    address without a register offset is needed (exclusives, atomics). A
  *    fence is a dmb of its domain. The ordered accesses of the ARM and RISC-V
  *    guests are lowered as ldar, ldapr (with FEAT_LRCPC) and stlr by
- *    A64LoweringMemory.cpp. A guest with the x86 total store order is not
- *    supported yet: the legalizer refuses it on this target. A fence which
- *    orders instruction fetch (OP_FENCE_INSTRUCTION) produces no code: guest
- *    code which rewrites itself is run by the interpreter.
+ *    A64LoweringMemory.cpp. A guest with the x86 total store order gets its
+ *    order from the OP_FENCE instructions the legalizer inserts, lowered as
+ *    dmb barriers. A fence which orders instruction fetch
+ *    (OP_FENCE_INSTRUCTION) produces no code: guest code which rewrites itself
+ *    is run by the interpreter.
  *
  *  Module relative constants
  *    A MODULE_RELATIVE constant is an offset in the image of a module. Its

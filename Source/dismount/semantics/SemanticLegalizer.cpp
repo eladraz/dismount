@@ -55,6 +55,80 @@ bool isPure(const SemanticInstruction& instruction)
               SemanticInstruction::ATTRIBUTE_FLOAT_EXCEPTIONS)) == 0);
 }
 
+// The fences of a total store order guest (x86 TSO) on a weak target. TSO
+// allows one reordering only: a load may be performed before an earlier
+// store. So a load is ordered before the later loads and stores, and a store
+// after the earlier stores (the loads before a store are ordered by the fence
+// after them). Each atomic operation has a full fence before it.
+class TsoFenceRewrite {
+public:
+    explicit TsoFenceRewrite(SemanticBlock& result) :
+        m_result(result),
+        m_previousFence(-1)
+    {
+    }
+
+    // Append an instruction of the old block, with its fences
+    void rewrite(const SemanticInstruction& instruction)
+    {
+        const SemanticOperation::Operation operation =
+                                                instruction.getOperation();
+        if (operation == SemanticOperation::OP_STORE)
+            fence(SemanticOperation::FENCE_BEFORE_STORES |
+                  SemanticOperation::FENCE_AFTER_STORES);
+        SemanticInstruction copy(instruction);
+        if (isAtomic(operation))
+        {
+            // The sequential order does not order an earlier plain store with the
+            // load of the operation, which a locked instruction of x86 does
+            fence(SemanticOperation::FENCE_BEFORE_LOADS |
+                  SemanticOperation::FENCE_BEFORE_STORES |
+                  SemanticOperation::FENCE_AFTER_LOADS |
+                  SemanticOperation::FENCE_AFTER_STORES);
+            copy.setMemoryOrder(SemanticOperation::ORDER_SEQUENTIAL);
+        }
+        append(copy);
+        if (operation == SemanticOperation::OP_LOAD)
+            fence(SemanticOperation::FENCE_BEFORE_LOADS |
+                  SemanticOperation::FENCE_AFTER_LOADS |
+                  SemanticOperation::FENCE_AFTER_STORES);
+    }
+
+private:
+    static bool isAtomic(SemanticOperation::Operation operation)
+    {
+        return (operation == SemanticOperation::OP_ATOMIC_EXCHANGE) ||
+               (operation == SemanticOperation::OP_ATOMIC_COMPARE_EXCHANGE) ||
+               (operation == SemanticOperation::OP_ATOMIC_RMW);
+    }
+
+    void append(const SemanticInstruction& instruction)
+    {
+        m_result.append(instruction);
+        m_previousFence = -1;
+        if (instruction.getOperation() == SemanticOperation::OP_FENCE)
+            m_previousFence = (int)instruction.getFenceAccess();
+    }
+
+    // Add a fence of 'access', unless the fence right before it already orders
+    // all of them (an identical fence, or a stronger one)
+    void fence(uint access)
+    {
+        if ((m_previousFence >= 0) &&
+            (((uint)m_previousFence & access) == access))
+            return;
+        SemanticInstruction instruction(SemanticOperation::OP_FENCE,
+                                        SemanticType(), SemanticOperand());
+        instruction.setFenceAccess((uint8)access);
+        append(instruction);
+    }
+
+    // The block being built
+    SemanticBlock& m_result;
+    // The access of the fence appended last, or -1 if that is not a fence
+    int m_previousFence;
+};
+
 } // namespace
 
 SemanticLegalizer::SemanticLegalizer(const ArchitectureDescriptionPtr& guest,
@@ -176,9 +250,8 @@ void SemanticLegalizer::enforceMemoryModel(SemanticBlock& block)
 {
     // A guest whose memory model is weaker than the target's (RVWMO on AMD64,
     // total store order) needs no fence: the target orders the accesses more
-    // than the guest requires. The other way round needs fences, which are not
-    // implemented yet
-    (void)block;
+    // than the guest requires. A total store order guest on a weak target gets
+    // its order from explicit fences (see TsoFenceRewrite)
     const ArchitectureDescription::MemoryModel guestModel =
                                             m_guest->getMemoryModel();
     const ArchitectureDescription::MemoryModel targetModel =
@@ -189,6 +262,44 @@ void SemanticLegalizer::enforceMemoryModel(SemanticBlock& block)
     {
         return;
     }
-    legalizeFail("legalizer: the guest memory model on this target is not "
-                 "implemented");
+    if (!((guestModel == ArchitectureDescription::MEMORY_TOTAL_STORE_ORDER) &&
+          (targetModel == ArchitectureDescription::MEMORY_WEAK)))
+    {
+        legalizeFail("legalizer: the guest memory model on this target is not "
+                     "implemented");
+    }
+
+    // The result is built in a local block and assigned at the end, as the
+    // other rules do. The guest instructions begin at their new indices; the
+    // fences of an access belong to the guest instruction of the access
+    cList<SemanticInstruction> old = block.getInstructions();
+    cList<SemanticBlock::GuestInstruction> guests =
+                                            block.getGuestInstructions();
+    SemanticBlock result(block.getArchitecture());
+    result.setFallThroughAddress(block.getFallThroughAddress());
+    // The temporaries and the labels keep their numbers
+    for (uint t = 0; t < block.getTemporariesCount(); t++)
+        result.newTemporary(SemanticType::integer(1));
+    for (uint l = 0; l < block.getLabelsCount(); l++)
+        result.newLabel();
+
+    TsoFenceRewrite rewrite(result);
+    cList<SemanticBlock::GuestInstruction>::iterator guest = guests.begin();
+    cList<SemanticInstruction>::iterator i = old.begin();
+    uint index = 0;
+    while (true)
+    {
+        while ((guest != guests.end()) &&
+               ((*guest).m_firstInstruction <= index))
+        {
+            result.beginGuestInstruction((*guest).m_address, (*guest).m_size);
+            guest++;
+        }
+        if (i == old.end())
+            break;
+        rewrite.rewrite(*i);
+        i++;
+        index++;
+    }
+    block = result;
 }

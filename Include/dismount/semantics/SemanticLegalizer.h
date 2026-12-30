@@ -45,8 +45,9 @@
  *            the value shifted to the offset. The zero registers (xzr, wzr)
  *            read as 0 and drop their writes.
  *   Memory   The guest memory model is kept on the target: an IA-32 (total
- *            store order) guest on a weak ARM target gets the fences or the
- *            acquire/release accesses that TSO implies.
+ *            store order) guest on a weak ARM target gets the OP_FENCE
+ *            instructions that TSO implies: a fence after each load and before
+ *            each store, and the atomic operations ordered sequentially.
  *
  * NOTE: This class is not thread-safe
  */

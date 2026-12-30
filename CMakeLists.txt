@@ -300,8 +300,14 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestSemanticLoweringGolden.cpp
 		tests/TestA64Lowering.cpp
 		tests/LoweringDifferential.cpp
+		tests/LoweringRowsArm64.cpp
+		tests/LoweringRowsRiscv.cpp
 		tests/TestA64LoweringCore.cpp
 		tests/TestA64LoweringMemory.cpp
+		tests/TestA64LoweringAtomic.cpp
+		tests/TestA64LoweringAlu.cpp
+		tests/TestA64LoweringWide.cpp
+		tests/TestA64LoweringInteger.cpp
 		tests/TestA64LoweringModule.cpp
 		tests/TestA64LoweringArm64.cpp
 		tests/TestA64LoweringRiscv.cpp
@@ -314,6 +320,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestArmAArch32Semantics.cpp
 		tests/TestSemanticLegalizerIA32Flags.cpp
 		tests/TestSemanticLegalizerWiden.cpp
+		tests/TestSemanticLegalizerTso.cpp
 		$ENV{XSTL_PATH}/tests/tests.cpp)
 	target_link_libraries(test_dismount ${DISMOUNT_TEST_LIBS})
 endif()

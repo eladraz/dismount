@@ -7,7 +7,7 @@
  *     refuses the big endian one;
  *   - the target description covers the core operations (NOP, HINT, LABEL, the
  *     branches, traps and helpers) for every type, and no other operation, so
- *     the legalizer refuses a RISC-V add for the A64 target, and lowerBlock()
+ *     the legalizer refuses a RISC-V bit deposit for the A64 target, and lowerBlock()
  *     throws naming A64;
  *   - getEntryFpcr() for the guests and the rounding modes, against the
  *     constants written out here (RMode in bits 23:22, DN in bit 25);
@@ -70,13 +70,14 @@ SemanticOperand imm(int64 value)
     return SemanticOperand::immediate(value, SemanticType::integer(64));
 }
 
-// A block of one RISC-V guest instruction at 0x1000: an add of temporaries
-void buildRiscvAdd(SemanticBlock& block)
+// A block of one RISC-V guest instruction at 0x1000: a bit deposit of immediates
+// (no group of the A64 target lowers it)
+void buildRiscvBitDeposit(SemanticBlock& block)
 {
     const SemanticType type = SemanticType::integer(64);
     block.beginGuestInstruction(ProcessorAddress(
                 ProcessorAddress::PROCESSOR_64, 0x1000), 4);
-    block.append(SemanticInstruction(SemanticOperation::OP_ADD, type,
+    block.append(SemanticInstruction(SemanticOperation::OP_BIT_DEPOSIT, type,
                                      block.newTemporary(type), imm(1), imm(2)));
 }
 
@@ -162,11 +163,11 @@ public:
                                     OpcodeSubsystems::DISASSEMBLER_ARM_64_BE));
     }
 
-    // The core operations are covered for every type; every other operation (but the
-    // data movement ones, see TestA64LoweringMemory.cpp) is refused
-    void testNothingSupported()
+    // The core operations are covered for every type. The coverage of the other
+    // operations is the test of their group (TestA64Lowering<Group>.cpp), and the
+    // refusal of what no group writes is checked by testRefusals()
+    void testCoreSupported()
     {
-        // The types of the sweep
         const SemanticType types[] = {
             SemanticType::integer(1),
             SemanticType::integer(8),
@@ -190,41 +191,15 @@ public:
             SemanticOperation::OP_HELPER
         };
         const uint CORE_COUNT = sizeof(core) / sizeof(core[0]);
-        // The data movement operations: their coverage by width is the memory
-        // group's test (TestA64LoweringMemory.cpp), and is not swept here
-        const SemanticOperation::Operation memory[] = {
-            SemanticOperation::OP_MOVE, SemanticOperation::OP_ZERO_EXTEND,
-            SemanticOperation::OP_SIGN_EXTEND, SemanticOperation::OP_TRUNCATE,
-            SemanticOperation::OP_LOAD, SemanticOperation::OP_STORE,
-            SemanticOperation::OP_FENCE, SemanticOperation::OP_FENCE_INSTRUCTION
-        };
-        const uint MEMORY_COUNT = sizeof(memory) / sizeof(memory[0]);
 
         A64Lowering lowering;
         ArchitectureDescriptionPtr target = lowering.getTarget();
-        uint checked = 0;
-        for (uint op = 0; op < SemanticOperation::OP_COUNT; op++)
-        {
-            bool isCore = false;
-            for (uint c = 0; c < CORE_COUNT; c++)
-                isCore = isCore || (core[c] == (SemanticOperation::Operation)op);
-            bool isMemory = false;
-            for (uint m = 0; m < MEMORY_COUNT; m++)
-                isMemory = isMemory || (memory[m] == (SemanticOperation::Operation)op);
-            if (isMemory)
-                continue;
+        for (uint c = 0; c < CORE_COUNT; c++)
             for (uint t = 0; t < SWEEP_TYPES_COUNT; t++)
-            {
-                TESTS_ASSERT(target->isSupported(
-                        (SemanticOperation::Operation)op, types[t]) == isCore);
-                checked++;
-            }
-        }
-        TESTS_ASSERT(checked == (SemanticOperation::OP_COUNT - MEMORY_COUNT) * SWEEP_TYPES_COUNT);
-        TESTS_ASSERT(checked > 0);
+                TESTS_ASSERT(target->isSupported(core[c], types[t]));
     }
 
-    // The legalizer refuses a RISC-V add for the A64 target, and lowerBlock()
+    // The legalizer refuses a RISC-V bit deposit for the A64 target, and lowerBlock()
     // throws a failure which names the target
     void testRefusals()
     {
@@ -232,7 +207,7 @@ public:
                                     OpcodeSubsystems::DISASSEMBLER_RISCV_64);
         A64Lowering lowering;
         SemanticBlock block(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-        buildRiscvAdd(block);
+        buildRiscvBitDeposit(block);
 
         SemanticLegalizer legalizer(guest, lowering.getTarget());
         bool refused = false;
@@ -251,7 +226,7 @@ public:
 
         // The lowering of a block of one instruction throws, and names A64
         SemanticBlock lowered(OpcodeSubsystems::DISASSEMBLER_RISCV_64);
-        buildRiscvAdd(lowered);
+        buildRiscvBitDeposit(lowered);
         TestRegisterMap map;
         SemanticLoweredBlock result;
         bool thrown = false;
@@ -372,7 +347,7 @@ public:
     virtual void test()
     {
         testFactory();
-        testNothingSupported();
+        testCoreSupported();
         testRefusals();
         testEntryFpcr();
         testPatchFixup();

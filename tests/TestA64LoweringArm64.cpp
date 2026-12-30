@@ -2,8 +2,8 @@
  * TestA64LoweringArm64.cpp
  *
  * The ARM64 -> ARM64 identity rows through the A64 lowering. The rows and their
- * row source are the ones of TestSemanticLoweringArm64.cpp (included here with
- * LOWERING_ROWS_ONLY, so its AMD64 suite does not run twice). Each row is lowered
+ * row source are in LoweringRowsArm64.h/.cpp, shared with the AMD64 suite
+ * (TestSemanticLoweringArm64.cpp). Each row is lowered
  * for the A64 target, and run on two backends, each printing its own line:
  *   - "arm64 a64 native": the lowered code runs on the host (arm64 Linux and
  *     Apple). Elsewhere the backend is unavailable and says why;
@@ -15,19 +15,21 @@
  *
  * Author: Elad Raz <e@eladraz.com>
  */
-#define LOWERING_ROWS_ONLY 1
-#include "TestSemanticLoweringArm64.cpp"
+#include "xStl/types.h"
+#include "xStl/../../tests/tests.h"
+#include "LoweringDifferential.h"
+#include "LoweringRowsArm64.h"
 
 namespace {
 
 // The rows the native run must pass on an arm64 host, and the rows the lift-back run
 // must pass on every host. Each lowering group that covers more rows raises the
 // constant to the new passed count, so a drop of the count fails the test
-const uint kRequireNativeRows = 107;
+const uint kRequireNativeRows = 2114;
 
 // The ARM64 rows for the A64 target: the state is x28 and the memory base x27
 // (the lowering contract). A row the lowering refuses is a skip with its reason
-class A64ArmRowSource : public ArmRowSource {
+class A64ArmRowSource : public loweringdiff::arm64rows::ArmRowSource {
 public:
     virtual const SemanticRegisterMap& registerMap() const { return m_a64Layout; }
 
@@ -51,8 +53,8 @@ loweringdiff::SuiteConfig a64ArmSuiteConfig(const char* label)
     config.m_unavailableLabel = label;
     config.m_label = label;
     config.m_passedLine = "A64 lowering arm64 tests passed";
-    config.m_mnemonics = MNEMONICS;
-    config.m_mnemonicCount = MNEMONIC_COUNT;
+    config.m_mnemonics = loweringdiff::arm64rows::MNEMONICS;
+    config.m_mnemonicCount = loweringdiff::arm64rows::MNEMONIC_COUNT;
     config.m_countsRoundingRefusals = false;
     config.m_partialLowering = true;
     return config;
@@ -68,7 +70,7 @@ void runOn(loweringdiff::LoweringBackend& backend, const char* label, uint requi
     loweringdiff::LoweringSuite suite(config, source, backend);
     if (!suite.available())
         return;
-    considerAll(suite);
+    loweringdiff::arm64rows::considerAll(suite);
     suite.report();
     TESTS_ASSERT(suite.passedRows() >= requiredPassed);
 }
