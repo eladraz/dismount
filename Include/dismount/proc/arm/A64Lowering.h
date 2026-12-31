@@ -89,7 +89,9 @@
  *    The guest flags are not a concern of the lowering: the legalizer turns
  *    every flag read and write into plain IR (compares, logic and moves into
  *    the flag registers). The NZCV flags of the host are scratch inside one IR
- *    instruction, and they are never live between two IR instructions.
+ *    instruction. The one exception is an integer compare fused with the branch
+ *    that reads it: the compare sets NZCV and the branch consumes it, with no
+ *    instruction that writes NZCV between them.
  *
  *  Floating point environment
  *    FPCR. At block entry it equals getEntryFpcr(guest, dynamic mode):
