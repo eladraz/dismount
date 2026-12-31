@@ -64,6 +64,10 @@ const uint CASES_PER_ROW = 8;
 const uint MAX_WINDOW_SIZE = 0x4000;
 const uint MAX_CASE_INPUTS = 96;
 
+// The temporary pool of the pooled differential runs (A64Lowering::setTemporaryRegisters):
+// x0..x8 and x19..x26. The corpora run without pinned slots, so the whole pool is free
+const uint32 TEMPORARY_POOL_ALL = 0x07F801FFu;
+
 // The guest memory window of a run: the bytes of the window, which the run
 // reads and writes, the guest address of the first byte, and the module base
 // (zero for absolute code; the code of a module addresses its labels relative
@@ -158,6 +162,15 @@ public:
     {
         if (slots.getSize() != 0)
             XSTL_THROW(cException, XSTL_STRING("this backend runs no pinned slots"));
+    }
+    /*
+     * The temporary registers of the lowering (A64Lowering::setTemporaryRegisters).
+     * Only the A64 backends run a pool: any other backend refuses a non-empty one
+     */
+    virtual void setTemporaryRegisters(uint32 registers)
+    {
+        if (registers != 0)
+            XSTL_THROW(cException, XSTL_STRING("this backend runs no temporary registers"));
     }
 
     /*
@@ -261,6 +274,8 @@ public:
      * them, so the run sees the slots
      */
     void setPinnedSlots(const cArray<A64Lowering::PinnedSlot>& slots);
+    // The temporary registers of the lowering (see LoweringBackend)
+    virtual void setTemporaryRegisters(uint32 registers);
     virtual bool lower(const SemanticBlock& block,
                        const SemanticRegisterMap& registerMap,
                        SemanticLoweredBlock& out, cString& refusal);
@@ -277,6 +292,8 @@ private:
     bool m_singleThreaded;
     ArmFeatureSet m_features;
     cArray<A64Lowering::PinnedSlot> m_pinnedSlots;
+    // The temporary registers of the lowering (setTemporaryRegisters)
+    uint32 m_temporaries;
     // The state slots of the register map of the last lowering
     uint m_pcSlot;
     uint m_exitSlot;
@@ -317,6 +334,8 @@ public:
     void setFeatures(const ArmFeatureSet& features);
     // The pinned slots of the lowering (see A64NativeBackend::setPinnedSlots)
     void setPinnedSlots(const cArray<A64Lowering::PinnedSlot>& slots);
+    // The temporary registers of the lowering (see LoweringBackend)
+    virtual void setTemporaryRegisters(uint32 registers);
     virtual bool lower(const SemanticBlock& block,
                        const SemanticRegisterMap& registerMap,
                        SemanticLoweredBlock& out, cString& refusal);
@@ -330,6 +349,7 @@ private:
     bool m_singleThreaded;
     ArmFeatureSet m_features;
     cArray<A64Lowering::PinnedSlot> m_pinnedSlots;
+    uint32 m_temporaries;
     uint m_pcSlot;
     uint m_exitSlot;
     // The image of the last block (valid while m_linked)

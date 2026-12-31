@@ -2103,6 +2103,15 @@ public:
             loweringdiff::A64LiftBackBackend liftBack;
             runFile(file, is64, false, rows, pin.m_requireLiftBack, liftBack,
                     "a64 lift-back", liftBackTotals, false);
+            // The same rows with the temporaries of the whole pool in host registers
+            native.setTemporaryRegisters(loweringdiff::TEMPORARY_POOL_ALL);
+            runFile(file, is64, true, rows, pin.m_requireNative, native,
+                    "a64 native (temporary pool)", nativeTotals, false);
+            native.setTemporaryRegisters(0);
+            liftBack.setTemporaryRegisters(loweringdiff::TEMPORARY_POOL_ALL);
+            runFile(file, is64, false, rows, pin.m_requireLiftBack, liftBack,
+                    "a64 lift-back (temporary pool)", liftBackTotals, false);
+            liftBack.setTemporaryRegisters(0);
         }
         // The x87 corpora (IA-32, 16 and 32 bit): the lift-back run of every row. The 80-bit
         // arithmetic is an instruction exit (not dispatched here), so the pins are the rows run

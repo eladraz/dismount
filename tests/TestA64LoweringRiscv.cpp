@@ -23,6 +23,7 @@
  *
  * Author: Elad Raz <e@eladraz.com>
  */
+#include <stdio.h>
 #include "xStl/types.h"
 #include "xStl/../../tests/tests.h"
 #include "LoweringDifferential.h"
@@ -141,6 +142,16 @@ public:
         runOn(nativeBackend, nativeLabel, m_kind, native);
         loweringdiff::A64LiftBackBackend liftBackBackend;
         runOn(liftBackBackend, liftBackLabel, m_kind, liftBack);
+        // The same rows with the temporaries of the whole pool in host registers
+        char pooled[200];
+        snprintf(pooled, sizeof(pooled), "%s (temporary pool)", nativeLabel);
+        nativeBackend.setTemporaryRegisters(loweringdiff::TEMPORARY_POOL_ALL);
+        runOn(nativeBackend, pooled, m_kind, native);
+        nativeBackend.setTemporaryRegisters(0);
+        snprintf(pooled, sizeof(pooled), "%s (temporary pool)", liftBackLabel);
+        liftBackBackend.setTemporaryRegisters(loweringdiff::TEMPORARY_POOL_ALL);
+        runOn(liftBackBackend, pooled, m_kind, liftBack);
+        liftBackBackend.setTemporaryRegisters(0);
     }
 
     // Return the name of the module

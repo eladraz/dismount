@@ -168,6 +168,9 @@
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringShift.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\proc\arm\A64LoweringTemporaries.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\dismount\proc\arm\A64LoweringConvertInteger.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

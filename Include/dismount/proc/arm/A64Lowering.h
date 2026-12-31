@@ -67,10 +67,14 @@
  *                    a block they hold their slots: an access to the slot is
  *                    a register move (see setPinnedSlots). The client keeps
  *                    the callee saved ones (x19..x26) across its own calls.
+ *    temporary       the host registers of setTemporaryRegisters(), x0..x8 and
+ *                    x19..x26: the block writes them, and the temporaries of the
+ *                    pool live in them (see setTemporaryRegisters).
  *    never touched   x18 (the platform register of Apple and Windows, not
  *                    used on any host), x19..x26 except the state, memory
- *                    base and pinned registers (left to the runtime and to a
- *                    future register allocator), the state and memory base
+ *                    base, pinned and temporary registers (left to the
+ *                    runtime and to a future register allocator), the state
+ *                    and memory base
  *                    registers (x28 and x27 by convention), x29 (frame
  *                    pointer), x30 (no BL is emitted), sp (the code never uses
  *                    the host stack, there is no red zone to rely on, and no
@@ -354,6 +358,35 @@ public:
     const cArray<PinnedSlot>& getPinnedSlots() const;
 
     /*
+     * A pool of host registers in which the temporaries of a block live (the
+     * bit n of the mask is the register xn; the pool is x0..x8 and x19..x26).
+     * A temporary of the pool lives in its register instead of its slot, for the
+     * whole of its life inside the block: a pre-pass over the block gives each
+     * temporary its interval (from its first to its last mention, extended over
+     * every loop of the block, a backward branch to a local label), and a linear
+     * scan gives it the lowest register of the pool which is free over that
+     * interval. A temporary which gets no register stays in its slot.
+     *
+     * Only an integer temporary of 64 bits or less is eligible, and only when
+     * every instruction which mentions it is lowered by the core, memory, ALU or
+     * integer groups: a temporary of another instruction (a float, a vector, a
+     * 128 bit or a bracketed operation) stays in its slot. An access of a register
+     * temporary is the register move of a pinned slot (see setPinnedSlots).
+     *
+     * The temporaries are dead at the exits of a block: a value that the client
+     * needs leaves through the state, and the lowering stores only the program
+     * counter and the exit reason. The registers of the pool are written by the
+     * block, so the client keeps the callee saved ones (x19..x26) across it.
+     * A pool register which is also the state, the memory base or a pinned
+     * register is refused by lowerBlock(); a register outside the pool is
+     * refused here. The default (the empty pool) gives the same words as before.
+     *
+     * Throw exception for a register outside x0..x8 and x19..x26
+     */
+    void setTemporaryRegisters(uint32 registers);
+    uint32 getTemporaryRegisters() const;
+
+    /*
      * The optional features of the target (see the file comment). The default
      * is ArmFeatureSet() plus FEAT_LSE when the host implements the atomics
      * (see the file comment); none of FEAT_LRCPC or FEAT_FP16
@@ -448,6 +481,8 @@ private:
     bool m_isModuleRelative;
     // See setPinnedSlots()
     cArray<PinnedSlot> m_pinnedSlots;
+    // See setTemporaryRegisters()
+    uint32 m_temporaryRegisters;
 };
 
 #endif // __TBA_DISMOUNT_PROC_ARM_A64LOWERING_H

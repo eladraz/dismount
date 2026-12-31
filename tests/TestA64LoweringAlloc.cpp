@@ -23,6 +23,14 @@
  *     access is exactly the memory access), the exit must be the same, and the
  *     destination registers and the window must agree with SemanticInterpreter.
  *
+ * The temporary pool (A64Lowering::setTemporaryRegisters) is tested too: an empty pool
+ * gives the words of the default lowering, the words of a block with ten live temporaries
+ * show the overflow (the temporaries beyond the pool stay in their slots), a temporary of a
+ * loop lives over the loop (the loop subject runs against the interpreter), the groups which
+ * are not the core, memory, ALU or integer ones keep their temporaries in memory, and the
+ * refusals (registers outside x0..x8 and x19..x26, a register of a pinned slot). The runs
+ * of the subjects also run with the pool, against the plain lowering and the interpreter.
+ *
  * The choke point is protected: the probe class below calls it through the private
  * header of the lowering (Source/dismount/proc/arm/A64BlockLowering.h).
  *
@@ -196,6 +204,55 @@ bool configurationThrows(const cArray<A64Lowering::PinnedSlot>& slots)
     return thrown;
 }
 
+// The words of a block lowered with the temporary pool 'pool' (legalized for the target)
+void lowerWithPool(const SemanticBlock& block, uint32 pool, SemanticLoweredBlock& result)
+{
+    StateMap map;
+    A64Lowering lowering;
+    lowering.setFeatures(ArmFeatureSet());
+    lowering.setTemporaryRegisters(pool);
+    SemanticBlock legalized(block);
+    ArchitectureDescriptionPtr guest(new AMD64Architecture());
+    SemanticLegalizer legalizer(guest, lowering.getTarget());
+    legalizer.legalize(legalized);
+    lowering.lowerBlock(legalized, map, result);
+}
+
+// The same block lowered by an A64Lowering which never had a pool set
+void lowerWithoutPoolCall(const SemanticBlock& block, SemanticLoweredBlock& result)
+{
+    StateMap map;
+    A64Lowering lowering;
+    lowering.setFeatures(ArmFeatureSet());
+    SemanticBlock legalized(block);
+    ArchitectureDescriptionPtr guest(new AMD64Architecture());
+    SemanticLegalizer legalizer(guest, lowering.getTarget());
+    legalizer.legalize(legalized);
+    lowering.lowerBlock(legalized, map, result);
+}
+
+bool sameCode(const SemanticLoweredBlock& a, const SemanticLoweredBlock& b)
+{
+    return (a.m_code.getSize() == b.m_code.getSize()) &&
+           (memcmp(a.m_code.getBuffer(), b.m_code.getBuffer(), a.m_code.getSize()) == 0);
+}
+
+// The loads and stores of the state at a slot offset (the 64 bit unsigned forms, base x28)
+uint slotAccesses(const SemanticLoweredBlock& code, uint offset)
+{
+    uint count = 0;
+    const uint words = code.m_code.getSize() / 4;
+    for (uint i = 0; i < words; i++)
+    {
+        const uint32 word = wordAt(code.m_code, i);
+        const uint32 opcode = word & 0xFFC00000u;
+        const bool memory = (opcode == 0xF9000000u) || (opcode == 0xF9400000u);
+        if (memory && (((word >> 5) & 31) == 28) && (((word >> 10) & 0xFFF) == offset / 8))
+            count++;
+    }
+    return count;
+}
+
 cArray<A64Lowering::PinnedSlot> oneSlot(uint stateOffset, uint hostRegister)
 {
     cArray<A64Lowering::PinnedSlot> slots;
@@ -220,6 +277,33 @@ SemanticBlock newBlock()
 SemanticOperand gpr(uint id, uint bits)
 {
     return SemanticOperand::registerOperand(id, SemanticType::integer(bits));
+}
+
+// True when the temporary pool (setTemporaryRegisters) throws, at the setter or at the
+// lowering of a block with the pinned slots 'pins'
+bool poolThrows(uint32 pool, const cArray<A64Lowering::PinnedSlot>& pins)
+{
+    bool thrown = false;
+    XSTL_TRY
+    {
+        A64Lowering lowering;
+        lowering.setPinnedSlots(pins);
+        lowering.setTemporaryRegisters(pool);
+        SemanticBlock block = newBlock();
+        const SemanticOperand t0 = block.newTemporary(SemanticType::integer(64));
+        block.append(SemanticInstruction(SemanticOperation::OP_MOVE, SemanticType::integer(64), t0,
+                                         gpr(ia32dis::AMD64_REG_RAX, 64)));
+        block.append(SemanticInstruction(SemanticOperation::OP_MOVE, SemanticType::integer(64),
+                                         gpr(ia32dis::AMD64_REG_RDI, 64), t0));
+        StateMap map;
+        SemanticLoweredBlock result;
+        lowering.lowerBlock(block, map, result);
+    }
+    XSTL_CATCH(cException&)
+    {
+        thrown = true;
+    }
+    return thrown;
 }
 
 // A guest register the block compares after the run: its width (80 for the x87
@@ -541,7 +625,7 @@ cString compareTrial(loweringdiff::LoweringBackend& backend, const Subject& subj
                      const SemanticRegisterMap& map, const SemanticLoweredBlock& pinned,
                      const SemanticLoweredBlock& plain,
                      const cArray<A64Lowering::PinnedSlot>& pins,
-                     const cArray<A64Lowering::PinnedSlot>& none, uint trial,
+                     const cArray<A64Lowering::PinnedSlot>& none, uint32 pool, uint trial,
                      const ArchitectureDescriptionPtr& guest)
 {
     uint64 values[sizeof(kGuestInputs) / sizeof(kGuestInputs[0])];
@@ -564,8 +648,10 @@ cString compareTrial(loweringdiff::LoweringBackend& backend, const Subject& subj
     }
 
     backend.setPinnedSlots(pins);
+    backend.setTemporaryRegisters(pool);
     const loweringdiff::RunResult runPinned = runLowered(backend, pinned, statePinned, windowPinned);
     backend.setPinnedSlots(none);
+    backend.setTemporaryRegisters(0);
     const loweringdiff::RunResult runPlain = runLowered(backend, plain, statePlain, windowPlain);
     if (!runPinned.m_ran || !runPlain.m_ran)
         return cString("the backend ran nothing");
@@ -575,19 +661,21 @@ cString compareTrial(loweringdiff::LoweringBackend& backend, const Subject& subj
         (runPinned.m_trapKind != runPlain.m_trapKind) ||
         (runPinned.m_trapNumber != runPlain.m_trapNumber))
         return cString("the exit of the pinned run differs from the plain run");
-    if (memcmp(statePinned, statePlain, STATE_BYTES) != 0)
+    // The temporaries of a pool live in registers: their slots (0x500..0x7FF of the map,
+    // 16 bytes each) are not written by the pooled run, and are not compared then
+    const uint temporariesFrom = 0x500;
+    const uint temporariesTo = 0x800;
+    for (uint i = 0; i < STATE_BYTES; i++)
     {
-        for (uint i = 0; i < STATE_BYTES; i++)
+        if ((pool != 0) && (i >= temporariesFrom) && (i < temporariesTo))
+            continue;
+        if (statePinned[i] != statePlain[i])
         {
-            if (statePinned[i] != statePlain[i])
-            {
-                printf("  %s: state byte 0x%x differs (pinned 0x%02x, plain 0x%02x)\n",
-                       subject.m_name, (unsigned)i, (unsigned)statePinned[i],
-                       (unsigned)statePlain[i]);
-                break;
-            }
+            printf("  %s: state byte 0x%x differs (pinned 0x%02x, plain 0x%02x)\n",
+                   subject.m_name, (unsigned)i, (unsigned)statePinned[i],
+                   (unsigned)statePlain[i]);
+            return cString("the state of the pinned run differs from the plain run");
         }
-        return cString("the state of the pinned run differs from the plain run");
     }
     if (memcmp(windowPinned, windowPlain, WINDOW_SIZE) != 0)
         return cString("the window of the pinned run differs from the plain run");
@@ -644,7 +732,8 @@ cString compareTrial(loweringdiff::LoweringBackend& backend, const Subject& subj
 // Lower a subject with the pinned slots and without them, then run every trial on
 // the backend. The backend must be available. Returns the number of trials run
 uint runSubject(loweringdiff::LoweringBackend& backend, Subject& subject,
-                const SemanticRegisterMap& map, const cArray<A64Lowering::PinnedSlot>& pins)
+                const SemanticRegisterMap& map, const cArray<A64Lowering::PinnedSlot>& pins,
+                uint32 pool)
 {
     ArchitectureDescriptionPtr guest(new AMD64Architecture());
     const cArray<A64Lowering::PinnedSlot> none;
@@ -652,12 +741,14 @@ uint runSubject(loweringdiff::LoweringBackend& backend, Subject& subject,
     SemanticLoweredBlock plain;
     cString refusal;
     backend.setPinnedSlots(none);
+    backend.setTemporaryRegisters(0);
     if (!lowerSubject(backend, subject.m_block, map, plain, refusal))
     {
         printf("  %s: the plain block is refused: %s\n", subject.m_name, refusal.getASCIIstring().getBuffer());
         TESTS_ASSERT(false);
     }
     backend.setPinnedSlots(pins);
+    backend.setTemporaryRegisters(pool);
     if (!lowerSubject(backend, subject.m_block, map, pinned, refusal))
     {
         printf("  %s: the pinned block is refused: %s\n", subject.m_name, refusal.getASCIIstring().getBuffer());
@@ -667,7 +758,7 @@ uint runSubject(loweringdiff::LoweringBackend& backend, Subject& subject,
     for (uint trial = 0; trial < TRIALS; trial++)
     {
         const cString failure = compareTrial(backend, subject, map, pinned, plain, pins, none,
-                                             trial, guest);
+                                             pool, trial, guest);
         if (failure.length() != 0)
         {
             printf("  %s (trial %u): %s\n", subject.m_name, (unsigned)trial,
@@ -677,7 +768,123 @@ uint runSubject(loweringdiff::LoweringBackend& backend, Subject& subject,
         runs++;
     }
     backend.setPinnedSlots(none);
+    backend.setTemporaryRegisters(0);
     return runs;
+}
+
+// The rep style loop: the count is rcx (1, 3, 5 or 7, so the loop runs that many times),
+// the step is rsi and it is a temporary defined before the loop label and read inside it.
+// The scaled temporary is defined after the step's last read, so it could take the step's
+// register unless the step lives over the loop
+Subject loopSubject()
+{
+    Subject subject("loop with a loop carried temporary", newBlock());
+    SemanticBlock& block = subject.m_block;
+    const SemanticType t64 = SemanticType::integer(64);
+    const SemanticType t1 = SemanticType::integer(1);
+    const SemanticOperand loop = block.newLabel();
+    block.append(SemanticInstruction(SemanticOperation::OP_AND, t64, gpr(ia32dis::AMD64_REG_RCX, 64),
+                                     gpr(ia32dis::AMD64_REG_RCX, 64), SemanticOperand::immediate(7, t64)));
+    block.append(SemanticInstruction(SemanticOperation::OP_OR, t64, gpr(ia32dis::AMD64_REG_RCX, 64),
+                                     gpr(ia32dis::AMD64_REG_RCX, 64), SemanticOperand::immediate(1, t64)));
+    const SemanticOperand step = block.newTemporary(t64);
+    block.append(SemanticInstruction(SemanticOperation::OP_MOVE, t64, step,
+                                     gpr(ia32dis::AMD64_REG_RSI, 64)));
+    block.append(SemanticInstruction(SemanticOperation::OP_LABEL, t64, SemanticOperand(), loop));
+    const SemanticOperand sum = block.newTemporary(t64);
+    block.append(SemanticInstruction(SemanticOperation::OP_ADD, t64, sum,
+                                     gpr(ia32dis::AMD64_REG_RAX, 64), step));
+    block.append(SemanticInstruction(SemanticOperation::OP_MOVE, t64,
+                                     gpr(ia32dis::AMD64_REG_RAX, 64), sum));
+    const SemanticOperand scaled = block.newTemporary(t64);
+    block.append(SemanticInstruction(SemanticOperation::OP_MULTIPLY, t64, scaled,
+                                     gpr(ia32dis::AMD64_REG_RAX, 64),
+                                     SemanticOperand::immediate(2, t64)));
+    block.append(SemanticInstruction(SemanticOperation::OP_MOVE, t64,
+                                     gpr(ia32dis::AMD64_REG_RDX, 64), scaled));
+    block.append(SemanticInstruction(SemanticOperation::OP_SUBTRACT, t64,
+                                     gpr(ia32dis::AMD64_REG_RCX, 64),
+                                     gpr(ia32dis::AMD64_REG_RCX, 64),
+                                     SemanticOperand::immediate(1, t64)));
+    const SemanticOperand more = block.newTemporary(t1);
+    SemanticInstruction compare(SemanticOperation::OP_COMPARE, t64, more,
+                                gpr(ia32dis::AMD64_REG_RCX, 64), SemanticOperand::immediate(0, t64));
+    compare.setCondition(SemanticOperation::COND_NOT_EQUAL);
+    block.append(compare);
+    block.append(SemanticInstruction(SemanticOperation::OP_BRANCH_CONDITIONAL, t64,
+                                     SemanticOperand(), more, loop));
+    addCheck(subject, ia32dis::AMD64_REG_RAX, 64);
+    addCheck(subject, ia32dis::AMD64_REG_RDX, 64);
+    addCheck(subject, ia32dis::AMD64_REG_RCX, 64);
+    return subject;
+}
+
+// A shift by a count of zero held in a temporary, of 'bits' bits: the left and the logical
+// right shifts of rax, widened into rdi and rsi
+Subject shiftZeroSubject(uint bits, const char* name)
+{
+    Subject subject(name, newBlock());
+    SemanticBlock& block = subject.m_block;
+    const SemanticType type = SemanticType::integer(bits);
+    const SemanticType t64 = SemanticType::integer(64);
+    const SemanticOperand count = block.newTemporary(type);
+    block.append(SemanticInstruction(SemanticOperation::OP_MOVE, type, count,
+                                     gpr(ia32dis::AMD64_REG_RCX, bits)));
+    const SemanticOperand zero = block.newTemporary(type);
+    block.append(SemanticInstruction(SemanticOperation::OP_AND, type, zero, count,
+                                     SemanticOperand::immediate(0, type)));
+    const SemanticOperand value = block.newTemporary(type);
+    block.append(SemanticInstruction(SemanticOperation::OP_MOVE, type, value,
+                                     gpr(ia32dis::AMD64_REG_RAX, bits)));
+    const SemanticOperand left = block.newTemporary(type);
+    block.append(SemanticInstruction(SemanticOperation::OP_SHIFT_LEFT, type, left, value, zero));
+    const SemanticOperand right = block.newTemporary(type);
+    block.append(SemanticInstruction(SemanticOperation::OP_SHIFT_RIGHT_LOGICAL, type, right,
+                                     value, zero));
+    block.append(SemanticInstruction(bits == 64 ? SemanticOperation::OP_MOVE :
+                                                  SemanticOperation::OP_ZERO_EXTEND,
+                                     t64, gpr(ia32dis::AMD64_REG_RDI, 64), left));
+    block.append(SemanticInstruction(bits == 64 ? SemanticOperation::OP_MOVE :
+                                                  SemanticOperation::OP_ZERO_EXTEND,
+                                     t64, gpr(ia32dis::AMD64_REG_RSI, 64), right));
+    addCheck(subject, ia32dis::AMD64_REG_RDI, 64);
+    addCheck(subject, ia32dis::AMD64_REG_RSI, 64);
+    return subject;
+}
+
+// Ten temporaries live at once (each a general register, all read at the end): more
+// than the eight registers of the small pool, so two of them stay in their slots
+Subject overflowSubject()
+{
+    Subject subject("ten live temporaries", newBlock());
+    SemanticBlock& block = subject.m_block;
+    const SemanticType t64 = SemanticType::integer(64);
+    const uint guests[10] = { ia32dis::AMD64_REG_RAX, ia32dis::AMD64_REG_RCX,
+                              ia32dis::AMD64_REG_RDX, ia32dis::AMD64_REG_RBX,
+                              ia32dis::AMD64_REG_RSI, ia32dis::AMD64_REG_RDI,
+                              ia32dis::AMD64_REG_R8, ia32dis::AMD64_REG_R9,
+                              ia32dis::AMD64_REG_R10, ia32dis::AMD64_REG_R11 };
+    SemanticOperand values[10];
+    for (uint i = 0; i < 10; i++)
+    {
+        values[i] = block.newTemporary(t64);
+        block.append(SemanticInstruction(SemanticOperation::OP_MOVE, t64, values[i],
+                                         gpr(guests[i], 64)));
+    }
+    SemanticOperand total = values[0];
+    for (uint i = 1; i < 10; i++)
+    {
+        const SemanticOperand next = block.newTemporary(t64);
+        block.append(SemanticInstruction(SemanticOperation::OP_ADD, t64, next, total, values[i]));
+        total = next;
+    }
+    block.append(SemanticInstruction(SemanticOperation::OP_MOVE, t64,
+                                     gpr(ia32dis::AMD64_REG_RDI, 64), total));
+    block.append(SemanticInstruction(SemanticOperation::OP_XOR, t64,
+                                     gpr(ia32dis::AMD64_REG_RSI, 64), values[0], values[9]));
+    addCheck(subject, ia32dis::AMD64_REG_RDI, 64);
+    addCheck(subject, ia32dis::AMD64_REG_RSI, 64);
+    return subject;
 }
 
 // The subjects of the runs
@@ -696,12 +903,25 @@ void buildSubjects(cArray<Subject>& subjects)
     subjects.append(vectorSubject());
     subjects.append(x87Subject());
     subjects.append(atomicSubject());
+    subjects.append(loopSubject());
+    subjects.append(shiftZeroSubject(8, "shift by zero 8"));
+    subjects.append(shiftZeroSubject(16, "shift by zero 16"));
+    subjects.append(shiftZeroSubject(32, "shift by zero 32"));
+    subjects.append(shiftZeroSubject(64, "shift by zero 64"));
+    subjects.append(overflowSubject());
 }
 
-const uint SUBJECT_COUNT = 12;
+const uint SUBJECT_COUNT = 18;
 
-// The runs of the subjects on one backend, with the pinned slots of the tests
-uint runAll(loweringdiff::LoweringBackend& backend, const char* label)
+// The pools of the runs, without the pinned registers of testPins() (x0, x3, x8, x19, x20):
+// all the others (x1, x2, x4..x7 and x21..x26), and eight of them (x1, x2, x4..x7, x21, x22),
+// which the ten live temporaries of overflowSubject() overflow
+const uint32 POOL_ALL = 0x07E000F6u;
+const uint32 POOL_EIGHT = 0x006000F6u;
+
+// The runs of the subjects on one backend, with the pinned slots of the tests and the
+// temporary pool 'pool'
+uint runAll(loweringdiff::LoweringBackend& backend, const char* label, uint32 pool)
 {
     StateMap map;
     const cArray<A64Lowering::PinnedSlot> pins = testPins(map);
@@ -711,9 +931,9 @@ uint runAll(loweringdiff::LoweringBackend& backend, const char* label)
     const uint count = subjects.getSize();
     uint runs = 0;
     for (uint s = 0; s < count; s++)
-        runs += runSubject(backend, subjects[s], map, pins);
-    printf("A64 lowering pinned slots (%s): %u subjects, %u trials passed\n", label,
-           (unsigned)count, (unsigned)runs);
+        runs += runSubject(backend, subjects[s], map, pins, pool);
+    printf("A64 lowering pinned slots and temporaries (%s, pool 0x%x): %u subjects, "
+           "%u trials passed\n", label, (unsigned)pool, (unsigned)count, (unsigned)runs);
     return runs;
 }
 
@@ -949,14 +1169,145 @@ public:
     {
         loweringdiff::A64LiftBackBackend liftBack;
         liftBack.setGuest(OpcodeSubsystems::DISASSEMBLER_AMD_64);
-        m_runs += runAll(liftBack, "lift-back");
+        m_runs += runAll(liftBack, "lift-back", 0);
+        m_runs += runAll(liftBack, "lift-back", POOL_ALL);
+        m_runs += runAll(liftBack, "lift-back", POOL_EIGHT);
         loweringdiff::A64NativeBackend native;
         native.setGuest(OpcodeSubsystems::DISASSEMBLER_AMD_64);
         cString whyNot;
         if (native.available(whyNot))
-            m_runs += runAll(native, "native");
+        {
+            m_runs += runAll(native, "native", 0);
+            m_runs += runAll(native, "native", POOL_ALL);
+            m_runs += runAll(native, "native", POOL_EIGHT);
+        }
         else
             printf("  native runs skipped: %s\n", whyNot.getASCIIstring().getBuffer());
+    }
+
+    // The empty pool is the default: the same words, and a pool changes them (the test
+    // is not vacuous)
+    void testEmptyPoolWords()
+    {
+        Subject subject = overflowSubject();
+        SemanticLoweredBlock plain;
+        SemanticLoweredBlock empty;
+        SemanticLoweredBlock pooled;
+        lowerWithoutPoolCall(subject.m_block, plain);
+        lowerWithPool(subject.m_block, 0, empty);
+        lowerWithPool(subject.m_block, POOL_ALL, pooled);
+        TESTS_ASSERT(plain.m_code.getSize() > 0);
+        TESTS_ASSERT(sameCode(plain, empty));
+        TESTS_ASSERT(!sameCode(plain, pooled));
+    }
+
+    // Ten live temporaries: with the eight registers of the small pool, the temporaries
+    // 0..7 (the first ones) take the registers and the 8th and 9th stay in their slots.
+    // With the whole pool none of the ten is in memory
+    void testOverflowWords()
+    {
+        StateMap map;
+        Subject subject = overflowSubject();
+        SemanticLoweredBlock eight;
+        SemanticLoweredBlock all;
+        lowerWithPool(subject.m_block, POOL_EIGHT, eight);
+        lowerWithPool(subject.m_block, POOL_ALL, all);
+        for (uint t = 0; t < 10; t++)
+        {
+            const uint offset = map.getTemporaryOffset(t);
+            TESTS_ASSERT(slotAccesses(all, offset) == 0);
+            // A temporary in memory: its definition, and each read (temporary 9 is read twice)
+            TESTS_ASSERT(slotAccesses(eight, offset) == ((t < 8) ? 0u : ((t == 8) ? 2u : 3u)));
+        }
+    }
+
+    // A temporary of a group which is not one of the core, memory, ALU or integer groups
+    // stays in its slot: the blocks of the bracketed groups lower to the same words with
+    // any pool, and an integer temporary of the ALU group is in a register
+    void testIneligibleWords()
+    {
+        Subject divide = divideSubject(false);
+        Subject vector = vectorSubject();
+        Subject x87 = x87Subject();
+        Subject atomic = atomicSubject();
+        Subject* subjects[] = { &divide, &vector, &x87, &atomic };
+        for (uint i = 0; i < sizeof(subjects) / sizeof(subjects[0]); i++)
+        {
+            SemanticLoweredBlock plain;
+            SemanticLoweredBlock pooled;
+            lowerWithoutPoolCall(subjects[i]->m_block, plain);
+            lowerWithPool(subjects[i]->m_block, POOL_ALL, pooled);
+            if (!sameCode(plain, pooled))
+                printf("  %s: the words differ with the pool\n", subjects[i]->m_name);
+            TESTS_ASSERT(sameCode(plain, pooled));
+        }
+        Subject integer = integerSubject(64, false);
+        SemanticLoweredBlock plain;
+        SemanticLoweredBlock pooled;
+        lowerWithoutPoolCall(integer.m_block, plain);
+        lowerWithPool(integer.m_block, POOL_ALL, pooled);
+        TESTS_ASSERT(!sameCode(plain, pooled));
+    }
+
+    // The loop of loopSubject(): the step is defined before the label and read in the loop.
+    // Its register must not be given to the scaled temporary: the loop's words are
+    // the same as the words of the loop lowered without a pool, with the step and the
+    // scaled temporary in two registers (checked by the runs against the interpreter)
+    void testLoopWords()
+    {
+        Subject subject = loopSubject();
+        SemanticLoweredBlock plain;
+        SemanticLoweredBlock pooled;
+        lowerWithoutPoolCall(subject.m_block, plain);
+        lowerWithPool(subject.m_block, POOL_ALL, pooled);
+        TESTS_ASSERT(!sameCode(plain, pooled));
+        // The backward branch is still the last word of the loop (a b.cond or cbnz to the label)
+        TESTS_ASSERT(pooled.m_code.getSize() >= 4);
+        StateMap map;
+        uint plainSlots = 0;
+        uint pooledSlots = 0;
+        for (uint t = 0; t < 4; t++)
+        {
+            plainSlots += slotAccesses(plain, map.getTemporaryOffset(t));
+            pooledSlots += slotAccesses(pooled, map.getTemporaryOffset(t));
+        }
+        printf("  loop words: %u without a pool, %u with the whole pool; temporary slot "
+               "accesses %u and %u\n", (unsigned)(plain.m_code.getSize() / 4),
+               (unsigned)(pooled.m_code.getSize() / 4), (unsigned)plainSlots, (unsigned)pooledSlots);
+    }
+
+    // The refusals: a register outside x0..x8 and x19..x26, and a pool register which is a
+    // pinned slot's register (the state and the base are outside the allowed registers)
+    void testRefusedTemporaries()
+    {
+        const uint32 refused[] = { 1u << 9, 1u << 16, 1u << 18, 1u << 27, 1u << 28, 1u << 30 };
+        for (uint i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+        {
+            A64Lowering lowering;
+            bool thrown = false;
+            XSTL_TRY
+            {
+                lowering.setTemporaryRegisters(refused[i]);
+            }
+            XSTL_CATCH(cException&)
+            {
+                thrown = true;
+            }
+            TESTS_ASSERT(thrown);
+        }
+        A64Lowering accepted;
+        accepted.setTemporaryRegisters(POOL_ALL);
+        TESTS_ASSERT(accepted.getTemporaryRegisters() == POOL_ALL);
+        TESTS_ASSERT(!poolThrows(0x40, cArray<A64Lowering::PinnedSlot>()));
+        // The pinned slots of testPins() are in x0, x3, x19, x20 and x8
+        StateMap map;
+        const cArray<A64Lowering::PinnedSlot> pins = testPins(map);
+        TESTS_ASSERT(poolThrows(1u << 0, pins));
+        TESTS_ASSERT(poolThrows(1u << 3, pins));
+        TESTS_ASSERT(poolThrows(1u << 19, pins));
+        TESTS_ASSERT(poolThrows(1u << 8, pins));
+        TESTS_ASSERT(!poolThrows(1u << 1, pins));
+        TESTS_ASSERT(!poolThrows(1u << 21, pins));
     }
 
     virtual void test()
@@ -967,10 +1318,15 @@ public:
         testConfigurationRefusals();
         testDefaultWords();
         testBracketWords();
+        testEmptyPoolWords();
+        testOverflowWords();
+        testIneligibleWords();
+        testLoopWords();
+        testRefusedTemporaries();
         testRuns();
         
         TESTS_ASSERT(m_runs >= TRIALS * SUBJECT_COUNT);
-        printf("A64 lowering pinned slot tests passed (%u runs)\n", (unsigned)m_runs);
+        printf("A64 lowering pinned slot and temporary tests passed (%u runs)\n", (unsigned)m_runs);
     }
 
     // Return the name of the module

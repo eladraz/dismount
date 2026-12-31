@@ -42,7 +42,8 @@ A64Lowering::A64Lowering() :
     m_target(new A64TargetArchitecture()),
     m_features(hostFeatures()),
     m_moduleBaseSymbol("dismount_module_base"),
-    m_isModuleRelative(false)
+    m_isModuleRelative(false),
+    m_temporaryRegisters(0)
 {
 }
 
@@ -94,6 +95,18 @@ const cArray<A64Lowering::PinnedSlot>& A64Lowering::getPinnedSlots() const
     return m_pinnedSlots;
 }
 
+void A64Lowering::setTemporaryRegisters(uint32 registers)
+{
+    // The registers are checked here: x0..x8 and x19..x26 only (A64BlockLowering.cpp)
+    a64lowering::checkTemporaryRegisters(registers);
+    m_temporaryRegisters = registers;
+}
+
+uint32 A64Lowering::getTemporaryRegisters() const
+{
+    return m_temporaryRegisters;
+}
+
 void A64Lowering::setFeatures(const ArmFeatureSet& features)
 {
     m_features = features;
@@ -115,7 +128,8 @@ void A64Lowering::lowerBlock(const SemanticBlock& block,
 {
     SemanticLoweredBlock lowered;
     BlockLowering lowering(block, registerMap, lowered, m_features,
-                           m_isModuleRelative, m_moduleBaseSymbol, m_pinnedSlots);
+                           m_isModuleRelative, m_moduleBaseSymbol, m_pinnedSlots,
+                           m_temporaryRegisters);
     lowering.lower();
     lowering.finishBlock();
     result = lowered;

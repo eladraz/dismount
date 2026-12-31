@@ -91,6 +91,13 @@ public:
         runOn(native, "arm64 a64 native", kRequireNativeRows);
         loweringdiff::A64LiftBackBackend liftBack;
         runOn(liftBack, "arm64 a64 lift-back", kRequireNativeRows);
+        // The same rows with the temporaries of the whole pool in host registers
+        native.setTemporaryRegisters(loweringdiff::TEMPORARY_POOL_ALL);
+        runOn(native, "arm64 a64 native (temporary pool)", kRequireNativeRows);
+        native.setTemporaryRegisters(0);
+        liftBack.setTemporaryRegisters(loweringdiff::TEMPORARY_POOL_ALL);
+        runOn(liftBack, "arm64 a64 lift-back (temporary pool)", kRequireNativeRows);
+        liftBack.setTemporaryRegisters(0);
 
         ArmFeatureSet none;
         ArmFeatureSet lse;

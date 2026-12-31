@@ -106,6 +106,19 @@ void checkPinnedSlots(const cArray<A64Lowering::PinnedSlot>& slots)
     }
 }
 
+void checkTemporaryRegisters(uint32 registers)
+{
+    // x0..x8 (bits 0..8) and x19..x26 (bits 19..26)
+    const uint32 allowed = 0x000001FFu | 0x07F80000u;
+    if (registers & ~allowed)
+    {
+        XSTL_THROW(cException,
+                   cString("A64 lowering: a temporary register is not x0-x8 or "
+                           "x19-x26").getBuffer(),
+                   EXCEPTION_FAILED);
+    }
+}
+
 } // namespace a64lowering
 
 BlockLowering::BlockLowering(const SemanticBlock& block,
@@ -114,7 +127,8 @@ BlockLowering::BlockLowering(const SemanticBlock& block,
                              const ArmFeatureSet& features,
                              bool isModuleRelative,
                              const cString& moduleBaseSymbol,
-                             const cArray<A64Lowering::PinnedSlot>& pinnedSlots) :
+                             const cArray<A64Lowering::PinnedSlot>& pinnedSlots,
+                             uint32 temporaryRegisters) :
     BlockLoweringBase(block, registerMap, result, cString("A64")),
     m_instruction(NULL),
     m_leaves(false),
@@ -124,7 +138,8 @@ BlockLowering::BlockLowering(const SemanticBlock& block,
     m_features(features),
     m_isModuleRelative(isModuleRelative),
     m_moduleBaseSymbol(moduleBaseSymbol),
-    m_pinnedSlots(pinnedSlots)
+    m_pinnedSlots(pinnedSlots),
+    m_temporaries()
 {
     // The state and the memory base: distinct, and in x19..x28
     uint state = 0;
@@ -163,8 +178,17 @@ BlockLowering::BlockLowering(const SemanticBlock& block,
         }
         pinned |= 1u << reg;
     }
+    // A temporary register is neither the state, the base nor a pinned register
+    a64lowering::checkTemporaryRegisters(temporaryRegisters);
+    if (temporaryRegisters & ((1u << state) | (1u << base) | pinned))
+    {
+        XSTL_THROW(cException,
+                   cString("A64 lowering: a temporary register is the state, the "
+                           "memory base or a pinned slot's register").getBuffer(),
+                   EXCEPTION_FAILED);
+    }
     uint32 reserved = 0x00040000u | 0x07F80000u | 0xE0000000u;
-    reserved &= ~((1u << state) | (1u << base) | pinned);
+    reserved &= ~((1u << state) | (1u << base) | pinned | temporaryRegisters);
     m_emitter.setReservedRegisters(reserved);
 
     // A guest register which lives in a target register is refused
@@ -187,6 +211,7 @@ BlockLowering::BlockLowering(const SemanticBlock& block,
             }
         }
     }
+    assignTemporaries(registerMap, temporaryRegisters);
 }
 
 bool BlockLowering::lowerOperation(const SemanticInstruction& instruction)
@@ -351,6 +376,15 @@ void BlockLowering::accessSlot(a64::MemOp op, uint rt, uint offset,
                                a64::Width width)
 {
     uint index = 0;
+    uint temporary = 0;
+    if (findTemporary(offset, accessBytes(size), temporary))
+    {
+        // The register of a temporary is the access of its low 8 bytes, as a pinned slot
+        if ((offset != m_temporaries[temporary].m_offset) || (accessBytes(size) > 8))
+            fail("an access starts inside a temporary, but not at its start");
+        accessPinned(op, rt, m_temporaries[temporary].m_register, size, signExtend, width);
+        return;
+    }
     if (!m_pinsBypassed && !m_pinnedSlots.isEmpty() &&
         findPinned(offset, accessBytes(size), index))
     {
@@ -431,6 +465,9 @@ void BlockLowering::accessSlotFp(a64::MemOp op, uint v, uint offset,
                                  a64::MemSize size)
 {
     uint index = 0;
+    uint temporary = 0;
+    if (findTemporary(offset, accessBytes(size), temporary))
+        fail("a temporary in a register is accessed by a vector or float operation");
     if (!m_pinsBypassed && !m_pinnedSlots.isEmpty() &&
         findPinned(offset, accessBytes(size), index))
     {

@@ -75,6 +75,7 @@ libdismount_la_SOURCES = Source/dismount/DefaultOpcodeDataFormatter.cpp         
                          Source/dismount/proc/arm/A64Lowering.cpp \
                          Source/dismount/proc/arm/A64BlockLowering.cpp \
                          Source/dismount/proc/arm/A64LoweringCore.cpp \
+                         Source/dismount/proc/arm/A64LoweringTemporaries.cpp \
                          Source/dismount/proc/arm/A64TargetArchitecture.cpp \
                          Source/dismount/proc/arm/A64LoweringModule.cpp \
                          Source/dismount/proc/arm/A64LoweringMemory.cpp \

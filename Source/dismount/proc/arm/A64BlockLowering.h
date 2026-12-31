@@ -93,6 +93,12 @@ bool isSupportedX87(SemanticOperation::Operation operation,
 void checkPinnedSlots(const cArray<A64Lowering::PinnedSlot>& slots);
 
 /*
+ * The checks of a temporary pool (A64Lowering::setTemporaryRegisters): the
+ * registers are x0..x8 and x19..x26. Throw exception otherwise
+ */
+void checkTemporaryRegisters(uint32 registers);
+
+/*
  * The RMode field (bits 23:22 of FPCR) of a rounding mode: nearest even 0,
  * toward +infinity 1, toward -infinity 2, toward zero 3, as the field itself
  * (not shifted). Throw exception for a mode without the field (ROUND_NEAREST_AWAY,
@@ -129,10 +135,12 @@ public:
      * isModuleRelative           - The mode of A64Lowering::setModuleRelative
      * moduleBaseSymbol           - The symbol of the module base
      * pinnedSlots                - The pinned slots (A64Lowering::setPinnedSlots)
+     * temporaryRegisters         - The pool of the temporaries (setTemporaryRegisters)
      *
      * Throw exception if the state or memory base register is not one of
      * x19..x28, or they are equal, a guest register is in a target register,
-     * or a pinned slot is in the state or memory base register
+     * a pinned slot is in the state or memory base register, or a register of
+     * the pool is the state, the memory base or a pinned register
      */
     BlockLowering(const SemanticBlock& block,
                   const SemanticRegisterMap& registerMap,
@@ -140,7 +148,8 @@ public:
                   const ArmFeatureSet& features,
                   bool isModuleRelative,
                   const cString& moduleBaseSymbol,
-                  const cArray<A64Lowering::PinnedSlot>& pinnedSlots);
+                  const cArray<A64Lowering::PinnedSlot>& pinnedSlots,
+                  uint32 temporaryRegisters = 0);
 
     /*
      * Call once, after lower(): resolves the local labels of the emitter
@@ -213,6 +222,23 @@ protected:
     void accessPinned(a64::MemOp op, uint rt, uint pin, a64::MemSize size,
                       bool signExtend, a64::Width width);
     bool findPinned(uint offset, uint bytes, uint& index) const;
+
+    /*
+     * ---- Temporaries in registers (see A64Lowering::setTemporaryRegisters) ----
+     * findTemporary      - the index (in m_temporaries) of the register temporary
+     *                      whose slot an access of 'bytes' at offset overlaps; false
+     *                      when none does. A temporary slot is 16 bytes; its
+     *                      register holds 8
+     * assignTemporaries  - the pre-pass of the constructor: the intervals, the
+     *                      eligibility and the linear scan over the pool
+     *                      (A64LoweringTemporaries.cpp)
+     * isEligibleTemporary - true when the instruction mentions the temporary of
+     *                      'operand' in a way the register can serve
+     */
+    bool findTemporary(uint offset, uint bytes, uint& index) const;
+    void assignTemporaries(const SemanticRegisterMap& registerMap, uint32 pool);
+    bool isEligibleTemporary(const SemanticInstruction& instruction,
+                             const SemanticOperand& operand) const;
     bool isBracketed(const SemanticInstruction& instruction) const;
     void storePinnedSlots();
     void loadPinnedSlots();
@@ -376,6 +402,13 @@ private:
     cString m_moduleBaseSymbol;
     // The pinned slots (A64Lowering::setPinnedSlots)
     cArray<A64Lowering::PinnedSlot> m_pinnedSlots;
+    // A temporary which lives in a register: the offset of its slot and the register
+    struct TemporaryRegister {
+        uint m_offset;
+        uint m_register;
+    };
+    // The temporaries in registers (see assignTemporaries())
+    cArray<TemporaryRegister> m_temporaries;
 };
 
 #endif // __TBA_DISMOUNT_PROC_ARM_A64BLOCKLOWERING_H
