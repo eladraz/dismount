@@ -346,6 +346,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestRV64LoweringLitmus.cpp
 		tests/TestRV64LoweringVector.cpp
 		tests/TestRV64LoweringX86.cpp
+		tests/TestRV64LoweringGolden.cpp
 		tests/TestRV64EmitterAtomic.cpp
 		tests/TestRV64EmitterConstants.cpp
 		tests/TestRiscvDisassembler.cpp

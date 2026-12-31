@@ -357,6 +357,9 @@
     <ClCompile Include="TestRV64LoweringX86.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestRV64LoweringGolden.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestRV64LoweringCarry.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
