@@ -102,13 +102,13 @@ struct RowFloor {
 };
 const RowFloor kFloors[] = {
     { "semantics/corpus/baseline64.asm", 600, 600, 600, 600 },
-    { "semantics/corpus/flags64.asm", 3953, 3953, 3953, 3953 },
+    { "semantics/corpus/flags64.asm", 3963, 3963, 3963, 3963 },
     { "semantics/corpus/segments64.asm", 177, 177, 177, 177 },
     { "semantics/corpus/fsgs64.asm", 10, 10, 10, 10 },
     { "semantics/corpus/cmpxchg16b64.asm", 2, 2, 2, 2 },
-    { "semantics/corpus/sse_int.asm", 56, 56, 56, 56 },
-    { "semantics/corpus/sse_ssse3.asm", 44, 44, 44, 44 },
-    { "semantics/corpus/sse_edge.asm", 320, 320, 320, 320 },
+    { "semantics/corpus/sse_int.asm", 516, 516, 516, 516 },
+    { "semantics/corpus/sse_ssse3.asm", 154, 154, 154, 154 },
+    { "semantics/corpus/sse_edge.asm", 542, 542, 542, 542 },
     { "semantics/corpus/div128_64.asm", 24, 24, 24, 24 },
     { "semantics/corpus/sse_float.asm", 48, 48, 48, 48 },
     { "semantics/corpus/fma64.asm", 362, 362, 362, 362 },
