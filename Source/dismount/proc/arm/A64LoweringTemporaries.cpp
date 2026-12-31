@@ -91,11 +91,15 @@ void BlockLowering::assignTemporaries(const SemanticRegisterMap& registerMap, ui
     cArray<uint> first(count);
     cArray<uint> last(count);
     cArray<uint> eligible(count);
+    cArray<uint> bits(count);
+    cArray<uint> whole(count);
     for (uint t = 0; t < count; t++)
     {
         first[t] = NO_POSITION;
         last[t] = 0;
         eligible[t] = 1;
+        bits[t] = 0;
+        whole[t] = 1;
     }
     uint position = 0;
     for (cList<SemanticInstruction>::iterator i = instructions.begin();
@@ -112,8 +116,16 @@ void BlockLowering::assignTemporaries(const SemanticRegisterMap& registerMap, ui
                 XSTL_THROW(cException,
                            cString("A64 lowering: a temporary is not of the block").getBuffer(),
                            EXCEPTION_FAILED);
+            // Every mention has the width of the first one, so a store always writes
+            // the whole value (see TemporaryRegister::m_whole)
+            const uint mentionBits = operand.getType().getTotalBits();
             if (first[t] == NO_POSITION)
+            {
                 first[t] = position;
+                bits[t] = mentionBits;
+            }
+            else if (mentionBits != bits[t])
+                whole[t] = 0;
             last[t] = position;
             if (!isEligibleTemporary(*i, operand))
                 eligible[t] = 0;
@@ -229,6 +241,7 @@ void BlockLowering::assignTemporaries(const SemanticRegisterMap& registerMap, ui
             TemporaryRegister entry;
             entry.m_offset = registerMap.getTemporaryOffset(t);
             entry.m_register = registers[r];
+            entry.m_whole = (whole[t] == 1);
             m_temporaries.append(entry);
             break;
         }

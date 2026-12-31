@@ -388,6 +388,12 @@ void BlockLowering::accessSlot(a64::MemOp op, uint rt, uint offset,
         // The register of a temporary is the access of its low 8 bytes, as a pinned slot
         if ((offset != m_temporaries[temporary].m_offset) || (accessBytes(size) > 8))
             fail("an access starts inside a temporary, but not at its start");
+        if ((op == a64::MemOp::STORE) && m_temporaries[temporary].m_whole)
+        {
+            m_emitter.movReg(a64::Width::X, (a64::Reg)m_temporaries[temporary].m_register,
+                             (a64::Reg)rt);
+            return;
+        }
         accessPinned(op, rt, m_temporaries[temporary].m_register, size, signExtend, width);
         return;
     }

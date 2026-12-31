@@ -367,6 +367,22 @@ Subject integerSubject(uint bits, bool sign)
     return subject;
 }
 
+// A temporary written with 8 bits and read with 32 bits: a width mixed temporary, which
+// the register form stores with the merge (the bytes above the written byte are kept)
+Subject partialWriteSubject()
+{
+    Subject subject("partial write", newBlock());
+    SemanticBlock& block = subject.m_block;
+    const SemanticOperand t0 = block.newTemporary(SemanticType::integer(8));
+    block.append(SemanticInstruction(SemanticOperation::OP_MOVE, SemanticType::integer(8),
+                                     t0, gpr(ia32dis::AMD64_REG_RAX, 8)));
+    block.append(SemanticInstruction(SemanticOperation::OP_ZERO_EXTEND, SemanticType::integer(64),
+                                     gpr(ia32dis::AMD64_REG_RDI, 64),
+                                     SemanticOperand::temporary(t0.getIndex(),
+                                                                SemanticType::integer(32))));
+    return subject;
+}
+
 // The 128 bit divide (div and idiv of 64 bit operands, rdx:rax by rcx): the quotient
 // in xmm0, the remainder in xmm1, and rdx copied to the pinned rbx. A zero divisor is
 // the divide fault
@@ -1098,6 +1114,13 @@ uint countWords(const SemanticLoweredBlock& code, uint32 mask, uint32 value)
     return count;
 }
 
+// The bitfield moves with opc 01 (bfi and bfxil, the merge of the low bits into a
+// register, the bytes above kept): 32 bit 0x33000000, 64 bit 0xB3000000; bit 22 (N) is free
+uint countBitfieldInserts(const SemanticLoweredBlock& code)
+{
+    return countWords(code, 0xFF800000u, 0x33000000u) + countWords(code, 0xFF800000u, 0xB3000000u);
+}
+
 // A block lowered with the pinned slots 'pins' and the pool 'pool' (legalized for the target)
 void lowerWithPins(const SemanticBlock& block, const cArray<A64Lowering::PinnedSlot>& pins,
                    uint32 pool, SemanticLoweredBlock& result)
@@ -1484,6 +1507,28 @@ public:
         TESTS_ASSERT(!sameCode(plain, pooled));
     }
 
+    // A temporary whose mentions all have one width is stored with a plain move (no merge
+    // with the old register contents) at 8, 16, 32 and 64 bits, and stays out of its slot.
+    // A temporary written at one width and read at another keeps the merge store
+    void testWholeStoreWords()
+    {
+        StateMap map;
+        for (uint bits = 8; bits <= 64; bits *= 2)
+        {
+            Subject subject = integerSubject(bits, false);
+            SemanticLoweredBlock pooled;
+            lowerWithPool(subject.m_block, POOL_ALL, pooled);
+            TESTS_ASSERT(countBitfieldInserts(pooled) == 0);
+            TESTS_ASSERT(slotAccesses(pooled, map.getTemporaryOffset(0)) == 0);
+        }
+        Subject partial = partialWriteSubject();
+        SemanticLoweredBlock mixed;
+        lowerWithPool(partial.m_block, POOL_ALL, mixed);
+        TESTS_ASSERT(countBitfieldInserts(mixed) == 1);
+        TESTS_ASSERT(slotAccesses(mixed, map.getTemporaryOffset(0)) == 0);
+        printf("  whole stores: no merge in the 8, 16, 32 and 64 bit temporaries; a mixed one keeps 1\n");
+    }
+
     // The loop of loopSubject(): the step is defined before the label and read in the loop.
     // Its register must not be given to the scaled temporary: the loop's words are
     // the same as the words of the loop lowered without a pool, with the step and the
@@ -1772,6 +1817,7 @@ public:
         testEmptyPoolWords();
         testOverflowWords();
         testIneligibleWords();
+        testWholeStoreWords();
         testLoopWords();
         testRefusedTemporaries();
         testRuns();

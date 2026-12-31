@@ -430,9 +430,14 @@ private:
     // The pinned slots (A64Lowering::setPinnedSlots)
     cArray<A64Lowering::PinnedSlot> m_pinnedSlots;
     // A temporary which lives in a register: the offset of its slot and the register
+    // m_whole: every mention of the temporary has the same width, so a store writes
+    // the whole value and needs no merge with the old register contents (a value's
+    // bytes above its width are not defined, see A64Lowering); otherwise a store keeps
+    // the bytes above its width, as the memory store does
     struct TemporaryRegister {
         uint m_offset;
         uint m_register;
+        bool m_whole;
     };
     // The temporaries in registers (see assignTemporaries())
     cArray<TemporaryRegister> m_temporaries;

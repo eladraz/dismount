@@ -371,7 +371,10 @@ public:
      * every instruction which mentions it is lowered by the core, memory, ALU or
      * integer groups: a temporary of another instruction (a float, a vector, a
      * 128 bit or a bracketed operation) stays in its slot. An access of a register
-     * temporary is the register move of a pinned slot (see setPinnedSlots).
+     * temporary is the register move of a pinned slot (see setPinnedSlots), except
+     * that a store of a temporary whose mentions all have one width is a plain move
+     * of the whole register: a value is read with its own width, so the bytes above
+     * it need no merge. A temporary with mixed widths keeps the merge of a pinned slot.
      *
      * The temporaries are dead at the exits of a block: a value that the client
      * needs leaves through the state, and the lowering stores only the program
