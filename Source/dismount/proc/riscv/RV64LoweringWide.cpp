@@ -22,6 +22,10 @@
  *                                             address and 8 bytes after it; the orders
  *                                             are the memory group's fences
  *   OP_ZERO_EXTEND                     DONE   scalar 128 bits from 1, 8, 16, 32, 64 or 128 bits
+ *   OP_SIGN_EXTEND                     DONE   scalar 128 bits from 1, 8, 16, 32, 64 or 128 bits
+ *   OP_DIVIDE_SIGNED, OP_DIVIDE_UNSIGNED, OP_REMAINDER_SIGNED, OP_REMAINDER_UNSIGNED
+ *                                      DONE   scalar 128 bits; the IA-32 fault (a zero divisor,
+ *                                             the signed -2^127 over -1), a restoring division
  *   OP_CONCAT                          DONE   128 bits from two parts of 64 bits (low first); an
  *                                             integer of 8, 16, 32 or 64 bits from two parts whose
  *                                             widths add up to it (bit by bit)
@@ -207,6 +211,130 @@ void maskBits(rv64::RV64Emitter& e, rv64::Reg rd, uint bits)
     e.shiftImm(rv64::ShiftOp::SRLI, rd, rd, 64 - bits);
 }
 
+// The two's complement negation of lo:hi: hi = -hi - (lo != 0), lo = -lo. Clobbers t3
+void negate128(rv64::RV64Emitter& e, rv64::Reg lo, rv64::Reg hi)
+{
+    e.snez(rv64::T3, lo);
+    e.neg(lo, lo);
+    e.neg(hi, hi);
+    e.op(rv64::RegOp::SUB, hi, hi, rv64::T3);
+}
+
+/*
+ * The 128 bit divide or remainder of operands[0] by operands[1], the IA-32 fault
+ * behaviour: a zero divisor, and the signed dividend of -2^127 over -1, branch to
+ * 'fault' (the caller's trap exit). Otherwise the result is stored at the
+ * destination. The magnitudes are divided by a restoring division of one bit of the
+ * dividend per step (128 steps). Registers: a1:a2 the dividend, then the quotient;
+ * a3:a4 the divisor; a5:a6 the remainder; a7 the signs (bit 0 of the quotient, bit 1
+ * of the remainder, the dividend's sign); t1 the count; t0, t2, t3, t4 scratch.
+ */
+void emitWideDivide(const WideFrame& f, SemanticOperation::Operation operation,
+                    const WideOperand* operands, rv64::Label fault)
+{
+    rv64::RV64Emitter& e = *f.emitter;
+    const bool isSigned = (operation == SemanticOperation::OP_DIVIDE_SIGNED) ||
+                          (operation == SemanticOperation::OP_REMAINDER_SIGNED);
+    const bool isRemainder = (operation == SemanticOperation::OP_REMAINDER_SIGNED) ||
+                             (operation == SemanticOperation::OP_REMAINDER_UNSIGNED);
+    loadHalf(f, operands[0], 0, rv64::A1);
+    loadHalf(f, operands[0], 1, rv64::A2);
+    loadHalf(f, operands[1], 0, rv64::A3);
+    loadHalf(f, operands[1], 1, rv64::A4);
+
+    const rv64::Label nonZero = e.newLabel();
+    e.op(rv64::RegOp::OR, rv64::T0, rv64::A3, rv64::A4);
+    e.branch(rv64::BranchOp::BNE, rv64::T0, rv64::ZERO, nonZero);
+    e.j(fault);
+    e.bind(nonZero);
+    if (isSigned)
+    {
+        // The dividend -2^127 (hi is the sign bit alone) over a divisor of -1
+        const rv64::Label noOverflow = e.newLabel();
+        e.moveImmediate(rv64::T2, (uint64)1 << 63);
+        e.op(rv64::RegOp::XOR, rv64::T2, rv64::A2, rv64::T2);
+        e.op(rv64::RegOp::OR, rv64::T2, rv64::T2, rv64::A1);
+        e.branch(rv64::BranchOp::BNE, rv64::T2, rv64::ZERO, noOverflow);
+        e.op(rv64::RegOp::AND, rv64::T0, rv64::A3, rv64::A4);
+        e.opImm(rv64::ImmOp::ADDI, rv64::T0, rv64::T0, 1);
+        e.branch(rv64::BranchOp::BNE, rv64::T0, rv64::ZERO, noOverflow);
+        e.j(fault);
+        e.bind(noOverflow);
+
+        // The quotient is negative when the signs differ; the remainder has the
+        // dividend's sign. The operands are negated to magnitudes
+        const rv64::Label keepDividend = e.newLabel();
+        const rv64::Label keepDivisor = e.newLabel();
+        e.shiftImm(rv64::ShiftOp::SRLI, rv64::T2, rv64::A2, 63);
+        e.shiftImm(rv64::ShiftOp::SRLI, rv64::T0, rv64::A4, 63);
+        e.op(rv64::RegOp::XOR, rv64::T0, rv64::T0, rv64::T2);
+        e.shiftImm(rv64::ShiftOp::SLLI, rv64::A7, rv64::T2, 1);
+        e.op(rv64::RegOp::OR, rv64::A7, rv64::A7, rv64::T0);
+        e.branch(rv64::BranchOp::BEQ, rv64::T2, rv64::ZERO, keepDividend);
+        negate128(e, rv64::A1, rv64::A2);
+        e.bind(keepDividend);
+        e.shiftImm(rv64::ShiftOp::SRLI, rv64::T0, rv64::A4, 63);
+        e.branch(rv64::BranchOp::BEQ, rv64::T0, rv64::ZERO, keepDivisor);
+        negate128(e, rv64::A3, rv64::A4);
+        e.bind(keepDivisor);
+    }
+
+    // The restoring division: the remainder takes the top bit of the dividend, the
+    // divisor is subtracted when it does not exceed the remainder (the quotient bit,
+    // the low bit of the dividend). A remainder which shifted a bit out is always
+    // reduced: the subtraction is then exact modulo 2^128
+    e.moveImmediate(rv64::A5, 0);
+    e.moveImmediate(rv64::A6, 0);
+    e.moveImmediate(rv64::T1, 128);
+    const rv64::Label loop = e.newLabel();
+    const rv64::Label skip = e.newLabel();
+    e.bind(loop);
+    e.shiftImm(rv64::ShiftOp::SRLI, rv64::T0, rv64::A2, 63);     // the dividend's top bit
+    e.shiftImm(rv64::ShiftOp::SLLI, rv64::A2, rv64::A2, 1);
+    e.shiftImm(rv64::ShiftOp::SRLI, rv64::T2, rv64::A1, 63);
+    e.op(rv64::RegOp::OR, rv64::A2, rv64::A2, rv64::T2);
+    e.shiftImm(rv64::ShiftOp::SLLI, rv64::A1, rv64::A1, 1);
+    e.shiftImm(rv64::ShiftOp::SRLI, rv64::T2, rv64::A6, 63);     // the remainder's shifted out bit
+    e.shiftImm(rv64::ShiftOp::SLLI, rv64::A6, rv64::A6, 1);
+    e.shiftImm(rv64::ShiftOp::SRLI, rv64::T3, rv64::A5, 63);
+    e.op(rv64::RegOp::OR, rv64::A6, rv64::A6, rv64::T3);
+    e.shiftImm(rv64::ShiftOp::SLLI, rv64::A5, rv64::A5, 1);
+    e.op(rv64::RegOp::OR, rv64::A5, rv64::A5, rv64::T0);
+    // The remainder is at least the divisor: no borrow out of the 128 bit compare
+    e.op(rv64::RegOp::SLTU, rv64::T3, rv64::A5, rv64::A3);       // borrow of the low halves
+    e.op(rv64::RegOp::SLTU, rv64::T0, rv64::A6, rv64::A4);
+    e.op(rv64::RegOp::XOR, rv64::T4, rv64::A6, rv64::A4);
+    e.opImm(rv64::ImmOp::SLTIU, rv64::T4, rv64::T4, 1);          // high halves equal
+    e.op(rv64::RegOp::AND, rv64::T4, rv64::T4, rv64::T3);
+    e.op(rv64::RegOp::OR, rv64::T0, rv64::T0, rv64::T4);         // borrow out
+    e.opImm(rv64::ImmOp::SLTIU, rv64::T0, rv64::T0, 1);          // no borrow: remainder >= divisor
+    e.op(rv64::RegOp::OR, rv64::T0, rv64::T0, rv64::T2);         // or it shifted a bit out
+    e.branch(rv64::BranchOp::BEQ, rv64::T0, rv64::ZERO, skip);
+    e.op(rv64::RegOp::SUB, rv64::A5, rv64::A5, rv64::A3);
+    e.op(rv64::RegOp::SUB, rv64::A6, rv64::A6, rv64::A4);
+    e.op(rv64::RegOp::SUB, rv64::A6, rv64::A6, rv64::T3);
+    e.opImm(rv64::ImmOp::ORI, rv64::A1, rv64::A1, 1);
+    e.bind(skip);
+    e.opImm(rv64::ImmOp::ADDI, rv64::T1, rv64::T1, -1);
+    e.branch(rv64::BranchOp::BNE, rv64::T1, rv64::ZERO, loop);
+
+    if (isSigned)
+    {
+        const rv64::Label keepQuotient = e.newLabel();
+        const rv64::Label keepRemainder = e.newLabel();
+        e.opImm(rv64::ImmOp::ANDI, rv64::T0, rv64::A7, 1);
+        e.branch(rv64::BranchOp::BEQ, rv64::T0, rv64::ZERO, keepQuotient);
+        negate128(e, rv64::A1, rv64::A2);
+        e.bind(keepQuotient);
+        e.opImm(rv64::ImmOp::ANDI, rv64::T0, rv64::A7, 2);
+        e.branch(rv64::BranchOp::BEQ, rv64::T0, rv64::ZERO, keepRemainder);
+        negate128(e, rv64::A5, rv64::A6);
+        e.bind(keepRemainder);
+    }
+    storeHalf(f, 0, isRemainder ? rv64::A5 : rv64::A1);
+    storeHalf(f, 1, isRemainder ? rv64::A6 : rv64::A2);
+}
+
 } // namespace
 
 namespace rv64lowering {
@@ -239,6 +367,12 @@ bool isSupportedWide(SemanticOperation::Operation operation,
     case SemanticOperation::OP_BITWISE_SELECT:
         return wide || isLogic64Vector(type);
     case SemanticOperation::OP_ZERO_EXTEND:
+    case SemanticOperation::OP_SIGN_EXTEND:
+        return wide && !type.isVector();
+    case SemanticOperation::OP_DIVIDE_SIGNED:
+    case SemanticOperation::OP_DIVIDE_UNSIGNED:
+    case SemanticOperation::OP_REMAINDER_SIGNED:
+    case SemanticOperation::OP_REMAINDER_UNSIGNED:
         return wide && !type.isVector();
     case SemanticOperation::OP_EXTRACT:
         return wide || (scalarBits(type) != 0);
@@ -368,6 +502,55 @@ bool RV64BlockLowering::lowerWide(const SemanticInstruction& instruction)
         loadOperand(source, rv64::T0, sourceBits);
         storeHalf(frame, 0, rv64::T0);
         storeHalf(frame, 1, rv64::ZERO);
+        break;
+    }
+
+    case SemanticOperation::OP_SIGN_EXTEND:
+    {
+        const SemanticOperand& source = instruction.getSource(0);
+        const uint sourceBits = source.getType().getTotalBits();
+        if (sourceBits == 128)
+        {
+            copyWide(frame, operands[0]);
+            break;
+        }
+        if (!isNarrowBits(sourceBits))
+            fail("the sign extension is of a value of 1, 8, 16, 32, 64 or 128 bits");
+        // The source's sign fills the low half from bit sourceBits - 1 up; the high
+        // half is the sign of the low half
+        loadOperand(source, rv64::T0, sourceBits);
+        if (sourceBits < 64)
+        {
+            e.shiftImm(rv64::ShiftOp::SLLI, rv64::T0, rv64::T0, 64 - sourceBits);
+            e.shiftImm(rv64::ShiftOp::SRAI, rv64::T0, rv64::T0, 64 - sourceBits);
+        }
+        storeHalf(frame, 0, rv64::T0);
+        e.shiftImm(rv64::ShiftOp::SRAI, rv64::T0, rv64::T0, 63);
+        storeHalf(frame, 1, rv64::T0);
+        break;
+    }
+
+    case SemanticOperation::OP_DIVIDE_SIGNED:
+    case SemanticOperation::OP_DIVIDE_UNSIGNED:
+    case SemanticOperation::OP_REMAINDER_SIGNED:
+    case SemanticOperation::OP_REMAINDER_UNSIGNED:
+    {
+        // The IA-32 fault of a divide by zero or an overflow: the trap exit of
+        // this instruction (the pc is its guest address)
+        if (instruction.getBehavior() != SemanticOperation::BEHAVIOR_DIVIDE_FAULT)
+            fail("the behaviour of a 128 bit division by zero is not a fault");
+        if ((instruction.getSource(0).getType().getTotalBits() != 128) ||
+            (instruction.getSource(1).getType().getTotalBits() != 128))
+            fail("the divide of values other than 128 bits is not implemented");
+        const rv64::Label fault = e.newLabel();
+        const rv64::Label done = e.newLabel();
+        emitWideDivide(frame, operation, operands, fault);
+        e.j(done);
+        e.bind(fault);
+        emitExitConstant(getGuestAddress(),
+            (uint)((uint64)SemanticExit::EXIT_TRAP |
+                   ((uint64)SemanticOperation::TRAP_FAULT << SemanticExit::EXIT_TRAP_KIND_SHIFT)));
+        e.bind(done);
         break;
     }
 

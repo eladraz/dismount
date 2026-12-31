@@ -214,6 +214,10 @@ bool emitCompare(rv64::RV64Emitter& e, rv64::FpFormat fmt,
     return true;
 }
 
+} // namespace
+
+namespace rv64lowering {
+
 /*
  * The ARM NaN selection of an ARM guest after the hardware operation wrote f3.
  * 'count' sources are in f0..f2 (in source order) and 'order' is the order of
@@ -353,10 +357,6 @@ void emitX86Nan(rv64::RV64Emitter& e, uint bits, uint count)
     e.fmvFromInt(fmt, rv64::F3, rv64::T0);
     e.bind(done);
 }
-
-} // namespace
-
-namespace rv64lowering {
 
 bool isSupportedFloat(SemanticOperation::Operation operation,
                       const SemanticType& type)
@@ -521,13 +521,13 @@ bool RV64BlockLowering::lowerFloat(const SemanticInstruction& instruction)
         const uint order3[3] = { 2, 0, 1 };   // the addend first (ARM FMADD)
         const uint order1[1] = { 0 };
         if (rules.m_nan == GuestFloatRules::NAN_IA32)
-            emitX86Nan(m_emitter, bits, sources);
+            rv64lowering::emitX86Nan(m_emitter, bits, sources);
         else if (isFused)
-            emitNanPropagation(m_emitter, bits, 3, order3, true);
+            rv64lowering::emitNanPropagation(m_emitter, bits, 3, order3, true);
         else if (isUnary)
-            emitNanPropagation(m_emitter, bits, 1, order1, false);
+            rv64lowering::emitNanPropagation(m_emitter, bits, 1, order1, false);
         else
-            emitNanPropagation(m_emitter, bits, 2, order2, false);
+            rv64lowering::emitNanPropagation(m_emitter, bits, 2, order2, false);
     }
     storeDestinationFp(rv64::F3, bits);
     return true;

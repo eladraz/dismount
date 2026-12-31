@@ -13,6 +13,9 @@
  *   ---------------------------------  -----  -------------------------------
  *   OP_NOP                             DONE   nothing
  *   OP_HINT                            DONE   nothing
+ *   OP_PREFETCH                        DONE   nothing (a hint, not observable by a single processor)
+ *   OP_CACHE_MAINTENANCE (flush)       DONE   nothing: a line flush is not observable here, and the
+ *                                             interpreter does not fault on it. CACHE_ZERO refused
  *   OP_LABEL                           DONE   local label, bound by finishOperation()
  *   OP_BRANCH                          DONE   label: beq zero, zero to L_<n>; constant: auipc+jalr B_<va>;
  *                                             register: exit EXIT_BRANCH
@@ -63,6 +66,8 @@ bool isSupportedCore(SemanticOperation::Operation operation, const SemanticType&
     {
     case SemanticOperation::OP_NOP:
     case SemanticOperation::OP_HINT:
+    case SemanticOperation::OP_PREFETCH:
+    case SemanticOperation::OP_CACHE_MAINTENANCE:
     case SemanticOperation::OP_LABEL:
     case SemanticOperation::OP_BRANCH:
     case SemanticOperation::OP_BRANCH_CONDITIONAL:
@@ -141,7 +146,15 @@ bool RV64BlockLowering::lowerCore(const SemanticInstruction& instruction)
     {
     case SemanticOperation::OP_NOP:
     case SemanticOperation::OP_HINT:
+    case SemanticOperation::OP_PREFETCH:
     case SemanticOperation::OP_LABEL:
+        return true;
+
+    case SemanticOperation::OP_CACHE_MAINTENANCE:
+        // A flush of a line is nothing a single processor can observe (the
+        // interpreter reads no value and does not fault); zeroing a line is a store
+        if (instruction.getKind() == SemanticOperation::CACHE_ZERO)
+            fail("the zeroing of a cache line is not implemented");
         return true;
 
     case SemanticOperation::OP_BRANCH:

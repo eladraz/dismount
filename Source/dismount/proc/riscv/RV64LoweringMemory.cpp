@@ -20,6 +20,10 @@
  *   FENCE                              fence pred, succ of the FENCE_* sets
  *   FENCE_INSTRUCTION                  nothing (guest code that rewrites
  *                                      itself runs in the interpreter)
+ *   STORE_MASKED                       a 128 bit vector of 8..64 bit lanes: the lanes
+ *                                      whose mask bit is set, in order. As the
+ *                                      interpreter, the set lanes are read first (a
+ *                                      fault stops before any store), then stored
  *
  * Register contract of the group: a0 holds the guest address of an access and
  * then the host address (memory base plus guest address), a1 the value.
@@ -93,6 +97,16 @@ uint valueBits(const SemanticType& type)
     return scalarIntegerBits(type);
 }
 
+// The lane bits (8, 16, 32 or 64) of a 128 bit integer vector, 0 for the others
+uint maskedLaneBits(const SemanticType& type)
+{
+    if ((type.getKind() != SemanticType::KIND_INTEGER) || !type.isVector() ||
+        type.isScalable() || (type.getTotalBits() != 128))
+        return 0;
+    const uint bits = type.getElementBits();
+    return ((bits == 8) || (bits == 16) || (bits == 32) || (bits == 64)) ? bits : 0;
+}
+
 } // namespace
 
 namespace rv64lowering {
@@ -105,6 +119,8 @@ bool isSupportedMemory(SemanticOperation::Operation operation,
     case SemanticOperation::OP_FENCE:
     case SemanticOperation::OP_FENCE_INSTRUCTION:
         return true;
+    case SemanticOperation::OP_STORE_MASKED:
+        return maskedLaneBits(type) != 0;
     case SemanticOperation::OP_MOVE:
     case SemanticOperation::OP_LOAD:
     case SemanticOperation::OP_STORE:
@@ -125,6 +141,45 @@ bool RV64BlockLowering::lowerMemory(const SemanticInstruction& instruction)
     const SemanticOperation::Operation operation = instruction.getOperation();
     if (!rv64lowering::isSupportedMemory(operation, instruction.getType()))
         return false;
+    if (operation == SemanticOperation::OP_STORE_MASKED)
+    {
+        // The address (a narrow integer), the data (the lanes) and the mask (a bit per lane)
+        const uint laneBits = maskedLaneBits(instruction.getType());
+        const uint lanes = 128 / laneBits;
+        const SemanticOperand& address = instruction.getSource(0);
+        const SemanticOperand& mask = instruction.getSource(2);
+        const uint addressBits = scalarIntegerBits(address.getType());
+        if ((addressBits == 0) || (mask.getType().getTotalBits() != lanes) ||
+            (instruction.getSource(1).getType().getTotalBits() != 128))
+            fail("a masked store is of a 128 bit vector, a bit of the mask per lane, at an integer address");
+        const rv64::Width width = widthOf(laneBits);
+        const uint laneBytes = laneBits / 8;
+        // The host address in a0 (the probe reads through it), the mask in a2
+        loadOperand(address, rv64::A0, addressBits);
+        computeGuestBase(rv64::A0);
+        loadOperand(mask, rv64::A2, lanes);
+        for (uint lane = 0; lane < lanes; lane++)
+        {
+            const rv64::Label skip = m_emitter.newLabel();
+            m_emitter.shiftImm(rv64::ShiftOp::SRLI, rv64::T0, rv64::A2, lane);
+            m_emitter.opImm(rv64::ImmOp::ANDI, rv64::T0, rv64::T0, 1);
+            m_emitter.branch(rv64::BranchOp::BEQ, rv64::T0, rv64::ZERO, skip);
+            m_emitter.load(width, true, rv64::T3, rv64::A0, lane * laneBytes);
+            m_emitter.bind(skip);
+        }
+        const uint dataOffset = getSlotOffset(instruction.getSource(1));
+        for (uint lane = 0; lane < lanes; lane++)
+        {
+            const rv64::Label skip = m_emitter.newLabel();
+            m_emitter.shiftImm(rv64::ShiftOp::SRLI, rv64::T0, rv64::A2, lane);
+            m_emitter.opImm(rv64::ImmOp::ANDI, rv64::T0, rv64::T0, 1);
+            m_emitter.branch(rv64::BranchOp::BEQ, rv64::T0, rv64::ZERO, skip);
+            loadSlot(rv64::A1, dataOffset + lane * laneBytes, laneBits);
+            m_emitter.store(width, rv64::A1, rv64::A0, lane * laneBytes);
+            m_emitter.bind(skip);
+        }
+        return true;
+    }
     if (operation == SemanticOperation::OP_FENCE_INSTRUCTION)
         return true;
     if (operation == SemanticOperation::OP_FENCE)
