@@ -21,7 +21,9 @@
 #include "xStl/types.h"
 #include "xStl/data/string.h"
 #include "xStl/data/list.h"
+#include "xStl/data/array.h"
 #include "dismount/proc/arm/ArmFeatures.h"
+#include "dismount/proc/arm/A64Lowering.h"
 #include "dismount/assembler/proc/arm/A64Emitter.h"
 #include "dismount/semantics/SemanticBlock.h"
 #include "dismount/semantics/SemanticInstruction.h"
@@ -84,6 +86,13 @@ bool isSupportedX87(SemanticOperation::Operation operation,
                     const SemanticType& type);
 
 /*
+ * The checks of a pinned slot configuration (A64Lowering::setPinnedSlots):
+ * a register is x0..x8 or x19..x26, no two slots share a register, and the
+ * slots don't overlap. Throw exception otherwise (A64BlockLowering.cpp)
+ */
+void checkPinnedSlots(const cArray<A64Lowering::PinnedSlot>& slots);
+
+/*
  * The RMode field (bits 23:22 of FPCR) of a rounding mode: nearest even 0,
  * toward +infinity 1, toward -infinity 2, toward zero 3, as the field itself
  * (not shifted). Throw exception for a mode without the field (ROUND_NEAREST_AWAY,
@@ -119,16 +128,19 @@ public:
      * features                   - The optional features (A64Lowering::setFeatures)
      * isModuleRelative           - The mode of A64Lowering::setModuleRelative
      * moduleBaseSymbol           - The symbol of the module base
+     * pinnedSlots                - The pinned slots (A64Lowering::setPinnedSlots)
      *
      * Throw exception if the state or memory base register is not one of
-     * x19..x28, or they are equal, or a guest register is in a target register
+     * x19..x28, or they are equal, a guest register is in a target register,
+     * or a pinned slot is in the state or memory base register
      */
     BlockLowering(const SemanticBlock& block,
                   const SemanticRegisterMap& registerMap,
                   SemanticLoweredBlock& result,
                   const ArmFeatureSet& features,
                   bool isModuleRelative,
-                  const cString& moduleBaseSymbol);
+                  const cString& moduleBaseSymbol,
+                  const cArray<A64Lowering::PinnedSlot>& pinnedSlots);
 
     /*
      * Call once, after lower(): resolves the local labels of the emitter
@@ -169,8 +181,12 @@ protected:
      * Clobbers: x17 (only for an offset that doesn't encode), rt.
      *
      * accessSlot        - integer, of the size, sign extended into 'width'
-     *                     (signExtend: the load sign extends, a store must not)
-     * accessSlotFp      - SIMD and FP register v, of the size (SZ8..SZ128)
+     *                     (signExtend: the load sign extends, a store must not).
+     *                     A pinned slot at offset is a register move (see
+     *                     A64Lowering::setPinnedSlots); the memory form otherwise
+     * accessSlotFp      - SIMD and FP register v, of the size (SZ8..SZ128). It
+     *                     throws for a pinned slot unless the operation is
+     *                     bracketed (see lowerOperation)
      * loadSlot/storeSlot - zero extended integer load, or store, of 'bits' bits
      */
     void accessSlot(a64::MemOp op, uint rt, uint offset, a64::MemSize size,
@@ -178,6 +194,28 @@ protected:
     void accessSlotFp(a64::MemOp op, uint v, uint offset, a64::MemSize size);
     void loadSlot(uint rt, uint offset, uint bits);
     void storeSlot(uint rt, uint offset, uint bits);
+
+    /*
+     * ---- Pinned slots (see A64Lowering::setPinnedSlots) ----
+     * accessSlotMemory   - the memory form of accessSlot (no pinned slot)
+     * accessPinned       - the register move of an access of the pinned register
+     *                      'pin' of the slot at its start
+     * findPinned         - the index of the pinned slot an access of 'bytes' at
+     *                      offset overlaps, false when none does
+     * isBracketed        - true for an operation of the groups which address the
+     *                      state directly (float, convert, wide, vector, x87 and
+     *                      atomic): it works on the memory of the slots
+     * storePinnedSlots / loadPinnedSlots - all pinned registers to their slots,
+     *                      and back (the bracket of such an operation)
+     */
+    void accessSlotMemory(a64::MemOp op, uint rt, uint offset, a64::MemSize size,
+                          bool signExtend, a64::Width width);
+    void accessPinned(a64::MemOp op, uint rt, uint pin, a64::MemSize size,
+                      bool signExtend, a64::Width width);
+    bool findPinned(uint offset, uint bytes, uint& index) const;
+    bool isBracketed(const SemanticInstruction& instruction) const;
+    void storePinnedSlots();
+    void loadPinnedSlots();
 
     /*
      * ---- Guest memory (data movement group) ----
@@ -324,6 +362,9 @@ private:
     const SemanticInstruction* m_instruction;
     // Set by a group which leaves the block (see lowerOperation())
     bool m_leaves;
+    // True while a bracketed operation is lowered: the pinned slots are in the
+    // memory, so the accesses of the slots are the memory forms
+    bool m_pinsBypassed;
     // The register roles
     a64::Reg m_state;
     a64::Reg m_base;
@@ -333,6 +374,8 @@ private:
     ArmFeatureSet m_features;
     bool m_isModuleRelative;
     cString m_moduleBaseSymbol;
+    // The pinned slots (A64Lowering::setPinnedSlots)
+    cArray<A64Lowering::PinnedSlot> m_pinnedSlots;
 };
 
 #endif // __TBA_DISMOUNT_PROC_ARM_A64BLOCKLOWERING_H

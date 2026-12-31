@@ -374,21 +374,41 @@ void mustEncode(bool encoded)
 // the block can't be placed
 bool buildA64Image(const SemanticLoweredBlock& code, uint64 base, uint32 entryFpcr,
                    uint pcSlot, uint exitSlot, const cString& moduleSymbol,
+                   const cArray<A64Lowering::PinnedSlot>& pins,
                    cBuffer& image, A64ImageLayout& layout, cString& error)
 {
     using namespace a64;
     try
     {
+        // The pinned registers: the callee saved ones (x19..x26) are kept in the
+        // frame, 16 bytes each after the 48 bytes of the frame of the stub. The
+        // entry loads each pinned register from its slot, the exit stores it
+        uint calleeSaved = 0;
+        for (uint i = 0; i < pins.getSize(); i++)
+            calleeSaved += (pins[i].hostRegister >= 19) ? 1 : 0;
+        const uint frame = 48 + 16 * calleeSaved;
         // The entry: save the host FPCR and the registers the stub uses, set the
         // state (x28) and the bias (x27), write the entry FPCR, then the block
         A64Emitter entry;
-        entry.stp(Width::X, X29, X30, SP, -48, Index::PRE);
+        entry.stp(Width::X, X29, X30, SP, -(int64)frame, Index::PRE);
         entry.addImm(Width::X, X29, SP, 0);
         entry.stp(Width::X, X27, X28, SP, 16, Index::OFFSET);
         entry.mrsFpcr(X9);
         mustEncode(entry.ldst(MemOp::STORE, MemSize::SZ64, false, Width::X, X9, SP, 32));
+        uint saved = 0;
+        for (uint i = 0; i < pins.getSize(); i++)
+        {
+            if (pins[i].hostRegister < 19)
+                continue;
+            mustEncode(entry.ldst(MemOp::STORE, MemSize::SZ64, false, Width::X,
+                                  (Reg)pins[i].hostRegister, SP, 48 + 16 * saved));
+            saved++;
+        }
         entry.movReg(Width::X, X28, X0);
         entry.movReg(Width::X, X27, X1);
+        for (uint i = 0; i < pins.getSize(); i++)
+            mustEncode(entry.ldst(MemOp::LOAD, MemSize::SZ64, false, Width::X,
+                                  (Reg)pins[i].hostRegister, X28, pins[i].stateOffset));
         entry.moveImmediate(Width::X, X9, entryFpcr);
         entry.msrFpcr(X9);
         const uint entryBranch = entry.getOffset();
@@ -398,12 +418,25 @@ bool buildA64Image(const SemanticLoweredBlock& code, uint64 base, uint32 entryFp
         const uint blockOffset = entryCode.getSize();
         const uint exitOffset = blockOffset + code.m_code.getSize();
 
-        // The exit: restore the host FPCR and the saved registers, and return
+        // The exit: store the pinned registers to their slots, restore the host
+        // FPCR and the saved registers, and return
         A64Emitter exitStub;
+        for (uint i = 0; i < pins.getSize(); i++)
+            mustEncode(exitStub.ldst(MemOp::STORE, MemSize::SZ64, false, Width::X,
+                                     (Reg)pins[i].hostRegister, X28, pins[i].stateOffset));
         mustEncode(exitStub.ldst(MemOp::LOAD, MemSize::SZ64, false, Width::X, X9, SP, 32));
         exitStub.msrFpcr(X9);
+        saved = 0;
+        for (uint i = 0; i < pins.getSize(); i++)
+        {
+            if (pins[i].hostRegister < 19)
+                continue;
+            mustEncode(exitStub.ldst(MemOp::LOAD, MemSize::SZ64, false, Width::X,
+                                     (Reg)pins[i].hostRegister, SP, 48 + 16 * saved));
+            saved++;
+        }
         exitStub.ldp(Width::X, X27, X28, SP, 16, Index::OFFSET);
-        exitStub.ldp(Width::X, X29, X30, SP, 48, Index::POST);
+        exitStub.ldp(Width::X, X29, X30, SP, (int64)frame, Index::POST);
         exitStub.ret();
         exitStub.finish();
         const cBuffer exitCode = exitStub.getCode();
@@ -517,6 +550,7 @@ bool lowerA64(const SemanticBlock& block, const SemanticRegisterMap& registerMap
               bool moduleRelative, const ArmFeatureSet& features,
               OpcodeSubsystems::DisassemblerType guest,
               SemanticOperation::RoundingMode dynamicMode,
+              const cArray<A64Lowering::PinnedSlot>& pins,
               SemanticLoweredBlock& out, cString& refusal)
 {
     if ((registerMap.getStateRegister() != 28) || (registerMap.getMemoryBaseRegister() != 27))
@@ -529,6 +563,7 @@ bool lowerA64(const SemanticBlock& block, const SemanticRegisterMap& registerMap
     lowering.setFeatures(features);
     try
     {
+        lowering.setPinnedSlots(pins);
         lowering.lowerBlock(block, registerMap, out);
     } catch (cException& exception)
     {
@@ -549,7 +584,8 @@ bool lowerA64(const SemanticBlock& block, const SemanticRegisterMap& registerMap
     cBuffer image;
     A64ImageLayout layout;
     if (!buildA64Image(out, 0, entryFpcr, registerMap.getProgramCounterOffset(),
-                       registerMap.getExitReasonOffset(), moduleSymbol, image, layout, refusal))
+                       registerMap.getExitReasonOffset(), moduleSymbol, pins, image,
+                       layout, refusal))
         return false;
     return true;
 }
@@ -1080,12 +1116,19 @@ void A64NativeBackend::setFeatures(const ArmFeatureSet& features)
     m_features = features;
 }
 
+void A64NativeBackend::setPinnedSlots(const cArray<A64Lowering::PinnedSlot>& slots)
+{
+    // The stubs of a linked block load and store the pins: the next run links again
+    m_pinnedSlots = slots;
+    unlink();
+}
+
 bool A64NativeBackend::lower(const SemanticBlock& block,
                              const SemanticRegisterMap& registerMap,
                              SemanticLoweredBlock& out, cString& refusal)
 {
     if (!lowerA64(block, registerMap, m_moduleRelative, m_features, m_guest, m_dynamicMode,
-                  out, refusal))
+                  m_pinnedSlots, out, refusal))
         return false;
     m_pcSlot = registerMap.getProgramCounterOffset();
     m_exitSlot = registerMap.getExitReasonOffset();
@@ -1146,8 +1189,8 @@ bool A64NativeBackend::link(const SemanticLoweredBlock& code)
     cBuffer image;
     cString error;
     A64ImageLayout layout;
-    if (!buildA64Image(code, 0, entryFpcr, m_pcSlot, m_exitSlot, moduleSymbol, image,
-                       layout, error))
+    if (!buildA64Image(code, 0, entryFpcr, m_pcSlot, m_exitSlot, moduleSymbol, m_pinnedSlots,
+                       image, layout, error))
         return false;
     cVirtualMemory* region = NULL;
     try
@@ -1155,7 +1198,7 @@ bool A64NativeBackend::link(const SemanticLoweredBlock& code)
         region = cVirtualMemory::reserveCode(layout.m_size);
         const uint64 placed = (uint64)(uintptr_t)region->getBase();
         if (!buildA64Image(code, placed, entryFpcr, m_pcSlot, m_exitSlot, moduleSymbol,
-                           image, layout, error))
+                           m_pinnedSlots, image, layout, error))
         {
             delete region;
             return false;
@@ -1274,12 +1317,19 @@ void A64LiftBackBackend::setFeatures(const ArmFeatureSet& features)
     m_features = features;
 }
 
+void A64LiftBackBackend::setPinnedSlots(const cArray<A64Lowering::PinnedSlot>& slots)
+{
+    // The stubs of a linked image load and store the pins: the next run builds it again
+    m_pinnedSlots = slots;
+    m_linked = false;
+}
+
 bool A64LiftBackBackend::lower(const SemanticBlock& block,
                                const SemanticRegisterMap& registerMap,
                                SemanticLoweredBlock& out, cString& refusal)
 {
     if (!lowerA64(block, registerMap, m_moduleRelative, m_features,
-                  m_guest, m_dynamicMode, out, refusal))
+                  m_guest, m_dynamicMode, m_pinnedSlots, out, refusal))
         return false;
     m_pcSlot = registerMap.getProgramCounterOffset();
     m_exitSlot = registerMap.getExitReasonOffset();
@@ -1302,7 +1352,7 @@ RunResult A64LiftBackBackend::run(const SemanticLoweredBlock& code, uint8* state
         const cString moduleSymbol = A64Lowering().getModuleBaseSymbol();
         cString error;
         if (!buildA64Image(code, A64_LIFT_CODE_BASE, entryFpcr, m_pcSlot, m_exitSlot,
-                           moduleSymbol, m_image, m_layout, error))
+                           moduleSymbol, m_pinnedSlots, m_image, m_layout, error))
         {
             result.m_error = "A64 lift-back: the image of the block does not place";
             return result;
@@ -1324,6 +1374,13 @@ RunResult A64LiftBackBackend::run(const SemanticLoweredBlock& code, uint8* state
     interpreter.setRegister(ARM64_REG_X0 + 28, SemanticValue(A64_LIFT_STATE_BASE));
     interpreter.setRegister(ARM64_REG_X0 + 27, SemanticValue(A64_LIFT_BIAS));
     interpreter.setRegister(ARM64_REG_FPCR, SemanticValue((uint64)entryFpcr));
+    // The entry stub is not run: the pinned registers are loaded here, as the stub loads them
+    for (uint i = 0; i < m_pinnedSlots.getSize(); i++)
+    {
+        uint64 value = 0;
+        memcpy(&value, state + m_pinnedSlots[i].stateOffset, 8);
+        interpreter.setRegister(ARM64_REG_X0 + m_pinnedSlots[i].hostRegister, SemanticValue(value));
+    }
     ArmSemanticLifter lifter(OpcodeSubsystems::DISASSEMBLER_ARM_64_LE, architecture);
 
     // Run instruction by instruction from the block, until the exit stub
@@ -1370,6 +1427,13 @@ RunResult A64LiftBackBackend::run(const SemanticLoweredBlock& code, uint8* state
     {
         result.m_error = "A64 lift-back: the code doesn't reach its exit";
         return result;
+    }
+    // The loop stops at the exit stub, before its stores: the pinned registers are
+    // stored to their slots here, as the stub stores them
+    for (uint i = 0; i < m_pinnedSlots.getSize(); i++)
+    {
+        const uint64 value = interpreter.getRegister(ARM64_REG_X0 + m_pinnedSlots[i].hostRegister).getWord(0);
+        memcpy(state + m_pinnedSlots[i].stateOffset, &value, 8);
     }
     return decodeExit(state, m_linkedPcSlot, m_linkedExitSlot, memory.m_moduleBase);
 }

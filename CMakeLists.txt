@@ -336,6 +336,7 @@ if(DISMOUNT_BUILD_TESTS)
 		tests/TestA64LoweringMemory.cpp
 		tests/TestA64LoweringAtomic.cpp
 		tests/TestA64LoweringX87.cpp
+		tests/TestA64LoweringAlloc.cpp
 		tests/TestA64LoweringLitmus.cpp
 		tests/TestAMD64LoweringLitmus.cpp
 		tests/TestA64LoweringAtomicsRiscv.cpp

@@ -31,6 +31,9 @@
 #include "xStl/data/string.h"
 #include "xStl/data/list.h"
 #include "xStl/data/sarray.h"
+#include "xStl/data/array.h"
+#include "xStl/exceptions.h"
+#include "dismount/proc/arm/A64Lowering.h"
 #include "dismount/semantics/ArchitectureDescription.h"
 #include "dismount/semantics/SemanticBlock.h"
 #include "dismount/semantics/SemanticLowering.h"
@@ -147,6 +150,15 @@ public:
     // backends pass it on; the others ignore it
     virtual void setSingleThreadedGuest(bool singleThreaded) { (void)singleThreaded; }
     virtual bool singleThreadedGuest() const { return false; }
+    /*
+     * The pinned slots of the lowering (A64Lowering::setPinnedSlots). Only the A64
+     * backends run pinned code: any other backend refuses a configuration with pins
+     */
+    virtual void setPinnedSlots(const cArray<A64Lowering::PinnedSlot>& slots)
+    {
+        if (slots.getSize() != 0)
+            XSTL_THROW(cException, XSTL_STRING("this backend runs no pinned slots"));
+    }
 
     /*
      * Lower a legalized block with the register map. Return false and the
@@ -243,6 +255,12 @@ public:
      * (load-exclusive loops) on a host with FEAT_LSE too
      */
     void setFeatures(const ArmFeatureSet& features);
+    /*
+     * The pinned slots of the lowering (A64Lowering::setPinnedSlots). The entry
+     * stub loads the pinned registers from their slots and the exit stub stores
+     * them, so the run sees the slots
+     */
+    void setPinnedSlots(const cArray<A64Lowering::PinnedSlot>& slots);
     virtual bool lower(const SemanticBlock& block,
                        const SemanticRegisterMap& registerMap,
                        SemanticLoweredBlock& out, cString& refusal);
@@ -258,6 +276,7 @@ private:
     SemanticOperation::RoundingMode m_dynamicMode;
     bool m_singleThreaded;
     ArmFeatureSet m_features;
+    cArray<A64Lowering::PinnedSlot> m_pinnedSlots;
     // The state slots of the register map of the last lowering
     uint m_pcSlot;
     uint m_exitSlot;
@@ -296,6 +315,8 @@ public:
     virtual bool singleThreadedGuest() const;
     // The features the code is lowered with (as A64NativeBackend::setFeatures)
     void setFeatures(const ArmFeatureSet& features);
+    // The pinned slots of the lowering (see A64NativeBackend::setPinnedSlots)
+    void setPinnedSlots(const cArray<A64Lowering::PinnedSlot>& slots);
     virtual bool lower(const SemanticBlock& block,
                        const SemanticRegisterMap& registerMap,
                        SemanticLoweredBlock& out, cString& refusal);
@@ -308,6 +329,7 @@ private:
     SemanticOperation::RoundingMode m_dynamicMode;
     bool m_singleThreaded;
     ArmFeatureSet m_features;
+    cArray<A64Lowering::PinnedSlot> m_pinnedSlots;
     uint m_pcSlot;
     uint m_exitSlot;
     // The image of the last block (valid while m_linked)

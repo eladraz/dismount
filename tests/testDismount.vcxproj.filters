@@ -183,6 +183,9 @@
     <ClCompile Include="TestA64LoweringX87.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestA64LoweringAlloc.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestA64LoweringLitmus.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

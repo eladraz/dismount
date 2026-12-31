@@ -13,6 +13,7 @@
 #include "xStl/types.h"
 #include "xStl/data/string.h"
 #include "xStl/data/smartptr.h"
+#include "xStl/data/array.h"
 #include "dismount/OpcodeSubsystems.h"
 #include "dismount/proc/arm/ArmFeatures.h"
 #include "dismount/semantics/SemanticBlock.h"
@@ -59,15 +60,24 @@
  *    FP scratch      v0..v7 and v16..v31, free like the integer scratch. The
  *                    registers v8..v15 are never written or read by the code,
  *                    so the callee saved halves d8..d15 need no saving.
+ *    pinned slots    the host registers of setPinnedSlots(), chosen from
+ *                    x0..x8 and x19..x26. The client loads them at entry and
+ *                    stores them at exit; the lowering keeps them live across
+ *                    the whole block (and across its internal loops). Inside
+ *                    a block they hold their slots: an access to the slot is
+ *                    a register move (see setPinnedSlots). The client keeps
+ *                    the callee saved ones (x19..x26) across its own calls.
  *    never touched   x18 (the platform register of Apple and Windows, not
- *                    used on any host), x19..x26 except the state and memory
- *                    base registers (left to the runtime and to a future
- *                    register allocator), x29 (frame pointer), x30 (no BL is
- *                    emitted), sp (the code never uses the host stack, there
- *                    is no red zone to rely on, and no push or pop).
+ *                    used on any host), x19..x26 except the state, memory
+ *                    base and pinned registers (left to the runtime and to a
+ *                    future register allocator), the state and memory base
+ *                    registers (x28 and x27 by convention), x29 (frame
+ *                    pointer), x30 (no BL is emitted), sp (the code never uses
+ *                    the host stack, there is no red zone to rely on, and no
+ *                    push or pop).
  *    The emitter refuses any of these registers as an operand: the reserved
- *    mask of a block is x18, x19..x26, x29, x30 and sp, without the state and
- *    memory base registers (which are the only ones of x19..x28 in use).
+ *    mask of a block is x18, x19..x26, x29, x30 and sp, without the state,
+ *    memory base and pinned registers (the only ones of x19..x28 in use).
  *    A guest register in a target register (SemanticRegisterMap::
  *    getTargetRegister() true) is refused.
  *
@@ -313,6 +323,37 @@ public:
     bool isModuleRelative() const;
 
     /*
+     * An 8 byte guest state slot kept in a host register for the whole block.
+     * stateOffset is the offset of the slot in the guest state (from the state
+     * register), hostRegister the number of the host register (0..8 or 19..26).
+     *
+     * The client loads the register from the slot at entry and stores it at
+     * exit (the code does neither). Inside a block the register is the slot:
+     * an access of up to 8 bytes that starts at stateOffset is a register move
+     * with the width and the sign of the access (an 8 bit load is uxtb or sxtb,
+     * a store is bfi #0, #8 into the register, so the other bytes keep their
+     * value as in memory). An access which starts inside the slot but not at its
+     * start, or which crosses it, throws. A group which reads or writes the
+     * state directly (the 128 bit, vector, float, x87 and atomic groups) works
+     * on the memory: the registers are stored before its instruction and
+     * reloaded after it (and before any exit it takes).
+     *
+     * The slots must not overlap each other. A register number is refused
+     * when it is 9..17 (the scratch and IP registers), 18, 27..31 (state,
+     * memory base, frame, link and stack), or the register of another slot.
+     * The state and memory base registers are refused by lowerBlock(), which
+     * knows them. An empty array (the default) gives the same words as before.
+     *
+     * Throw exception for a configuration the rules above refuse
+     */
+    struct PinnedSlot {
+        uint stateOffset;
+        uint hostRegister;
+    };
+    void setPinnedSlots(const cArray<PinnedSlot>& slots);
+    const cArray<PinnedSlot>& getPinnedSlots() const;
+
+    /*
      * The optional features of the target (see the file comment). The default
      * is ArmFeatureSet() plus FEAT_LSE when the host implements the atomics
      * (see the file comment); none of FEAT_LRCPC or FEAT_FP16
@@ -405,6 +446,8 @@ private:
     cString m_moduleBaseSymbol;
     // See setModuleRelative()
     bool m_isModuleRelative;
+    // See setPinnedSlots()
+    cArray<PinnedSlot> m_pinnedSlots;
 };
 
 #endif // __TBA_DISMOUNT_PROC_ARM_A64LOWERING_H

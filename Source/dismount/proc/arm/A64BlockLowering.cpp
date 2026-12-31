@@ -45,22 +45,86 @@ bool getStateOrBaseNumber(uint id, uint& number)
     return (number >= 19) && (number <= 28);
 }
 
+// The bytes of an access size, and its bits
+uint accessBytes(a64::MemSize size)
+{
+    switch (size)
+    {
+    case a64::MemSize::SZ8:   return 1;
+    case a64::MemSize::SZ16:  return 2;
+    case a64::MemSize::SZ32:  return 4;
+    case a64::MemSize::SZ64:  return 8;
+    case a64::MemSize::SZ128: return 16;
+    default:
+        XSTL_THROW(cException,
+                   cString("A64 lowering: no access size of this width").getBuffer(),
+                   EXCEPTION_FAILED);
+    }
+}
+
+uint accessBits(a64::MemSize size)
+{
+    return accessBytes(size) * 8;
+}
+
 } // namespace
+
+namespace a64lowering {
+
+void checkPinnedSlots(const cArray<A64Lowering::PinnedSlot>& slots)
+{
+    uint32 used = 0;
+    for (uint i = 0; i < slots.getSize(); i++)
+    {
+        const uint reg = slots[i].hostRegister;
+        if ((reg > 8) && ((reg < 19) || (reg > 26)))
+        {
+            XSTL_THROW(cException,
+                       cString("A64 lowering: a pinned slot is in a register which "
+                               "is not x0-x8 or x19-x26").getBuffer(),
+                       EXCEPTION_FAILED);
+        }
+        if (used & (1u << reg))
+        {
+            XSTL_THROW(cException,
+                       cString("A64 lowering: two pinned slots are in one "
+                               "register").getBuffer(),
+                       EXCEPTION_FAILED);
+        }
+        used |= 1u << reg;
+        for (uint j = 0; j < i; j++)
+        {
+            const uint first = slots[j].stateOffset;
+            const uint second = slots[i].stateOffset;
+            if ((second < first + 8) && (first < second + 8))
+            {
+                XSTL_THROW(cException,
+                           cString("A64 lowering: two pinned slots overlap").getBuffer(),
+                           EXCEPTION_FAILED);
+            }
+        }
+    }
+}
+
+} // namespace a64lowering
 
 BlockLowering::BlockLowering(const SemanticBlock& block,
                              const SemanticRegisterMap& registerMap,
                              SemanticLoweredBlock& result,
                              const ArmFeatureSet& features,
                              bool isModuleRelative,
-                             const cString& moduleBaseSymbol) :
+                             const cString& moduleBaseSymbol,
+                             const cArray<A64Lowering::PinnedSlot>& pinnedSlots) :
     BlockLoweringBase(block, registerMap, result, cString("A64")),
     m_instruction(NULL),
     m_leaves(false),
+    m_pinsBypassed(false),
     m_state(a64::X28),
     m_base(a64::X27),
     m_features(features),
     m_isModuleRelative(isModuleRelative),
-    m_moduleBaseSymbol(moduleBaseSymbol)
+    m_moduleBaseSymbol(moduleBaseSymbol),
+    m_pinnedSlots(pinnedSlots)
 {
     // The state and the memory base: distinct, and in x19..x28
     uint state = 0;
@@ -83,9 +147,24 @@ BlockLowering::BlockLowering(const SemanticBlock& block,
     m_state = (a64::Reg)state;
     m_base = (a64::Reg)base;
 
-    // Never written: x18, x19..x26 (but the state and base), x29, x30 and sp
+    // Never written: x18, x19..x26 (but the state, the base and the pinned
+    // registers), x29, x30 and sp
+    a64lowering::checkPinnedSlots(m_pinnedSlots);
+    uint32 pinned = 0;
+    for (uint i = 0; i < m_pinnedSlots.getSize(); i++)
+    {
+        const uint reg = m_pinnedSlots[i].hostRegister;
+        if ((reg == state) || (reg == base))
+        {
+            XSTL_THROW(cException,
+                       cString("A64 lowering: a pinned slot is in the state or the "
+                               "memory base register").getBuffer(),
+                       EXCEPTION_FAILED);
+        }
+        pinned |= 1u << reg;
+    }
     uint32 reserved = 0x00040000u | 0x07F80000u | 0xE0000000u;
-    reserved &= ~((1u << state) | (1u << base));
+    reserved &= ~((1u << state) | (1u << base) | pinned);
     m_emitter.setReservedRegisters(reserved);
 
     // A guest register which lives in a target register is refused
@@ -114,19 +193,59 @@ bool BlockLowering::lowerOperation(const SemanticInstruction& instruction)
 {
     m_instruction = &instruction;
     m_leaves = false;
+    // A bracketed operation addresses the state in the memory: every pinned
+    // register is stored to its slot before it, and reloaded after it (unless it
+    // leaves the block: the exit reloads them, see emitExit)
+    const bool bracketed = !m_pinnedSlots.isEmpty() && isBracketed(instruction);
+    if (bracketed)
+    {
+        storePinnedSlots();
+        m_pinsBypassed = true;
+    }
     // lowerX87 first: a guest instruction with an 80-bit operation which is not
     // inline is one instruction exit, and no other group may lower its operations
-    if (lowerX87(instruction) || lowerCore(instruction) || lowerMemory(instruction) ||
-        lowerModule(instruction) ||
-        lowerAlu(instruction) || lowerInteger(instruction) ||
-        lowerFloat(instruction) || lowerConvert(instruction) ||
-        lowerFloatRules(instruction) || lowerWide(instruction) ||
-        lowerVector(instruction) || lowerAtomic(instruction))
+    if (!(lowerX87(instruction) || lowerCore(instruction) || lowerMemory(instruction) ||
+          lowerModule(instruction) ||
+          lowerAlu(instruction) || lowerInteger(instruction) ||
+          lowerFloat(instruction) || lowerConvert(instruction) ||
+          lowerFloatRules(instruction) || lowerWide(instruction) ||
+          lowerVector(instruction) || lowerAtomic(instruction)))
     {
-        return m_leaves;
+        fail("the operation is not implemented");
     }
-    fail("the operation is not implemented");
-    return false;
+    m_pinsBypassed = false;
+    if (bracketed && !m_leaves)
+        loadPinnedSlots();
+    return m_leaves;
+}
+
+bool BlockLowering::isBracketed(const SemanticInstruction& instruction) const
+{
+    const SemanticOperation::Operation operation = instruction.getOperation();
+    const SemanticType& type = instruction.getType();
+    return a64lowering::isSupportedFloat(operation, type) ||
+           a64lowering::isSupportedConvert(operation, type) ||
+           a64lowering::isSupportedFloatRules(operation, type) ||
+           a64lowering::isSupportedWide(operation, type) ||
+           a64lowering::isSupportedVector(operation, type) ||
+           a64lowering::isSupportedAtomic(operation, type) ||
+           a64lowering::isSupportedX87(operation, type);
+}
+
+void BlockLowering::storePinnedSlots()
+{
+    for (uint i = 0; i < m_pinnedSlots.getSize(); i++)
+        accessSlotMemory(a64::MemOp::STORE, m_pinnedSlots[i].hostRegister,
+                         m_pinnedSlots[i].stateOffset, a64::MemSize::SZ64, false,
+                         a64::Width::X);
+}
+
+void BlockLowering::loadPinnedSlots()
+{
+    for (uint i = 0; i < m_pinnedSlots.getSize(); i++)
+        accessSlotMemory(a64::MemOp::LOAD, m_pinnedSlots[i].hostRegister,
+                         m_pinnedSlots[i].stateOffset, a64::MemSize::SZ64, false,
+                         a64::Width::X);
 }
 
 void BlockLowering::emitFallThroughJump(uint64 address)
@@ -231,15 +350,92 @@ void BlockLowering::accessSlot(a64::MemOp op, uint rt, uint offset,
                                a64::MemSize size, bool signExtend,
                                a64::Width width)
 {
+    uint index = 0;
+    if (!m_pinsBypassed && !m_pinnedSlots.isEmpty() &&
+        findPinned(offset, accessBytes(size), index))
+    {
+        // Only an access at the start of a slot, of the slot's 8 bytes or fewer,
+        // is the register; any other one can't be the register
+        if ((offset != m_pinnedSlots[index].stateOffset) || (accessBytes(size) > 8))
+            fail("an access starts inside a pinned slot, but not at its start");
+        accessPinned(op, rt, m_pinnedSlots[index].hostRegister, size, signExtend, width);
+        return;
+    }
+    accessSlotMemory(op, rt, offset, size, signExtend, width);
+}
+
+void BlockLowering::accessSlotMemory(a64::MemOp op, uint rt, uint offset,
+                                     a64::MemSize size, bool signExtend,
+                                     a64::Width width)
+{
     if (m_emitter.ldst(op, size, signExtend, width, (a64::Reg)rt, m_state, offset))
         return;
     m_emitter.moveImmediate(a64::Width::X, a64::X17, offset);
     m_emitter.ldstReg(op, size, signExtend, width, (a64::Reg)rt, m_state, a64::X17);
 }
 
+void BlockLowering::accessPinned(a64::MemOp op, uint rt, uint pin, a64::MemSize size,
+                                 bool signExtend, a64::Width width)
+{
+    const uint bits = accessBits(size);
+    if (op == a64::MemOp::STORE)
+    {
+        // The low bits of rt into the low bits of the register; the other bytes
+        // of the slot keep their value, as the memory store does
+        if (bits == 64)
+            m_emitter.movReg(a64::Width::X, (a64::Reg)pin, (a64::Reg)rt);
+        else
+            m_emitter.bfi(a64::Width::X, (a64::Reg)pin, (a64::Reg)rt, 0, bits);
+        return;
+    }
+    // The load of the access size, extended to the width: uxtb, uxth, sxtb,
+    // sxth; uxtw is the move of w (it zeroes the top), sxtw the signed 32 bit one
+    switch (size)
+    {
+    case a64::MemSize::SZ8:
+    case a64::MemSize::SZ16:
+        if (signExtend)
+            m_emitter.sbfx(width, (a64::Reg)rt, (a64::Reg)pin, 0, bits);
+        else
+            m_emitter.ubfx(width, (a64::Reg)rt, (a64::Reg)pin, 0, bits);
+        return;
+    case a64::MemSize::SZ32:
+        if (signExtend && (width == a64::Width::X))
+            m_emitter.sbfx(a64::Width::X, (a64::Reg)rt, (a64::Reg)pin, 0, 32);
+        else
+            m_emitter.movReg(a64::Width::W, (a64::Reg)rt, (a64::Reg)pin);
+        return;
+    case a64::MemSize::SZ64:
+        m_emitter.movReg(a64::Width::X, (a64::Reg)rt, (a64::Reg)pin);
+        return;
+    default:
+        fail("a pinned slot is accessed with a size it can't hold");
+    }
+}
+
+bool BlockLowering::findPinned(uint offset, uint bytes, uint& index) const
+{
+    for (uint i = 0; i < m_pinnedSlots.getSize(); i++)
+    {
+        const uint start = m_pinnedSlots[i].stateOffset;
+        if ((offset < start + 8) && (start < offset + bytes))
+        {
+            index = i;
+            return true;
+        }
+    }
+    return false;
+}
+
 void BlockLowering::accessSlotFp(a64::MemOp op, uint v, uint offset,
                                  a64::MemSize size)
 {
+    uint index = 0;
+    if (!m_pinsBypassed && !m_pinnedSlots.isEmpty() &&
+        findPinned(offset, accessBytes(size), index))
+    {
+        fail("a pinned slot is accessed by a vector or float operation outside a bracket");
+    }
     if (m_emitter.ldstFp(op, size, v, m_state, offset))
         return;
     m_emitter.moveImmediate(a64::Width::X, a64::X17, offset);
@@ -343,12 +539,17 @@ void BlockLowering::storeDestinationVector(uint v)
 
 void BlockLowering::emitJump(uint64 guestAddress)
 {
+    // A bracketed operation which jumps would leave its pinned registers unloaded
+    if (m_pinsBypassed)
+        fail("a jump inside a bracketed operation");
     m_emitter.bExternal(SemanticLabel::getBlockLabel(guestAddress));
 }
 
 void BlockLowering::emitJumpIf(uint reg, uint bits, bool jumpIfNonZero,
                                uint64 guestAddress)
 {
+    if (m_pinsBypassed)
+        fail("a jump inside a bracketed operation");
     // The guest jump is over the inverted test: skip when it is not taken
     const a64::Label skip = m_emitter.newLabel();
     if (jumpIfNonZero)
@@ -364,6 +565,10 @@ void BlockLowering::emitExit(uint pcRegister, uint reason)
     storeSlot(pcRegister, getRegisterMap().getProgramCounterOffset(), 64);
     loadConstant(10, reason, 64);
     storeSlot(10, getRegisterMap().getExitReasonOffset(), 64);
+    // A bracketed operation leaves with its results in the memory: the pinned
+    // registers are reloaded before the client stores them at the exit
+    if (m_pinsBypassed)
+        loadPinnedSlots();
     m_emitter.bExternal(SemanticLabel::getExitLabel());
 }
 

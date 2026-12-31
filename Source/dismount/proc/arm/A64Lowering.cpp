@@ -82,6 +82,18 @@ bool A64Lowering::isModuleRelative() const
     return m_isModuleRelative;
 }
 
+void A64Lowering::setPinnedSlots(const cArray<PinnedSlot>& slots)
+{
+    // The configuration is checked before it is kept (see A64BlockLowering.cpp)
+    a64lowering::checkPinnedSlots(slots);
+    m_pinnedSlots = slots;
+}
+
+const cArray<A64Lowering::PinnedSlot>& A64Lowering::getPinnedSlots() const
+{
+    return m_pinnedSlots;
+}
+
 void A64Lowering::setFeatures(const ArmFeatureSet& features)
 {
     m_features = features;
@@ -103,7 +115,7 @@ void A64Lowering::lowerBlock(const SemanticBlock& block,
 {
     SemanticLoweredBlock lowered;
     BlockLowering lowering(block, registerMap, lowered, m_features,
-                           m_isModuleRelative, m_moduleBaseSymbol);
+                           m_isModuleRelative, m_moduleBaseSymbol, m_pinnedSlots);
     lowering.lower();
     lowering.finishBlock();
     result = lowered;

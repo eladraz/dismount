@@ -215,6 +215,7 @@
     <ClCompile Include="TestA64LoweringMemory.cpp" />
     <ClCompile Include="TestA64LoweringAtomic.cpp" />
     <ClCompile Include="TestA64LoweringX87.cpp" />
+    <ClCompile Include="TestA64LoweringAlloc.cpp" />
     <ClCompile Include="TestA64LoweringLitmus.cpp" />
     <ClCompile Include="TestAMD64LoweringLitmus.cpp" />
     <ClCompile Include="TestA64LoweringAtomicsRiscv.cpp" />
