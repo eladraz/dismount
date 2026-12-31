@@ -183,6 +183,18 @@ jobs:
           set -o pipefail
           ./out/bin/test_dismount 2>&1 | tee test.log
 
+      # The RV64 lowering is lifted back and interpreted on every Linux host: each
+      # suite must report rows run (a suite that skipped prints 0 run)
+      - name: Check RV64 lift-back ran
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: dismount
+        run: |
+          for suite in "integer rv64 lift-back" "arm64 rv64 lift-back" "riscv rv64 lift-back" \
+                       "x86-64 baseline64.asm rv64 lift-back"; do
+            grep -E "$suite: [1-9][0-9]* run, 0 failed" test.log || { echo "::error::$suite did not run"; exit 1; }
+          done
+
       # The A64 lowering runs natively on an arm64 host: the suites report how many
       # rows ran there (a skipped native run prints 0 run)
       - name: Check A64 native ran
@@ -204,6 +216,14 @@ jobs:
           sudo apt-get install -y llvm
           MC=$(command -v llvm-mc || ls /usr/bin/llvm-mc-* | tail -1)
           python3 tests/arm/tools/a64_golden.py --llvm-mc "$MC" --strict
+
+      # The instruction words of the RV64 emitter are compared with llvm-mc too
+      - name: Check RV64 words with llvm-mc
+        if: matrix.os == 'ubuntu-latest' && matrix.cc == 'default' && matrix.build_type == 'Release'
+        working-directory: dismount
+        run: |
+          MC=$(command -v llvm-mc || ls /usr/bin/llvm-mc-* | tail -1)
+          python3 tests/riscv/tools/rv64_golden.py --llvm-mc "$MC" --strict --min-vectors 1500
 
       # Generated code needs the JIT entitlement under the hardened runtime. The
       # hosted runner does not enforce the hardened runtime, so these two steps
@@ -252,6 +272,93 @@ jobs:
           name: compat-${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.build_type }}
           path: dismount/out/compat
           if-no-files-found: ignore
+
+  # The RV64 native suites run their lowered code under qemu-user. Emulation
+  # checks the encodings and the logic of the code, not the memory model, the
+  # misaligned accesses or cross-hart flushes: those need the riscv64 machine.
+  # Ubuntu 24.04: the riscv64 C library of later releases needs the vector
+  # extension (RVA23); this one runs on rv64gc, as the lowered code does
+  rv64-qemu:
+    name: RV64 under QEMU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      XSTL_PATH: ${{ github.workspace }}/xStl
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: dismount
+
+      # xStl is taken from the branch of the same name when it exists (a change
+      # spanning both repositories), else from its default branch
+      - name: Select the xStl branch
+        shell: bash
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          if git ls-remote --exit-code --heads https://github.com/eladraz/xStl "$branch" >/dev/null 2>&1; then
+            echo "XSTL_REF=$branch" >> "$GITHUB_ENV"
+          else
+            echo "XSTL_REF=" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/checkout@v5
+        with:
+          repository: eladraz/xStl
+          ref: ${{ env.XSTL_REF }}
+          path: xStl
+
+      - name: Install the RISC-V cross compiler and QEMU
+        run: sudo apt-get update && sudo apt-get install -y g++-riscv64-linux-gnu qemu-user
+
+      # The host is x86-64, so the toolchain names the target: the native code
+      # is generated for rv64gc and the suites select Zba and Zbb at run time
+      - name: Write the RISC-V toolchain file
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/riscv64-linux.cmake" <<'EOF'
+          set(CMAKE_SYSTEM_NAME Linux)
+          set(CMAKE_SYSTEM_PROCESSOR riscv64)
+          set(CMAKE_C_COMPILER riscv64-linux-gnu-gcc)
+          set(CMAKE_CXX_COMPILER riscv64-linux-gnu-g++)
+          set(CMAKE_C_FLAGS_INIT "-march=rv64gc -mabi=lp64d")
+          set(CMAKE_CXX_FLAGS_INIT "-march=rv64gc -mabi=lp64d")
+          EOF
+
+      - name: Build xStl for RISC-V
+        working-directory: xStl
+        run: |
+          cmake -S . -B build-rv64 -DCMAKE_TOOLCHAIN_FILE="$RUNNER_TEMP/riscv64-linux.cmake" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-rv64 -j 4
+
+      - name: Build dismount tests for RISC-V
+        working-directory: dismount
+        run: |
+          set -o pipefail
+          cmake -S . -B build-rv64 -DCMAKE_TOOLCHAIN_FILE="$RUNNER_TEMP/riscv64-linux.cmake" \
+            -DCMAKE_BUILD_TYPE=Release -DDISMOUNT_BUILD_TESTS=ON
+          cmake --build build-rv64 --target test_dismount -j 4 2>&1 | tee build.log
+
+      # The RV64 suites, with the native runs under emulation (the CPU has Zba and
+      # Zbb, as the suites request them)
+      - name: Run the RV64 suites under QEMU
+        shell: bash
+        working-directory: dismount
+        env:
+          XSTL_TEST_FILTER: TestRV64
+        run: |
+          set -o pipefail
+          LD_LIBRARY_PATH="$PWD/out/lib:$XSTL_PATH/out/lib" \
+            qemu-riscv64 -cpu rv64,zba=true,zbb=true -L /usr/riscv64-linux-gnu \
+            ./out/bin/test_dismount 2>&1 | tee qemu.log
+
+      # The native lines must have run: a suite that skipped prints SKIP or 0 run
+      - name: Check RV64 native ran under QEMU
+        shell: bash
+        working-directory: dismount
+        run: |
+          for suite in "integer rv64 native" "riscv rv64 native" "x86-64 baseline64.asm rv64 native"; do
+            grep -E "$suite: [1-9][0-9]* run, 0 failed" qemu.log || { echo "::error::$suite did not run under QEMU"; exit 1; }
+          done
 
   windows:
     name: MSBuild windows ${{ matrix.platform }} ${{ matrix.configuration }}
