@@ -32,7 +32,8 @@
  *   OP_INSERT                          DONE   constant position, into 1..64 bits and 128 bits (bytes)
  *   OP_CONCAT                          DONE   2x64->128, 2x8..32->8..64 (AMD64LoweringWide.cpp)
  *   OP_BITCAST                         DONE   any width, int<->float<->vector (AMD64LoweringWide.cpp)
- *   OP_LOAD                            DONE   WP8a 8/16/32/64, [base+rax]
+ *   OP_LOAD                            DONE   WP8a 8/16/32/64, [base+rax]; an RCsc acquire
+ *                                             load has a mfence before it
  *   OP_STORE                           DONE   WP8a 8/16/32/64
  *   OP_LOAD_MASKED                     TODO   later
  *   OP_STORE_MASKED                    TODO   later
@@ -1492,6 +1493,17 @@ void BlockLowering::lower()
                     failText("MODULE_RELATIVE constant operand: this operation has "
                              "no position independent form");
             }
+        }
+
+        // An RCsc acquire load must not pass an earlier release store, which
+        // total store order allows of two plain moves: a full fence before the
+        // load, whichever file lowers it. An RCpc load (acquire, processor
+        // consistent) may pass it
+        if ((m_operation == SemanticOperation::OP_LOAD) &&
+            ((instruction.getMemoryOrder() == SemanticOperation::ORDER_ACQUIRE) ||
+             (instruction.getMemoryOrder() == SemanticOperation::ORDER_ACQUIRE_RELEASE)))
+        {
+            line("mfence");
         }
 
         // The 80 bit values of the x87 first (AMD64LoweringX87.cpp), then the

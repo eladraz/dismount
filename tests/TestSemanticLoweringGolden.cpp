@@ -1638,9 +1638,9 @@ public:
         check(foldRv64i(), 230, 0, 0xF94611F5F27EB8C9ULL);
         // The rv64gc suites changed with the full fence before the sequential loads
         // (lr.aqrl): an mfence before each one on AMD64
-        check(foldRiscvSuite("rv64gc", false), 1162, 8, 0x550F6885B3D540DEULL);
-        check(foldRiscvSuite("rv64gc-module", true), 1175, 8, 0xD04531255009DFC7ULL);
-        check(foldArm64(), 5284, 2088, 0xF6DC3265BAB16E38ULL);
+        check(foldRiscvSuite("rv64gc", false), 1162, 8, 0x4EE5D1C5AB758024ULL);
+        check(foldRiscvSuite("rv64gc-module", true), 1175, 8, 0x88C3B9F4756ABF6BULL);
+        check(foldArm64(), 5284, 2088, 0xFE901685B74CA634ULL);
         check(foldArm64Carry(), 12, 0, 0x65F12128B694149FULL);
         check(foldIa32Carry(), 6, 0, 0x95F8FB19B223C48AULL);
         check(foldInteger(), 127, 0, 0x5E56E42177EEB1ABULL);

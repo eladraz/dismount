@@ -186,6 +186,9 @@
     <ClCompile Include="TestA64LoweringLitmus.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TestAMD64LoweringLitmus.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TestA64LoweringAtomicsRiscv.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
