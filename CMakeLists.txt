@@ -259,6 +259,7 @@ list(APPEND DISMOUNT_LIB_FILES
 	Source/dismount/proc/riscv/RV64LoweringInteger.cpp
 	Source/dismount/proc/riscv/RV64LoweringWide.cpp
 	Source/dismount/proc/riscv/RV64LoweringLanes.cpp
+	Source/dismount/proc/riscv/RV64LoweringSimd.cpp
 	Source/dismount/proc/riscv/RV64LoweringVector.cpp
 	Source/dismount/proc/riscv/RV64LoweringAtomic.cpp
 	Source/dismount/proc/riscv/RV64TargetArchitecture.cpp

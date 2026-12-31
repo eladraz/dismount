@@ -77,6 +77,8 @@ bool isSupportedWide(SemanticOperation::Operation operation,
                      const SemanticType& type);
 bool isSupportedLanes(SemanticOperation::Operation operation,
                       const SemanticType& type);
+bool isSupportedSimd(SemanticOperation::Operation operation,
+                     const SemanticType& type);
 bool isSupportedVector(SemanticOperation::Operation operation,
                        const SemanticType& type);
 bool isSupportedAtomic(SemanticOperation::Operation operation,
@@ -219,6 +221,16 @@ protected:
                          const cString& name);
 
     /*
+     * ---- Vector lanes (lanes and simd groups) ----
+     * loadLane  - rd = lane 'lane' of 'bits' bits of the operand, zero extended:
+     *             a slot, or a constant (the lane of its 64 bit value and sign).
+     *             Clobbers t6 (constants and far offsets). rd is not t5 or t6
+     * storeLane - lane 'lane' of 'bits' bits of the destination gets rs
+     */
+    void loadLane(const SemanticOperand& operand, uint lane, uint bits, rv64::Reg rd);
+    void storeLane(rv64::Reg rs, uint lane, uint bits);
+
+    /*
      * ---- Module relative base (module group) ----
      * loadModuleBase - rd = the module base: auipc rd + ld rd (FIXUP_PCREL_LD of
      *                  the module base symbol). Clobbers rd only.
@@ -247,6 +259,7 @@ protected:
     bool lowerFloatRules(const SemanticInstruction& instruction);
     bool lowerWide(const SemanticInstruction& instruction);
     bool lowerLanes(const SemanticInstruction& instruction);
+    bool lowerSimd(const SemanticInstruction& instruction);
     bool lowerVector(const SemanticInstruction& instruction);
     bool lowerAtomic(const SemanticInstruction& instruction);
 

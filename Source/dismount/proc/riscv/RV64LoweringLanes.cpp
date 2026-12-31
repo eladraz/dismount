@@ -26,9 +26,10 @@
  *   OP_COMPARE (integer)               DONE   the same forms; a mask destination of one bit
  *                                             per lane; the 10 integer conditions, ALWAYS, NEVER
  *   OP_SELECT (integer)                DONE   the same forms; a mask source (bit per lane)
- *   float compares, and the other      left   the float group, the wide group, or refused
- *   forms (a constant or module
- *   relative vector operand is refused
+ *   float compares, and the other      left   the float group, the simd group, or refused
+ *   forms (a constant operand is read
+ *   lane by lane; a module relative
+ *   vector operand is refused
  *   with its name)
  *
  * Register contract of the group: a0 and a1 hold the lanes of the operands and
@@ -199,8 +200,8 @@ bool RV64BlockLowering::lowerLanes(const SemanticInstruction& instruction)
         const uint expected = isMask ? lanes : type.getTotalBits();
         if (source.getType().getTotalBits() != expected)
             fail("a source is not of the lanes of the operation");
-        if (isConstant(source) || isModuleRelative(source))
-            fail("a constant or module relative vector operand is not implemented");
+        if (isModuleRelative(source))
+            fail("a module relative vector operand is not implemented");
     }
     const uint destinationOffset = getSlotOffset(destination);
 
@@ -208,12 +209,10 @@ bool RV64BlockLowering::lowerLanes(const SemanticInstruction& instruction)
     {
         // The mask is read once; each lane is the second source's or the third's
         loadOperand(instruction.getSource(0), rv64::T2, maskWidthOf(lanes));
-        const uint first = getSlotOffset(instruction.getSource(1));
-        const uint second = getSlotOffset(instruction.getSource(2));
         for (uint i = 0; i < lanes; i++)
         {
-            loadSlot(rv64::A0, first + i * laneBytes, bits);
-            loadSlot(rv64::A1, second + i * laneBytes, bits);
+            loadLane(instruction.getSource(1), i, bits, rv64::A0);
+            loadLane(instruction.getSource(2), i, bits, rv64::A1);
             // t0 = all ones when bit i of the mask is set, else zero
             m_emitter.shiftImm(rv64::ShiftOp::SRLI, rv64::T0, rv64::T2, i);
             m_emitter.opImm(rv64::ImmOp::ANDI, rv64::T0, rv64::T0, 1);
@@ -230,8 +229,6 @@ bool RV64BlockLowering::lowerLanes(const SemanticInstruction& instruction)
     if (isCompare)
     {
         const SemanticOperation::Condition condition = instruction.getCondition();
-        const uint first = getSlotOffset(instruction.getSource(0));
-        const uint second = getSlotOffset(instruction.getSource(1));
         uint64 mask = 0;
         if ((condition == SemanticOperation::COND_ALWAYS) ||
             (condition == SemanticOperation::COND_NEVER))
@@ -246,8 +243,8 @@ bool RV64BlockLowering::lowerLanes(const SemanticInstruction& instruction)
                 fail("the condition of an integer compare is not an integer relation");
             for (uint i = 0; i < lanes; i++)
             {
-                loadSlot(rv64::A0, first + i * laneBytes, bits);
-                loadSlot(rv64::A1, second + i * laneBytes, bits);
+                loadLane(instruction.getSource(0), i, bits, rv64::A0);
+                loadLane(instruction.getSource(1), i, bits, rv64::A1);
                 if (isSigned)
                 {
                     signExtendLane(m_emitter, bits, rv64::A0);
@@ -271,8 +268,6 @@ bool RV64BlockLowering::lowerLanes(const SemanticInstruction& instruction)
 
     // The arithmetic and the minimum and maximum: a lane at a time
     const bool isUnary = (operation == SemanticOperation::OP_NEGATE);
-    const uint first = getSlotOffset(instruction.getSource(0));
-    const uint second = isUnary ? 0 : getSlotOffset(instruction.getSource(1));
     const bool isSigned = (operation == SemanticOperation::OP_MINIMUM_SIGNED) ||
                           (operation == SemanticOperation::OP_MAXIMUM_SIGNED);
     const bool isMaximum = (operation == SemanticOperation::OP_MAXIMUM_SIGNED) ||
@@ -283,9 +278,9 @@ bool RV64BlockLowering::lowerLanes(const SemanticInstruction& instruction)
                           (operation == SemanticOperation::OP_MAXIMUM_UNSIGNED);
     for (uint i = 0; i < lanes; i++)
     {
-        loadSlot(rv64::A0, first + i * laneBytes, bits);
+        loadLane(instruction.getSource(0), i, bits, rv64::A0);
         if (!isUnary)
-            loadSlot(rv64::A1, second + i * laneBytes, bits);
+            loadLane(instruction.getSource(1), i, bits, rv64::A1);
         switch (operation)
         {
         case SemanticOperation::OP_ADD:

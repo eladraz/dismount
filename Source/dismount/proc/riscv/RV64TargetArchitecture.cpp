@@ -123,6 +123,7 @@ bool RV64TargetArchitecture::isSupported(SemanticOperation::Operation operation,
            rv64lowering::isSupportedFloatRules(operation, type) ||
            rv64lowering::isSupportedWide(operation, type) ||
            rv64lowering::isSupportedLanes(operation, type) ||
+           rv64lowering::isSupportedSimd(operation, type) ||
            rv64lowering::isSupportedVector(operation, type) ||
            rv64lowering::isSupportedAtomic(operation, type);
 }

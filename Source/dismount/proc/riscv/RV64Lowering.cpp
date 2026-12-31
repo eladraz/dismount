@@ -182,6 +182,7 @@ bool RV64BlockLowering::lowerOperation(const SemanticInstruction& instruction)
         lowerBits(instruction) || lowerFloat(instruction) ||
         lowerConvert(instruction) || lowerFloatRules(instruction) ||
         lowerWide(instruction) || lowerLanes(instruction) ||
+        lowerSimd(instruction) ||
         lowerVector(instruction) || lowerAtomic(instruction))
     {
         return m_leaves;

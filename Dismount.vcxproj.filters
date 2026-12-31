@@ -732,6 +732,9 @@
     <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringLanes.cpp">
       <Filter>proc\riscv</Filter>
     </ClCompile>
+    <ClCompile Include="Source\dismount\proc\riscv\RV64LoweringSimd.cpp">
+      <Filter>proc\riscv</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Include\dismount\assembler\Stack.h">
