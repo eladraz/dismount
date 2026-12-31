@@ -212,12 +212,18 @@ BlockLowering::BlockLowering(const SemanticBlock& block,
         }
     }
     assignTemporaries(registerMap, temporaryRegisters);
+    planCompareBranches();
 }
 
 bool BlockLowering::lowerOperation(const SemanticInstruction& instruction)
 {
     m_instruction = &instruction;
     m_leaves = false;
+    // The NOT or MOVE between a fused compare and its branch writes nothing: the
+    // flags of the compare are the branch's (see planCompareBranches())
+    const FusedCompare* fused = findFusedCompare(getIndex());
+    if ((fused != NULL) && (fused->m_pass == getIndex()))
+        return false;
     // A bracketed operation addresses the state in the memory: every pinned
     // register is stored to its slot before it, and reloaded after it (unless it
     // leaves the block: the exit reloads them, see emitExit)

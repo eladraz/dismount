@@ -315,17 +315,21 @@ struct RegisterCheck {
 
 // One block of the runs and the registers it compares
 struct Subject {
-    Subject() : m_name(""), m_block(OpcodeSubsystems::DISASSEMBLER_AMD_64), m_checkCount(0)
+    Subject() : m_name(""), m_block(OpcodeSubsystems::DISASSEMBLER_AMD_64), m_checkCount(0),
+                m_pairBits(0)
     {
     }
     Subject(const char* name, const SemanticBlock& block) :
-        m_name(name), m_block(block), m_checkCount(0)
+        m_name(name), m_block(block), m_checkCount(0), m_pairBits(0)
     {
     }
     const char* m_name;
     SemanticBlock m_block;
     RegisterCheck m_checks[4];
     uint m_checkCount;
+    // Non zero: the trials take the operand pairs of comparePairs() (rax and rcx at this
+    // width) instead of the random inputs
+    uint m_pairBits;
 };
 
 void addCheck(Subject& subject, uint guest, uint bits)
@@ -616,6 +620,33 @@ loweringdiff::RunResult runLowered(loweringdiff::LoweringBackend& backend,
     return backend.run(lowered, state, memory);
 }
 
+// The operand pairs of the compare subjects (rax, rcx) of 'bits' bits: equal, less and
+// greater, signed and unsigned (the sign bit set, the maximum and the minimum)
+const uint PAIR_COUNT = 8;
+
+void comparePairs(uint bits, uint index, uint64& a, uint64& b)
+{
+    const uint64 mask = (bits == 64) ? ~(uint64)0 : (((uint64)1 << bits) - 1);
+    const uint64 low = (uint64)1 << (bits - 1);
+    const uint64 high = low - 1;
+    switch (index % PAIR_COUNT)
+    {
+    case 0:  a = 0;    b = 0;   break;
+    case 1:  a = 1;    b = 0;   break;
+    case 2:  a = 0;    b = 1;   break;
+    case 3:  a = low;  b = 1;   break;
+    case 4:  a = 1;    b = low; break;
+    case 5:  a = mask; b = mask; break;
+    case 6:  a = high; b = low; break;
+    default: a = low;  b = low; break;
+    }
+}
+
+void comparePairInputs(uint bits, uint trial, uint64* values)
+{
+    comparePairs(bits, trial, values[0], values[1]);
+}
+
 // Compare the runs of one trial of a subject on one backend: the pinned run (the
 // backend's pins are set, and the block is lowered with them) and the plain run (no
 // pins; the block is lowered without them): the same bytes and exit, and the
@@ -630,6 +661,8 @@ cString compareTrial(loweringdiff::LoweringBackend& backend, const Subject& subj
 {
     uint64 values[sizeof(kGuestInputs) / sizeof(kGuestInputs[0])];
     makeInputs(trial, values);
+    if (subject.m_pairBits != 0)
+        comparePairInputs(subject.m_pairBits, trial, values);
     uint8 windowPinned[WINDOW_SIZE];
     uint8 windowPlain[WINDOW_SIZE];
     fillWindow(trial, windowPinned);
@@ -935,6 +968,208 @@ uint runAll(loweringdiff::LoweringBackend& backend, const char* label, uint32 po
     printf("A64 lowering pinned slots and temporaries (%s, pool 0x%x): %u subjects, "
            "%u trials passed\n", label, (unsigned)pool, (unsigned)count, (unsigned)runs);
     return runs;
+}
+
+// ----------------------------------------------------------------------
+// The compare and branch fusion (A64LoweringAlu.cpp, planCompareBranches). A compare
+// of 'bits' bits of rax and rcx (or of two temporaries which hold them) writes its
+// boolean to a temporary, which is read once: by the branch, or by a NOT or MOVE and
+// then the branch. The subjects branch to a taken block (rdi = 0x22) or fall through
+// (rdi = 0x11); a second use of the boolean after the branch (rsi) keeps it unfused
+// ----------------------------------------------------------------------
+
+const uint FUSED_NAME_SLOTS = 1024;
+char gFusedNames[FUSED_NAME_SLOTS][64];
+uint gFusedNameNext = 0;
+
+// The compare's operands: the guest registers (0), or temporaries of them (1). The
+// pass: none (0), a NOT (1) or a MOVE (2) of the boolean before the branch
+Subject fusedSubject(uint bits, SemanticOperation::Condition condition, bool temporaries,
+                     uint pass, bool secondUse)
+{
+    char* name = gFusedNames[gFusedNameNext++ % FUSED_NAME_SLOTS];
+    snprintf(name, 64, "fused compare %u bits, condition %d, %s, pass %u%s", (unsigned)bits,
+             (int)condition, temporaries ? "temporary operands" : "guest operands",
+             (unsigned)pass, secondUse ? ", second use" : "");
+    Subject subject(name, newBlock());
+    SemanticBlock& block = subject.m_block;
+    const SemanticType type = SemanticType::integer(bits);
+    const SemanticType t1 = SemanticType::integer(1);
+    const SemanticType t64 = SemanticType::integer(64);
+    SemanticOperand left = gpr(ia32dis::AMD64_REG_RAX, bits);
+    SemanticOperand right = gpr(ia32dis::AMD64_REG_RCX, bits);
+    if (temporaries)
+    {
+        left = block.newTemporary(type);
+        block.append(SemanticInstruction(SemanticOperation::OP_MOVE, type, left,
+                                         gpr(ia32dis::AMD64_REG_RAX, bits)));
+        right = block.newTemporary(type);
+        block.append(SemanticInstruction(SemanticOperation::OP_MOVE, type, right,
+                                         gpr(ia32dis::AMD64_REG_RCX, bits)));
+    }
+    const SemanticOperand result = block.newTemporary(t1);
+    SemanticInstruction compare(SemanticOperation::OP_COMPARE, type, result, left, right);
+    compare.setCondition(condition);
+    block.append(compare);
+    SemanticOperand flag = result;
+    if (pass != 0)
+    {
+        flag = block.newTemporary(t1);
+        block.append(SemanticInstruction((pass == 1) ? SemanticOperation::OP_NOT :
+                                         SemanticOperation::OP_MOVE, t1, flag, result));
+    }
+    const SemanticOperand taken = block.newLabel();
+    const SemanticOperand end = block.newLabel();
+    block.append(SemanticInstruction(SemanticOperation::OP_BRANCH_CONDITIONAL, t64,
+                                     SemanticOperand(), flag, taken));
+    block.append(SemanticInstruction(SemanticOperation::OP_MOVE, t64,
+                                     gpr(ia32dis::AMD64_REG_RDI, 64),
+                                     SemanticOperand::immediate(0x11, t64)));
+    block.append(SemanticInstruction(SemanticOperation::OP_BRANCH, t64, SemanticOperand(), end));
+    block.append(SemanticInstruction(SemanticOperation::OP_LABEL, t64, SemanticOperand(), taken));
+    block.append(SemanticInstruction(SemanticOperation::OP_MOVE, t64,
+                                     gpr(ia32dis::AMD64_REG_RDI, 64),
+                                     SemanticOperand::immediate(0x22, t64)));
+    block.append(SemanticInstruction(SemanticOperation::OP_LABEL, t64, SemanticOperand(), end));
+    if (secondUse)
+        block.append(SemanticInstruction(SemanticOperation::OP_ZERO_EXTEND, t64,
+                                         gpr(ia32dis::AMD64_REG_RSI, 64), result));
+    addCheck(subject, ia32dis::AMD64_REG_RDI, 64);
+    if (secondUse)
+        addCheck(subject, ia32dis::AMD64_REG_RSI, 64);
+    subject.m_pairBits = bits;
+    return subject;
+}
+
+// An expected word of testFusedWords: the condition, its A64 code, the llvm-mc mnemonic
+struct FusedWord {
+    SemanticOperation::Condition m_condition;
+    uint m_code;
+    const char* m_text;
+};
+
+// The integer conditions of the compares, in the order of the tests
+const SemanticOperation::Condition kIntegerConditions[] = {
+    SemanticOperation::COND_EQUAL,                  SemanticOperation::COND_NOT_EQUAL,
+    SemanticOperation::COND_SIGNED_LESS,            SemanticOperation::COND_SIGNED_LESS_EQUAL,
+    SemanticOperation::COND_SIGNED_GREATER,         SemanticOperation::COND_SIGNED_GREATER_EQUAL,
+    SemanticOperation::COND_UNSIGNED_LESS,          SemanticOperation::COND_UNSIGNED_LESS_EQUAL,
+    SemanticOperation::COND_UNSIGNED_GREATER,       SemanticOperation::COND_UNSIGNED_GREATER_EQUAL
+};
+const uint INTEGER_CONDITION_COUNT = sizeof(kIntegerConditions) / sizeof(kIntegerConditions[0]);
+
+// The relation of a compare, from the definitions (the reference of the tests, not the
+// lowering): the operands are the low 'bits' bits, signed relations read them as two's
+// complement
+bool referenceRelation(SemanticOperation::Condition condition, uint64 a, uint64 b, uint bits)
+{
+    const uint64 mask = (bits == 64) ? ~(uint64)0 : (((uint64)1 << bits) - 1);
+    a &= mask;
+    b &= mask;
+    const uint64 sign = (uint64)1 << (bits - 1);
+    const int64_t sa = (int64_t)((a & sign) ? (a | ~mask) : a);
+    const int64_t sb = (int64_t)((b & sign) ? (b | ~mask) : b);
+    switch (condition)
+    {
+    case SemanticOperation::COND_EQUAL:                  return a == b;
+    case SemanticOperation::COND_NOT_EQUAL:              return a != b;
+    case SemanticOperation::COND_SIGNED_LESS:            return sa < sb;
+    case SemanticOperation::COND_SIGNED_LESS_EQUAL:      return sa <= sb;
+    case SemanticOperation::COND_SIGNED_GREATER:         return sa > sb;
+    case SemanticOperation::COND_SIGNED_GREATER_EQUAL:   return sa >= sb;
+    case SemanticOperation::COND_UNSIGNED_LESS:          return a < b;
+    case SemanticOperation::COND_UNSIGNED_LESS_EQUAL:    return a <= b;
+    case SemanticOperation::COND_UNSIGNED_GREATER:       return a > b;
+    case SemanticOperation::COND_UNSIGNED_GREATER_EQUAL: return a >= b;
+    default:                                             return false;
+    }
+}
+
+// The number of words of a code buffer which match a mask and a value
+uint countWords(const SemanticLoweredBlock& code, uint32 mask, uint32 value)
+{
+    uint count = 0;
+    const uint words = code.m_code.getSize() / 4;
+    for (uint i = 0; i < words; i++)
+    {
+        if ((wordAt(code.m_code, i) & mask) == value)
+            count++;
+    }
+    return count;
+}
+
+// A block lowered with the pinned slots 'pins' and the pool 'pool' (legalized for the target)
+void lowerWithPins(const SemanticBlock& block, const cArray<A64Lowering::PinnedSlot>& pins,
+                   uint32 pool, SemanticLoweredBlock& result)
+{
+    StateMap map;
+    A64Lowering lowering;
+    lowering.setFeatures(ArmFeatureSet());
+    lowering.setPinnedSlots(pins);
+    lowering.setTemporaryRegisters(pool);
+    SemanticBlock legalized(block);
+    ArchitectureDescriptionPtr guest(new AMD64Architecture());
+    SemanticLegalizer legalizer(guest, lowering.getTarget());
+    legalizer.legalize(legalized);
+    lowering.lowerBlock(legalized, map, result);
+}
+
+// The block of the words: rax (pinned in x21) compared with 5, the branch to the next
+// instruction. The compare with a NOT (pass 1) or a MOVE (pass 2) of the boolean between
+SemanticBlock immediateCompareBlock(SemanticOperation::Condition condition, uint pass)
+{
+    SemanticBlock block = newBlock();
+    const SemanticType t1 = SemanticType::integer(1);
+    const SemanticType t64 = SemanticType::integer(64);
+    const SemanticOperand result = block.newTemporary(t1);
+    SemanticInstruction compare(SemanticOperation::OP_COMPARE, t64, result,
+                                gpr(ia32dis::AMD64_REG_RAX, 64),
+                                SemanticOperand::immediate(5, t64));
+    compare.setCondition(condition);
+    block.append(compare);
+    SemanticOperand flag = result;
+    if (pass != 0)
+    {
+        flag = block.newTemporary(t1);
+        block.append(SemanticInstruction((pass == 1) ? SemanticOperation::OP_NOT :
+                                         SemanticOperation::OP_MOVE, t1, flag, result));
+    }
+    const SemanticOperand next = block.newLabel();
+    block.append(SemanticInstruction(SemanticOperation::OP_BRANCH_CONDITIONAL, t64,
+                                     SemanticOperand(), flag, next));
+    block.append(SemanticInstruction(SemanticOperation::OP_LABEL, t64, SemanticOperand(), next));
+    return block;
+}
+
+// The words of a block: the integer compare with an immediate of the fusion
+// (cmp + b.cond), and the same block with a label between the compare and the branch
+// (not fused): the difference is the words the fusion saves. The block is add, compare
+// and branch on the sum (rax + rcx)
+SemanticBlock addCompareBranchBlock(bool labelBetween)
+{
+    SemanticBlock block = newBlock();
+    const SemanticType t1 = SemanticType::integer(1);
+    const SemanticType t64 = SemanticType::integer(64);
+    const SemanticOperand sum = block.newTemporary(t64);
+    block.append(SemanticInstruction(SemanticOperation::OP_ADD, t64, sum,
+                                     gpr(ia32dis::AMD64_REG_RAX, 64),
+                                     gpr(ia32dis::AMD64_REG_RCX, 64)));
+    const SemanticOperand result = block.newTemporary(t1);
+    SemanticInstruction compare(SemanticOperation::OP_COMPARE, t64, result, sum,
+                                SemanticOperand::immediate(10, t64));
+    compare.setCondition(SemanticOperation::COND_UNSIGNED_LESS);
+    block.append(compare);
+    const SemanticOperand label = block.newLabel();
+    const SemanticOperand taken = block.newLabel();
+    if (labelBetween)
+        block.append(SemanticInstruction(SemanticOperation::OP_LABEL, t64, SemanticOperand(), label));
+    block.append(SemanticInstruction(SemanticOperation::OP_BRANCH_CONDITIONAL, t64,
+                                     SemanticOperand(), result, taken));
+    block.append(SemanticInstruction(SemanticOperation::OP_MOVE, t64,
+                                     gpr(ia32dis::AMD64_REG_RDI, 64),
+                                     SemanticOperand::immediate(0x11, t64)));
+    block.append(SemanticInstruction(SemanticOperation::OP_LABEL, t64, SemanticOperand(), taken));
+    return block;
 }
 
 // ----------------------------------------------------------------------
@@ -1310,6 +1545,222 @@ public:
         TESTS_ASSERT(!poolThrows(1u << 21, pins));
     }
 
+    // The words of a compare with an immediate and its branch, one example per condition:
+    // mov x9, x21 (the pinned rax), cmp x9, #5, b.<cond> #4 (to the next word), and the
+    // fall-through jump. The words are llvm-mc's (llvm-mc -show-encoding): mov x9, x21 is
+    // 0xAA1503E9, cmp x9, #5 is 0xF100153F, and b.<cond> #4 is 0x54000020 | the condition
+    void testFusedWords()
+    {
+        const cArray<A64Lowering::PinnedSlot> pins = oneSlot(0x100, 21);
+        const FusedWord words[] = {
+            { SemanticOperation::COND_EQUAL,                  0,  "b.eq" },
+            { SemanticOperation::COND_NOT_EQUAL,              1,  "b.ne" },
+            { SemanticOperation::COND_SIGNED_LESS,            11, "b.lt" },
+            { SemanticOperation::COND_SIGNED_LESS_EQUAL,      13, "b.le" },
+            { SemanticOperation::COND_SIGNED_GREATER,         12, "b.gt" },
+            { SemanticOperation::COND_SIGNED_GREATER_EQUAL,   10, "b.ge" },
+            { SemanticOperation::COND_UNSIGNED_LESS,          3,  "b.lo" },
+            { SemanticOperation::COND_UNSIGNED_LESS_EQUAL,    9,  "b.ls" },
+            { SemanticOperation::COND_UNSIGNED_GREATER,       8,  "b.hi" },
+            { SemanticOperation::COND_UNSIGNED_GREATER_EQUAL, 2,  "b.hs" }
+        };
+        TESTS_ASSERT(sizeof(words) / sizeof(words[0]) == INTEGER_CONDITION_COUNT);
+        for (uint i = 0; i < INTEGER_CONDITION_COUNT; i++)
+        {
+            // The direct branch, and the branch after a NOT (the inverted condition)
+            for (uint pass = 0; pass < 2; pass++)
+            {
+                SemanticLoweredBlock result;
+                const uint code = words[i].m_code ^ pass;
+                lowerWithPins(immediateCompareBlock(words[i].m_condition, pass), pins, 0, result);
+                if ((result.m_code.getSize() != 16) || (wordAt(result.m_code, 0) != 0xAA1503E9u) ||
+                    (wordAt(result.m_code, 1) != 0xF100153Fu) ||
+                    (wordAt(result.m_code, 2) != (0x54000020u | code)))
+                {
+                    printf("  %s (pass %u): %u bytes, words 0x%08x 0x%08x 0x%08x\n",
+                           words[i].m_text, (unsigned)pass, (unsigned)result.m_code.getSize(),
+                           (unsigned)wordAt(result.m_code, 0), (unsigned)wordAt(result.m_code, 1),
+                           (unsigned)wordAt(result.m_code, 2));
+                }
+                TESTS_ASSERT(result.m_code.getSize() == 16);
+                TESTS_ASSERT(wordAt(result.m_code, 0) == 0xAA1503E9u);
+                TESTS_ASSERT(wordAt(result.m_code, 1) == 0xF100153Fu);
+                TESTS_ASSERT(wordAt(result.m_code, 2) == (0x54000020u | code));
+                // No boolean is set and tested: no cset, no cbnz
+                TESTS_ASSERT(countWords(result, 0x7F000000u, 0x35000000u) == 0);
+                TESTS_ASSERT(countWords(result, 0xFFFF0FE0u, 0x1A9F07E0u) == 0);
+            }
+        }
+    }
+
+    // A second use of the boolean after the branch: the compare is not fused, so the
+    // boolean is set (cset) and tested (cbnz); the same block with one use is fused
+    void testSecondUseWords()
+    {
+        for (uint i = 0; i < INTEGER_CONDITION_COUNT; i++)
+        {
+            Subject unfused = fusedSubject(64, kIntegerConditions[i], false, 0, true);
+            Subject fused = fusedSubject(64, kIntegerConditions[i], false, 0, false);
+            SemanticLoweredBlock plain;
+            SemanticLoweredBlock single;
+            lowerWithPins(unfused.m_block, cArray<A64Lowering::PinnedSlot>(), 0, plain);
+            lowerWithPins(fused.m_block, cArray<A64Lowering::PinnedSlot>(), 0, single);
+            TESTS_ASSERT(countWords(plain, 0x7F000000u, 0x35000000u) == 1);
+            TESTS_ASSERT(countWords(plain, 0xFFFF0FE0u, 0x1A9F07E0u) == 1);
+            TESTS_ASSERT(countWords(single, 0x7F000000u, 0x35000000u) == 0);
+            TESTS_ASSERT(countWords(single, 0xFFFF0FE0u, 0x1A9F07E0u) == 0);
+        }
+    }
+
+    // The words a fusion saves: the add, compare and branch block, fused and with a label
+    // between the compare and the branch (which keeps them apart). The pins and the pool
+    // of the runs are used, and without them
+    void testFusedWordsSaved()
+    {
+        StateMap map;
+        const cArray<A64Lowering::PinnedSlot> pins = testPins(map);
+        const cArray<A64Lowering::PinnedSlot> none;
+        const uint32 pools[] = { 0, POOL_ALL };
+        const cArray<A64Lowering::PinnedSlot> pinned[] = { none, pins };
+        for (uint p = 0; p < 2; p++)
+        {
+            for (uint c = 0; c < sizeof(pools) / sizeof(pools[0]); c++)
+            {
+                SemanticLoweredBlock fused;
+                SemanticLoweredBlock unfused;
+                lowerWithPins(addCompareBranchBlock(false), pinned[p], pools[c], fused);
+                lowerWithPins(addCompareBranchBlock(true), pinned[p], pools[c], unfused);
+                const uint fusedWords = fused.m_code.getSize() / 4;
+                const uint unfusedWords = unfused.m_code.getSize() / 4;
+                printf("  add, compare and branch (%s pins, pool 0x%x): %u words fused, %u unfused, "
+                       "%u saved\n", (p == 1) ? "with" : "without", (unsigned)pools[c],
+                       (unsigned)fusedWords, (unsigned)unfusedWords,
+                       (unsigned)(unfusedWords - fusedWords));
+                TESTS_ASSERT(unfusedWords > fusedWords);
+                TESTS_ASSERT(countWords(fused, 0x7F000000u, 0x35000000u) == 0);
+                TESTS_ASSERT(countWords(unfused, 0x7F000000u, 0x35000000u) == 1);
+            }
+        }
+    }
+
+    // The fused subjects against the interpreter and the reference relation, from the
+    // definitions: each trial's operand pair gives the taken or not taken branch, and the
+    // rdi of the block, the rsi of a second use. Every condition is taken and not taken
+    void testFusedOracle()
+    {
+        ArchitectureDescriptionPtr guest(new AMD64Architecture());
+        uint checked = 0;
+        for (uint bits = 8; bits <= 64; bits *= 2)
+        {
+            for (uint i = 0; i < INTEGER_CONDITION_COUNT; i++)
+            {
+                uint taken = 0;
+                uint notTaken = 0;
+                for (uint temporaries = 0; temporaries < 2; temporaries++)
+                {
+                    for (uint pass = 0; pass < 3; pass++)
+                    {
+                        for (uint second = 0; second < 2; second++)
+                        {
+                            // A second use with the direct branch of each operand kind,
+                            // and the NOT and MOVE of the boolean with guest operands
+                            if (second && (pass != 0) && !((pass == 1) && (temporaries == 0)))
+                                continue;
+                            Subject subject = fusedSubject(bits, kIntegerConditions[i],
+                                                           temporaries != 0, pass, second != 0);
+                            for (uint k = 0; k < PAIR_COUNT; k++)
+                            {
+                                uint64 a = 0;
+                                uint64 b = 0;
+                                comparePairs(bits, k, a, b);
+                                uint8 window[WINDOW_SIZE];
+                                memset(window, 0, sizeof(window));
+                                WindowMemory memory(window);
+                                SemanticInterpreter interpreter(guest, memory);
+                                interpreter.setRegister(ia32dis::AMD64_REG_RAX, SemanticValue(a));
+                                interpreter.setRegister(ia32dis::AMD64_REG_RCX, SemanticValue(b));
+                                SemanticBlock oracle(subject.m_block);
+                                oracle.setFallThroughAddress(ProcessorAddress(ProcessorAddress::PROCESSOR_64, 0x1004));
+                                const SemanticInterpreter::ExitReason reason = interpreter.run(oracle);
+                                TESTS_ASSERT(reason == SemanticInterpreter::EXIT_FALL_THROUGH);
+                                const bool relation = referenceRelation(kIntegerConditions[i], a, b, bits);
+                                const bool isTaken = relation != (pass == 1);
+                                const uint64 rdi = interpreter.getRegister(ia32dis::AMD64_REG_RDI).getWord(0);
+                                TESTS_ASSERT(rdi == (isTaken ? 0x22u : 0x11u));
+                                if (second)
+                                {
+                                    const uint64 rsi = interpreter.getRegister(ia32dis::AMD64_REG_RSI).getWord(0);
+                                    TESTS_ASSERT(rsi == (relation ? 1u : 0u));
+                                }
+                                if (isTaken)
+                                    taken++;
+                                else
+                                    notTaken++;
+                                checked++;
+                            }
+                        }
+                    }
+                }
+                TESTS_ASSERT(taken > 0);
+                TESTS_ASSERT(notTaken > 0);
+            }
+        }
+        printf("  fused compares against the reference relation: %u trials\n", (unsigned)checked);
+        m_runs += checked;
+    }
+
+    // The fused subjects on one backend: the subjects with the pinned slots and the pool
+    // are run against the plain lowering and the interpreter (runSubject), with no pool
+    // and the pins, with the pool and no pins, and with both
+    uint runFused(loweringdiff::LoweringBackend& backend, const char* label)
+    {
+        StateMap map;
+        const cArray<A64Lowering::PinnedSlot> pins = testPins(map);
+        const cArray<A64Lowering::PinnedSlot> none;
+        uint runs = 0;
+        uint count = 0;
+        const uint widths[] = { 8, 16, 32, 64 };
+        for (uint w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
+        {
+            for (uint i = 0; i < INTEGER_CONDITION_COUNT; i++)
+            {
+                for (uint temporaries = 0; temporaries < 2; temporaries++)
+                {
+                    for (uint pass = 0; pass < 3; pass++)
+                    {
+                        Subject subject = fusedSubject(widths[w], kIntegerConditions[i],
+                                                       temporaries != 0, pass, false);
+                        runs += runSubject(backend, subject, map, pins, 0);
+                        runs += runSubject(backend, subject, map, none, POOL_ALL);
+                        runs += runSubject(backend, subject, map, pins, POOL_ALL);
+                        count++;
+                    }
+                }
+                // A second use of the boolean, with the pool and the pins
+                Subject second = fusedSubject(widths[w], kIntegerConditions[i], true, 0, true);
+                runs += runSubject(backend, second, map, pins, POOL_ALL);
+                count++;
+            }
+        }
+        printf("A64 lowering compare and branch fusion (%s): %u subjects, %u trials passed\n",
+               label, (unsigned)count, (unsigned)runs);
+        return runs;
+    }
+
+    void testFusedRuns()
+    {
+        loweringdiff::A64LiftBackBackend liftBack;
+        liftBack.setGuest(OpcodeSubsystems::DISASSEMBLER_AMD_64);
+        m_runs += runFused(liftBack, "lift-back");
+        loweringdiff::A64NativeBackend native;
+        native.setGuest(OpcodeSubsystems::DISASSEMBLER_AMD_64);
+        cString whyNot;
+        if (native.available(whyNot))
+            m_runs += runFused(native, "native");
+        else
+            printf("  native fused runs skipped: %s\n", whyNot.getASCIIstring().getBuffer());
+    }
+
     virtual void test()
     {
         testLoadWords();
@@ -1324,6 +1775,11 @@ public:
         testLoopWords();
         testRefusedTemporaries();
         testRuns();
+        testFusedWords();
+        testSecondUseWords();
+        testFusedWordsSaved();
+        testFusedOracle();
+        testFusedRuns();
         
         TESTS_ASSERT(m_runs >= TRIALS * SUBJECT_COUNT);
         printf("A64 lowering pinned slot and temporary tests passed (%u runs)\n", (unsigned)m_runs);

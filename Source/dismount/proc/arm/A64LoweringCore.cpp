@@ -141,6 +141,9 @@ bool BlockLowering::lowerCore(const SemanticInstruction& instruction)
                 }
                 return true;
             }
+            // A compare fused with this branch: its flags are the condition
+            if (emitFusedBranch(target))
+                return true;
             loadOperand(condition, 9, 1);
             if (isLabel)
                 m_emitter.cbnz(a64::Width::W, a64::X9,

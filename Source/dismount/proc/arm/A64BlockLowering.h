@@ -244,6 +244,33 @@ protected:
     void loadPinnedSlots();
 
     /*
+     * ---- Compare and branch fusion (A64LoweringAlu.cpp) ----
+     * An integer OP_COMPARE whose boolean result is read once, by the conditional
+     * branch right after it (or by a NOT or MOVE of the boolean, and then the
+     * branch), is fused with that branch: the compare sets the flags and writes no
+     * boolean, the NOT or MOVE writes nothing, and the branch is a b.cond (the
+     * condition inverted by a NOT). The operands are loaded as ever, so a
+     * temporary in a register or a pinned slot fuses too.
+     * planCompareBranches - the pre-pass of the constructor: the fusions of the block
+     * findFusedCompare   - the fusion of the instruction at 'position' (its compare,
+     *                      its NOT or MOVE, or its branch); NULL when there is none
+     * emitFusedBranch    - the branch of a fusion (getIndex()): b.cond to a label; for
+     *                      a constant target the inverted b.cond skips the
+     *                      unconditional jump, as emitJumpIf does. False when the
+     *                      branch at getIndex() is not fused
+     */
+    struct FusedCompare {
+        static const uint NONE = 0xFFFFFFFF;
+        uint m_compare;     // index of the OP_COMPARE
+        uint m_pass;        // index of the NOT or MOVE between them, or NONE
+        uint m_branch;      // index of the conditional branch
+        a64::Cond m_cond;   // the condition of the flags which takes the branch
+    };
+    void planCompareBranches();
+    const FusedCompare* findFusedCompare(uint position) const;
+    bool emitFusedBranch(const SemanticOperand& target);
+
+    /*
      * ---- Guest memory (data movement group) ----
      * The guest address is in x9 when these are called (computed by the
      * caller, which may use x9 and x10..x15 for it). The access is
@@ -409,6 +436,8 @@ private:
     };
     // The temporaries in registers (see assignTemporaries())
     cArray<TemporaryRegister> m_temporaries;
+    // The compares fused with their branches (see planCompareBranches())
+    cArray<FusedCompare> m_fusedCompares;
 };
 
 #endif // __TBA_DISMOUNT_PROC_ARM_A64BLOCKLOWERING_H

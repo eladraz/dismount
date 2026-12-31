@@ -25,7 +25,9 @@
  *   OP_ROTATE_LEFT OP_ROTATE_RIGHT     DONE   8..64; count modulo the width; 32, 64 by rorv/extr,
  *                                              8, 16 by shifts and orr
  *   OP_COMPARE                         DONE   integer operands 1..64; the 10 integer conditions,
- *                                              ALWAYS and NEVER; cmp + cset (AMD64 widths)
+ *                                              ALWAYS and NEVER; cmp + cset (AMD64 widths), or
+ *                                              cmp + b.cond when the branch after it is its only
+ *                                              reader (planCompareBranches)
  *   OP_SELECT                          DONE   integer values 1..64; cmp #0 + csel (a constant
  *                                              condition is folded)
  *   other operations                   TODO   the groups of the other files
@@ -141,6 +143,23 @@ bool integerCondition(SemanticOperation::Condition condition, a64::Cond& cond,
                (condition == SemanticOperation::COND_SIGNED_GREATER) ||
                (condition == SemanticOperation::COND_SIGNED_GREATER_EQUAL);
     return true;
+}
+
+// The condition which is false when 'cond' is true: the A64 conditions come in
+// pairs that differ in the lowest bit (EQ/NE, HS/LO, ..., GE/LT, GT/LE)
+a64::Cond invertCondition(a64::Cond cond)
+{
+    return (a64::Cond)((int)cond ^ 1);
+}
+
+// True when 'instruction' is a conditional branch whose condition is the temporary t
+bool isBranchOn(const SemanticInstruction& instruction, uint t)
+{
+    if (instruction.getOperation() != SemanticOperation::OP_BRANCH_CONDITIONAL)
+        return false;
+    const SemanticOperand& condition = instruction.getSource(0);
+    return (condition.getKind() == SemanticOperand::KIND_TEMPORARY) &&
+           (condition.getIndex() == t);
 }
 
 // An add or subtract immediate: imm12, or imm12 shifted by 12 when the low
@@ -365,6 +384,10 @@ bool BlockLowering::lowerAlu(const SemanticInstruction& instruction)
             normalizeCompareOperand(m_emitter, bits, isSigned, a64::X10);
             m_emitter.cmpReg(width, a64::X9, a64::X10);
         }
+        // A fused compare: the flags are the branch's (emitFusedBranch)
+        const FusedCompare* fused = findFusedCompare(getIndex());
+        if ((fused != NULL) && (fused->m_compare == getIndex()))
+            return true;
         m_emitter.cset(a64::Width::W, a64::X9, cond);
         break;
     }
@@ -388,5 +411,121 @@ bool BlockLowering::lowerAlu(const SemanticInstruction& instruction)
         return false;
     }
     storeDestination(9, destinationBits);
+    return true;
+}
+
+void BlockLowering::planCompareBranches()
+{
+    const SemanticBlock& block = getBlock();
+    const cList<SemanticInstruction>& instructions = block.getInstructions();
+    const uint length = instructions.length();
+    const uint count = block.getTemporariesCount();
+    if ((count == 0) || (length < 2))
+        return;
+
+    // The instructions by index, and the reads of each temporary in the block
+    cArray<const SemanticInstruction*> items(length);
+    cArray<uint> reads(count);
+    for (uint t = 0; t < count; t++)
+        reads[t] = 0;
+    uint position = 0;
+    for (cList<SemanticInstruction>::iterator i = instructions.begin();
+         i != instructions.end(); i++, position++)
+    {
+        items[position] = &(*i);
+        for (uint s = 0; s < SemanticInstruction::MAX_SOURCES; s++)
+        {
+            const SemanticOperand& source = (*i).getSource(s);
+            if ((source.getKind() == SemanticOperand::KIND_TEMPORARY) &&
+                (source.getIndex() < count))
+                reads[source.getIndex()]++;
+        }
+    }
+
+    // Each compare is looked at with the instructions right after it: its boolean
+    // is read once, by the branch (p + 1), or by a NOT or MOVE (p + 1) and the
+    // branch after it (p + 2). The walk of the block is in order, so the fusion
+    // is the instructions p..branch and the branch's flags are the compare's
+    for (uint p = 0; p + 1 < length; p++)
+    {
+        const SemanticInstruction& compare = *items[p];
+        if (compare.getOperation() != SemanticOperation::OP_COMPARE)
+            continue;
+        a64::Cond cond = a64::Cond::EQ;
+        bool isSigned = false;
+        if (!integerCondition(compare.getCondition(), cond, isSigned) ||
+            (scalarIntegerBits(compare.getType()) == 0))
+            continue;
+        const SemanticOperand& result = compare.getDestination();
+        if ((result.getKind() != SemanticOperand::KIND_TEMPORARY) ||
+            (result.getIndex() >= count) || (reads[result.getIndex()] != 1) ||
+            (scalarIntegerBits(result.getType()) != 1))
+            continue;
+        const uint t = result.getIndex();
+
+        FusedCompare entry;
+        entry.m_compare = p;
+        entry.m_pass = FusedCompare::NONE;
+        entry.m_branch = p + 1;
+        entry.m_cond = cond;
+        const SemanticInstruction& next = *items[p + 1];
+        if (isBranchOn(next, t))
+        {
+            // The branch right after the compare
+        } else if ((p + 2 < length) &&
+                   ((next.getOperation() == SemanticOperation::OP_NOT) ||
+                    (next.getOperation() == SemanticOperation::OP_MOVE)))
+        {
+            // The NOT or MOVE of the boolean (its own temporary, read once by the branch)
+            const SemanticOperand& input = next.getSource(0);
+            const SemanticOperand& output = next.getDestination();
+            if ((input.getKind() != SemanticOperand::KIND_TEMPORARY) ||
+                (input.getIndex() != t) ||
+                (output.getKind() != SemanticOperand::KIND_TEMPORARY) ||
+                (output.getIndex() >= count) || (reads[output.getIndex()] != 1) ||
+                (scalarIntegerBits(output.getType()) != 1) ||
+                (scalarIntegerBits(next.getType()) != 1) ||
+                !isBranchOn(*items[p + 2], output.getIndex()))
+                continue;
+            entry.m_pass = p + 1;
+            entry.m_branch = p + 2;
+            if (next.getOperation() == SemanticOperation::OP_NOT)
+                entry.m_cond = invertCondition(cond);
+        } else
+        {
+            continue;
+        }
+        m_fusedCompares.append(entry);
+        p = entry.m_branch;
+    }
+}
+
+const BlockLowering::FusedCompare* BlockLowering::findFusedCompare(uint position) const
+{
+    for (uint i = 0; i < m_fusedCompares.getSize(); i++)
+    {
+        const FusedCompare& fused = m_fusedCompares[i];
+        if ((fused.m_compare == position) || (fused.m_pass == position) ||
+            (fused.m_branch == position))
+            return &fused;
+    }
+    return NULL;
+}
+
+bool BlockLowering::emitFusedBranch(const SemanticOperand& target)
+{
+    const FusedCompare* fused = findFusedCompare(getIndex());
+    if ((fused == NULL) || (fused->m_branch != getIndex()))
+        return false;
+    if (target.getKind() == SemanticOperand::KIND_LABEL)
+    {
+        m_emitter.bcond(fused->m_cond, getLocalEmitterLabel(getLocalLabel(target)));
+        return true;
+    }
+    // A guest address: the inverted condition skips the unconditional jump (emitJumpIf)
+    const a64::Label skip = m_emitter.newLabel();
+    m_emitter.bcond(invertCondition(fused->m_cond), skip);
+    emitJump((uint64)target.getValue());
+    m_emitter.bind(skip);
     return true;
 }
