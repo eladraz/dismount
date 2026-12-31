@@ -3,7 +3,8 @@
  *
  * The x86-64 guest corpus through the RV64 lowering. The rows are the lines of
  * tests/semantics/corpus/baseline64.asm, flags64.asm, segments64.asm,
- * fsgs64.asm, cmpxchg16b64.asm, sse_int.asm, sse_ssse3.asm and sse_edge.asm,
+ * fsgs64.asm, cmpxchg16b64.asm, sse_int.asm, sse_ssse3.asm, sse_edge.asm,
+ * div128_64.asm, sse_float.asm, fma64.asm and fma64_nan.asm,
  * read at run time from the directory of this file. A line is one instruction,
  * assembled by dismount's assembler (a line which does not assemble is not a row:
  * it is counted), followed by optional '; @state: reg=hex ...' annotations. Each
@@ -27,11 +28,9 @@
  * case compares the exit, the general registers (8 in 32 bit code), the flags
  * CF PF AF ZF SF DF OF (the flags the instruction leaves undefined are not
  * compared: OpcodeClassification::getFlagsUndefined()), the xmm registers (their
- * 128 bits, with the NaN rule of the row) and the guest memory window. The scalar
- * add, subtract, multiply, divide and square root (ss and sd) are compared
- * exactly: their NaN results follow the x86 NaN policy of the RV64 float group
- * (RV64LoweringFloat.cpp), the negative default NaN and the first NaN operand
- * quieted. The NaN class is the rule of the other rows (nanRule). MXCSR is not
+ * 128 bits) and the guest memory window. Every result is compared bit for bit,
+ * NaNs included: the RV64 float and vector groups follow the x86 NaN policy.
+ * MXCSR is not
  * compared: the lowering does not accumulate its exception flags. The segment
  * selectors and bases are inputs only.
  *
@@ -110,6 +109,10 @@ const RowFloor kFloors[] = {
     { "semantics/corpus/sse_int.asm", 56, 56, 56, 56 },
     { "semantics/corpus/sse_ssse3.asm", 44, 44, 44, 44 },
     { "semantics/corpus/sse_edge.asm", 320, 320, 320, 320 },
+    { "semantics/corpus/div128_64.asm", 24, 24, 24, 24 },
+    { "semantics/corpus/sse_float.asm", 48, 48, 48, 48 },
+    { "semantics/corpus/fma64.asm", 362, 362, 362, 362 },
+    { "semantics/corpus/fma64_nan.asm", 96, 96, 96, 96 },
 };
 
 // The floor of a corpus file for one backend and feature set
@@ -986,32 +989,10 @@ public:
 
     virtual loweringdiff::NanRule nanRule(const loweringdiff::RowDesc& row) const
     {
-        const X86Row& data = *(const X86Row*)row.m_data;
-        loweringdiff::NanRule nan;
-        // The scalar arithmetic and square root follow the x86 NaN policy exactly
-        // (RV64LoweringFloat.cpp): their results are compared bit for bit
-        static const char* const kExact[] = { "addss", "addsd", "subss", "subsd",
-                                              "mulss", "mulsd", "divss", "divsd",
-                                              "sqrtss", "sqrtsd" };
-        for (uint i = 0; i < sizeof(kExact) / sizeof(kExact[0]); i++)
-        {
-            if (strcmp(data.m_mnemonic, kExact[i]) == 0)
-                return nan;
-        }
-        const size_t n = strlen(data.m_mnemonic);
-        if (n >= 2)
-        {
-            const char* suffix = data.m_mnemonic + n - 2;
-            if (strcmp(suffix, "ps") == 0)
-                nan.m_laneWidth = 32;
-            else if (strcmp(suffix, "pd") == 0)
-                nan.m_laneWidth = 64;
-            else if (strcmp(suffix, "ss") == 0)
-                nan.m_scalarWidth = 32;
-            else if (strcmp(suffix, "sd") == 0)
-                nan.m_scalarWidth = 64;
-        }
-        return nan;
+        // The lowering follows the x86 NaN policy of the interpreter, so every
+        // result is compared bit for bit
+        (void)row;
+        return loweringdiff::NanRule();
     }
 
     virtual bool refusalSkip(const loweringdiff::RowDesc& row, const cString& refusal,
